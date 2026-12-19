@@ -1,88 +1,88 @@
 # ReAtmo
 
-**为《坎巴拉太空计划》（Kerbal Space Program）打造的全新视觉模组，致力于呈现顶尖的大气、云层、天气与光学表现。**
+**A new visual mod for Kerbal Space Program, built for top-tier atmospheric, cloud, weather, and optical rendering.**
 
-当前版本：1.1.2。ReAtmo 面向 KSP 1.12.x，是一套从渲染方向到天气系统均以全新思路构建的视觉方案。它替换并扩展了游戏原版的大气与天空表现，在飞行、轨道与地面视角中呈现体积云、实时天气、降水、极光和暮曙光等效果。
+Current version: 1.1.2. ReAtmo targets KSP 1.12.x and is a ground-up visual system spanning rendering through weather. It replaces and extends the stock atmosphere and sky with volumetric clouds, real-time weather, precipitation, aurora, and twilight effects across flight, orbital, and ground-level views.
 
-## 视觉特色
+## Visual features
 
-- **大气与光照**：物理风格的大气散射、透射率与多次散射查找表；日晕、极光、暮曙光、丁达尔光柱与太阳耀斑。
-- **体积云与平面云**：两套云层表示并存，按高度与画质设置协同工作，在云层边缘、受光与阴影中保留丰富层次。
-- **实时天气场**：锋面、气旋、云系分布、降水与台风等天气过程，让天空随时间和地点变化。
-- **降水与表面反馈**：雨、雪、地面积水与积雪、镜头上的水滴与积雪，以及融雪与再蒸发。
-- **可调的画面风格**：提供大气与云层参数预设，可在游戏内调整并保存到 `settings.cfg`。
+- **Atmosphere and lighting**: physically inspired atmospheric scattering, transmittance and multiple-scattering lookup tables; sun halos, aurora, twilight, crepuscular rays, and solar flares.
+- **Volumetric and planar clouds**: two cloud representations working together based on altitude and quality settings, with rich detail in cloud edges, lighting, and shadows.
+- **Real-time weather fields**: fronts, cyclones, cloud systems, precipitation, and typhoons, making the sky change with time and location.
+- **Precipitation and surface response**: rain, snow, surface wetness and snow accumulation, droplets and snow buildup on the lens, plus melting and re-evaporation.
+- **Tunable look**: atmosphere and cloud parameter presets can be adjusted in game and saved to `settings.cfg`.
 
-## 兼容性
+## Compatibility
 
-- 目标平台为 **Windows** 上的 **KSP 1.12.x**；当前构建流程产出的着色器包为 `reatmo-windows.bundle`。
-- 不依赖 Harmony。
-- 推荐搭配 **KSPCommunityFixes**。
-- **与以下模组不兼容**：Scatterer、EnvironmentalVisualEnhancements（EVE）、StockVolumetricClouds、StockScatterConfigs、FAR。使用 ReAtmo 前请移除或禁用它们。
-- 尚未完成与 Deferred 的完整兼容测试，启用前请留意。
+- Target platform: **Windows** with **KSP 1.12.x**; the current build pipeline produces the shader bundle `reatmo-windows.bundle`.
+- No Harmony dependency.
+- **KSPCommunityFixes** is recommended.
+- **Not compatible with**: Scatterer, EnvironmentalVisualEnhancements (EVE), StockVolumetricClouds, StockScatterConfigs, and FAR. Remove or disable them before using ReAtmo.
+- Full compatibility with Deferred has not been tested yet; keep this in mind before enabling it.
 
-## 安装
+## Installation
 
-安装包会将内容放在 `GameData/ReAtmo/` 下。安装步骤如下：
+The release package places its contents under `GameData/ReAtmo/`. To install:
 
-1. 从 [Releases](https://github.com/MangoTechKSP/ReAtmo/releases) 下载最新的 `ReAtmo-<版本>.zip`，或按下文自行构建打包。
-2. 将压缩包内的 `GameData/ReAtmo` 文件夹复制到 KSP 安装目录的 `GameData` 下；也可以直接把压缩包解压到 KSP 根目录。
-3. 启动游戏，在 ReAtmo 设置页中调整画面与性能选项。
+1. Download the latest `ReAtmo-<version>.zip` from [Releases](https://github.com/MangoTechKSP/ReAtmo/releases), or build and package it yourself as described below.
+2. Copy the `GameData/ReAtmo` folder from the archive into the `GameData` folder of your KSP installation, or extract the archive directly into the KSP root folder.
+3. Launch the game and adjust visual and performance options on the ReAtmo settings page.
 
-> 本开源仓库不包含 `GameData/`、`Resources/` 和成品安装包，请勿直接从仓库源码目录复制到游戏中。仓库面向源码审阅、编译与二次开发；普通玩家请使用发布包。
+> This repository does not include `GameData/`, `Resources/`, or ready-to-install packages. Do not copy files from the source repository directly into the game. The repository is intended for source review, compilation, and development; players should use the release packages.
 
-## 从源码构建
+## Building from source
 
-构建环境需要 Windows、.NET Framework 4.7.2 开发工具、Visual Studio 2019 或更高版本（或对应的 .NET SDK），以及 Unity 2019.4.18f1c1（用于生成着色器包和离线渲染测试）。
+The build environment requires Windows, .NET Framework 4.7.2 developer tools, Visual Studio 2019 or newer (or an equivalent .NET SDK), and Unity 2019.4.18f1c1 (for building the shader bundle and running offline render tests).
 
-仓库只公开源代码、构建脚本和开源同步工具。`GameData/` 中的发布配置与本地化、`Resources/` 中的制作资源、二进制产物以及成品压缩包不在仓库中；要得到可安装的完整模组，需在自己的开发环境中准备这些内容。
+The repository publishes only source code, build scripts, and the open-source sync tool. Release configurations and localization under `GameData/`, production assets under `Resources/`, binary artifacts, and release archives are not included in the repository. To build a complete, installable mod, prepare those contents in your own development environment.
 
 ```powershell
-# 1. 编译插件。将 KspRoot 换成你的 KSP 安装目录
+# 1. Build the plugin. Replace KspRoot with your KSP installation directory.
 dotnet build .\Source\ReAtmo\ReAtmo.csproj -c Release "-p:KspRoot=D:\Kerbal Space Program"
 
-# 2. 重建 Windows 着色器包。修改 .shader / .hlsl 后必须重新执行
+# 2. Rebuild the Windows shader bundle. Required after editing .shader / .hlsl files.
 .\build\build-shaders.ps1 -Unity "D:\Program Files\2019.4.18f1c1\Editor\Unity.exe"
 
-# 3. 可选：离线渲染测试（需要显卡，输出到 build\render-test）
+# 3. Optional: offline render test (requires a GPU; output goes to build\render-test)
 .\build\test-render.ps1 -Unity "D:\Program Files\2019.4.18f1c1\Editor\Unity.exe" -Only climate-kerbin
 
-# 4. 打安装包。读取已编译的 Release DLL、着色器产物与本地 GameData\ReAtmo 配置
+# 4. Package the release. Uses the compiled Release DLL, shader artifacts, and local GameData\ReAtmo configs.
 .\build\package.ps1
 ```
 
-`build-shaders.ps1` 与 `test-render.ps1` 的默认 Unity 路径是 `D:\Program Files\2019.4.18f1c1\Editor\Unity.exe`，路径不同时请显式传入 `-Unity`。`package.ps1` 不会代替编译，执行前请先完成插件编译与着色器打包，并确保本地 `GameData\ReAtmo\Configs` 与 `Localization` 完整。
+The default Unity path used by `build-shaders.ps1` and `test-render.ps1` is `D:\Program Files\2019.4.18f1c1\Editor\Unity.exe`; pass `-Unity` explicitly if your installation is elsewhere. `package.ps1` does not compile anything for you: build the plugin and shader bundle first, and make sure your local `GameData\ReAtmo\Configs` and `Localization` folders are complete.
 
-## 目录结构
+## Repository layout
 
-- `Source/ReAtmo/`：C# 插件、渲染核心、天气与环境系统、配置导入器。
-- `UnityProject/`：着色器工程与离线渲染测试。
-- `build/`：构建、着色器打包、离线测试与发布压缩脚本。
-- `OpenSourceTool/`：一键开源、合并、备份与恢复工具。
-- `LICENSE`：项目许可证。完整许可证文本与第三方声明另见 `LICENSES/`、`THIRD_PARTY_NOTICES.md`。
+- `Source/ReAtmo/`: C# plugin, rendering core, weather and environment systems, and configuration importer.
+- `UnityProject/`: shader project and offline render tests.
+- `build/`: build, shader packaging, offline testing, and release archive scripts.
+- `OpenSourceTool/`: one-click open-source, merge, backup, and restore tool.
+- `LICENSE`: project license. Full license texts and third-party notices are also available in `LICENSES/` and `THIRD_PARTY_NOTICES.md`.
 
-未纳入公开仓库的本地目录：`GameData/`（游戏内配置与本地化）、`Resources/`（本地制作资源与参考资料），以及所有已打包的 zip、插件 DLL、着色器 bundle 等二进制产物。
+Local directories not included in the public repository: `GameData/` (in-game configurations and localization), `Resources/` (local production assets and reference material), and all packaged zip files, plugin DLLs, shader bundles, and other binary artifacts.
 
-## 一键开源与同步工具
+## One-click open-source and sync tool
 
-项目附带 `OpenSourceTool\ReAtmo开源工具.bat`。双击即可打开菜单，使用一键开源、一键合并、手动备份、手动恢复等功能。它按白名单将本地源码、配置脚本与文档**直接上传或覆盖到仓库中的现有路径**；合并时**先自动备份，再把远程改动直接写回本地现有文件**。`GameData` 与 `Resources` 被硬性排除，不会上传、也不参与备份恢复。
+The project includes `OpenSourceTool\ReAtmo开源工具.bat`. Double-click it to open a menu with one-click open-source, one-click merge, manual backup, manual restore, and related functions. It publishes whitelisted local source, configuration scripts, and documentation **directly to the same existing paths in the repository, overwriting files already there**. Merging **first backs up your local files automatically, then writes remote changes directly into the existing local files**. `GameData` and `Resources` are hard-excluded: they are never uploaded and are not part of backup or restore. Merge conflicts are skipped and reported, and merged changes are not pushed automatically.
 
-详细说明见 [OpenSourceTool 使用说明](OpenSourceTool/使用说明.md)。
+See the [OpenSourceTool usage guide (Chinese)](OpenSourceTool/使用说明.md) for details.
 
-## 许可证
+## License
 
-ReAtmo 以 **GNU Affero General Public License v3.0（AGPL-3.0-only）** 发布。你可以使用、修改和分发本项目，但分发修改版时必须按相同许可证公开对应源码；通过网络向用户提供修改版服务时同样适用该要求。完整法律条款见 [LICENSE](LICENSE)，副本见 `LICENSES/AGPL-3.0.txt`。本项目按“现状”提供，不附带任何明示或暗示的担保。
+ReAtmo is released under the **GNU Affero General Public License v3.0 (AGPL-3.0-only)**. You may use, modify, and distribute this project, but if you distribute modified versions you must make the corresponding source code available under the same license; the same requirement applies when you provide a modified version as a network service to users. The complete legal terms are in [LICENSE](LICENSE), with a copy in `LICENSES/AGPL-3.0.txt`. This project is provided "as is", without any express or implied warranty.
 
-## 第三方致谢与源码引用
+## Third-party credits and source references
 
 ### ProceduralLensFlares
 
-ReAtmo 的太阳耀斑（Sun Flare）相关源码引用了 **[ProceduralLensFlares](https://github.com/Benzobean1/ProceduralLensFlares)** 项目的部分源码，并在此致谢原作者 **Benjamin Clift（Benzobean1）**。
+ReAtmo's Sun Flare-related source code references portions of the source code of the **[ProceduralLensFlares](https://github.com/Benzobean1/ProceduralLensFlares)** project. We thank the original author, **Benjamin Clift (Benzobean1)**.
 
-- 上游版权：Copyright (C) 2026 Benjamin Clift
-- 上游许可证：GNU General Public License v3.0 or later（GPL-3.0-or-later）
-- 涉及 ReAtmo 的太阳耀斑相关实现，主要包括：
+- Upstream copyright: Copyright (C) 2026 Benjamin Clift
+- Upstream license: GNU General Public License v3.0 or later (GPL-3.0-or-later)
+- Relevant ReAtmo Sun Flare implementation mainly includes:
   - `Source/ReAtmo/Flares/SunFlareFeature.cs`
   - `Source/ReAtmo/RenderCore/SunFlare.cs`
   - `UnityProject/Assets/ReAtmo/Shaders/Sun/SunFlare.shader`
 
-ProceduralLensFlares 的版权与许可证条款归原作者所有；其 GPLv3-or-later 条款适用于涉及该项目的部分。GPLv3 全文见 `LICENSES/GPL-3.0.txt`，完整第三方声明见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
+Copyright and license terms for ProceduralLensFlares remain with its original author; the GPLv3-or-later terms apply to the portions that reference that project. The full GPLv3 text is in `LICENSES/GPL-3.0.txt`, and complete third-party notices are in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
