@@ -1,0 +1,90 @@
+using UnityEngine;
+using UnityEngine.Rendering;
+
+namespace ReAtmo.RenderCore
+{
+    // One local camera, one volume. The write pair replaces the transient MRTs.
+    // No full-resolution history, no separate colour copy or extra resolve pass.
+    public sealed class CloudHistory
+    {
+        readonly RenderTexture[] buffers = new RenderTexture[4];
+        int previous, lastFrame = -100;
+        Camera camera;
+        VolumeCloudLayer layer;
+        Matrix4x4 projection, worldToLayer;
+        Vector3 cameraPos, sun;
+        Quaternion rotation;
+        double time;
+        Matrix4x4 previousLens;
+        double coveragePhase;
+        public int Bytes { get; private set; }
+        public bool Reused { get; private set; }
+        public RenderTexture Light => buffers[previous];
+        public RenderTexture Moments => buffers[previous+1];
+
+        public void Release()
+        {
+            for (int i=0;i<4;i++)
+            {
+                CloudNoise.DestroyTexture(buffers[i]);
+                buffers[i] = null;
+            }
+            camera = null;
+            layer = null;
+            Bytes = 0;
+            lastFrame = -100;
+            Reused = false;
+        }
+
+        public bool Begin(PlanetView pv, Camera cam, VolumeCloudLayer current, int w, int h, MaterialPropertyBlock block)
+        {
+            long bytes = (long)w*h*24;
+            if (bytes > 32*1024*1024 || !SystemInfo.SupportsRenderTextureFormat(RenderTextureFormat.RGHalf))
+            { Release(); return false; }
+            if (Light == null || Light.width != w || Light.height != h || !Light.IsCreated() || !Moments.IsCreated() ||
+                !buffers[2-previous].IsCreated() || !buffers[3-previous].IsCreated())
+            {
+                Release();
+                for (int i=0; i<4; i++)
+                {
+                    buffers[i] = new RenderTexture(w,h,0,i%2==0 ? RenderTextureFormat.ARGBHalf : RenderTextureFormat.RGHalf, RenderTextureReadWrite.Linear)
+                    {
+                        name="ReAtmo cloud history", filterMode=FilterMode.Bilinear, wrapMode=TextureWrapMode.Clamp,
+                        hideFlags=HideFlags.HideAndDontSave
+                    };
+                    if (!buffers[i].Create()) { Release(); return false; }
+                }
+                Bytes=(int)bytes;
+            }
+            Matrix4x4 frame = PlanetPasses.LayerMatrix(pv,current.Flat);
+            Matrix4x4 delta = worldToLayer.transpose * frame;
+            Vector3 move = delta.MultiplyVector(pv.CameraPosKm) - cameraPos;
+            int index = Application.isPlaying ? Time.frameCount : lastFrame+1;
+            Matrix4x4 lens = cam.projectionMatrix;
+            float lensChange = camera==cam && previousLens.m11!=0
+                ? Mathf.Abs(Mathf.Log(Mathf.Abs(lens.m11/previousLens.m11))) : 1;
+            Reused = camera==cam && layer==current && index==lastFrame+1
+                && System.Math.Abs(time-pv.Time)<0.5 && Quaternion.Angle(rotation,cam.transform.rotation)<8
+                && lensChange<0.32f && coveragePhase==current.BakedPhase && move.sqrMagnitude<0.25f && Vector3.Dot(sun,pv.SunDir)>0.999f;
+            if (Reused)
+            {
+                block.SetMatrix("_RV_Previous", projection * Matrix4x4.Translate(move) * delta);
+                block.SetVector("_RV_CameraDelta", delta.transpose.MultiplyVector(move));
+                block.SetTexture("_RV_LastLight",Light);
+                block.SetTexture("_RV_LastMoments",Moments);
+            }
+            // Reproject changes in focal length as well as camera motion.
+            block.SetVector("_RV_Temporal", new Vector4(Reused ? 1 : 0,
+                Reused ? Mathf.Lerp(0.66f, 0.15f, Mathf.InverseLerp(0.004f, 0.085f, lensChange)) : 0,
+                Reused ? Mathf.Repeat((index & 63) * 0.61803399f, 1f) : 0f, 0));
+            previous=2-previous;
+            var view=cam.worldToCameraMatrix;
+            view.m03=view.m13=view.m23=0;
+            projection=lens*view;
+            previousLens=lens; coveragePhase=current.BakedPhase;
+            camera=cam; layer=current; worldToLayer=frame; cameraPos=pv.CameraPosKm;
+            lastFrame=index; time=pv.Time; rotation=cam.transform.rotation; sun=pv.SunDir;
+            return true;
+        }
+    }
+}

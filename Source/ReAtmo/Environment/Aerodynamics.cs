@@ -1,0 +1,475 @@
+using System;
+using System.Collections.Generic;
+using ReAtmo.RenderCore;
+using ReAtmo.Rendering;
+using UnityEngine;
+
+namespace ReAtmo
+{
+    // Active-craft overrides belong to the flight instance only. The editor
+    // and in-flight tunnel have independent state and never modify a part.
+    internal sealed class Aerodynamics
+    {
+        sealed class Station
+        {
+            public Part Part;
+            public ModuleParachute Chute;
+            public Vector3 Size;
+            public float Exposed=1, BodyLift;
+            public Part.DragModel Drag;
+            public bool Replaced;
+            public float CellX, CellY;
+            public Vector3 Flow=Vector3.right;
+            public ModuleLiftingSurface[] Wings;
+            public float[] Lift;
+            public bool[] InternalDrag;
+            public Transform[] Foils;
+            public Vector3 LocalPosition;
+            public Quaternion LocalRotation;
+
+            public void Replace()
+            {
+                if (Replaced) return;
+                Drag=Part.dragModel;
+                BodyLift=Part.bodyLiftMultiplier;
+                Replaced=true;
+                Part.dragModel=Part.DragModel.NONE;
+                Part.bodyLiftMultiplier=0;
+                for(int i=0;i<Wings.Length;i++)
+                {
+                    if(Wings[i]==null) continue;
+                    Lift[i]=Wings[i].deflectionLiftCoeff;
+                    InternalDrag[i]=Wings[i].useInternalDragModel;
+                    Wings[i].useInternalDragModel=false;
+                    Wings[i].deflectionLiftCoeff=0;
+                }
+            }
+
+            public void Restore()
+            {
+                if (!Replaced) return;
+                if (Part!=null)
+                {
+                    Part.dragModel=Drag;
+                    Part.bodyLiftMultiplier=BodyLift;
+                }
+                for(int i=0;i<Wings.Length;i++)
+                    if(Wings[i]!=null)
+                    {
+                        Wings[i].deflectionLiftCoeff=Lift[i];
+                        Wings[i].useInternalDragModel=InternalDrag[i];
+                    }
+                Replaced=false;
+            }
+
+            public Vector3 Normal(int i)
+            {
+                Transform axis = Foils[i]!=null ? Foils[i] : Part.transform;
+                return Wings[i].transformDir==ModuleLiftingSurface.TransformDir.X ? axis.right :
+                    Wings[i].transformDir==ModuleLiftingSurface.TransformDir.Z ? axis.forward : axis.up;
+            }
+
+            public float Extent(Vector3 direction)
+            {
+                Vector3 q=Part.transform.InverseTransformDirection(direction);
+                return Mathf.Abs(q.x)*Size.x+Mathf.Abs(q.y)*Size.y+Mathf.Abs(q.z)*Size.z;
+            }
+        }
+
+        readonly List<Station> stations=new List<Station>();
+        readonly ExposureGrid exposure=new ExposureGrid();
+        Vessel vessel;
+        Part root;
+        float angle=5, speed=55, lastAngle=999, lastSpeed;
+        bool tunnel;
+        TunnelGrid grid;
+        int iterations, replaced, consumed;
+        GpuTunnel gpu;
+        bool cpuOnly;
+        Vector2[] probes;
+        float nextImage;
+        int generation;
+        void Fallback(Exception error)
+        {
+            gpu?.Dispose();
+            gpu=null;
+            cpuOnly=true;
+            lastAngle=999;
+            Log.Warn("GPU airflow unavailable, switching to CPU: "+error.Message);
+        }
+        Texture2D image;
+        float nextPaint, refreshEditor, nextProjection, accumulator;
+        Vector3 lastDirection;
+        int previewMode;
+        Vector2 previewLoads;
+        Vector3 lastForce;
+        float lastMach;
+
+        public void Clear()
+        {
+            foreach (var station in stations) station.Restore();
+            if (image!=null) UnityEngine.Object.Destroy(image);
+            image=null;
+            gpu?.Dispose();
+            gpu=null;
+            grid=null;
+            accumulator=0; replaced=iterations=0; lastMach=0;
+            root=null;
+            vessel=null;
+            stations.Clear();
+            tunnel=false;
+            lastForce=Vector3.zero;
+        }
+
+        bool Matches(List<Part> parts,Vessel craft)
+        {
+            if(vessel!=craft || stations.Count!=parts.Count || root==null) return false;
+            for(int i=0;i<parts.Count;i++)
+                if(!ReferenceEquals(stations[i].Part,parts[i])) return false;
+            if(HighLogic.LoadedSceneIsEditor && Time.unscaledTime>=refreshEditor)
+            {
+                refreshEditor=Time.unscaledTime+0.35f;
+                foreach(var s in stations)
+                    if(s.Part==null || s.Part.transform.localPosition!=s.LocalPosition ||
+                        s.Part.transform.localRotation!=s.LocalRotation) return false;
+            }
+            return true;
+        }
+
+        void Bind(List<Part> parts,Vessel craft,Aerodynamics current=null)
+        {
+            if(Matches(parts,craft)) return;
+            foreach(var station in stations) station.Restore();
+            stations.Clear();
+            refreshEditor=Time.unscaledTime+1;
+            vessel=craft;
+            root=parts[0];
+            lastAngle=999;
+            iterations=0;
+            nextProjection=0;
+            lastDirection=Vector3.zero;
+            for(int i=0;i<parts.Count;i++)
+            {
+                Part part=parts[i];
+                Vector3 size=part.DragCubes!=null ? part.DragCubes.WeightedSize : Vector3.zero;
+                if(size.sqrMagnitude<0.001f) size=Vector3.one*0.5f;
+                var wings=part.FindModulesImplementing<ModuleLiftingSurface>().ToArray();
+                var s=new Station {
+                    Part=part, Size=size, Wings=wings, Lift=new float[wings.Length], Foils=new Transform[wings.Length],
+                    InternalDrag=new bool[wings.Length], LocalPosition=part.transform.localPosition,
+                    LocalRotation=part.transform.localRotation,
+                    Chute=part.FindModuleImplementing<ModuleParachute>()
+                };
+                for(int j=0;j<wings.Length;j++)
+                {
+                    var wing=wings[j];
+                    string modelName=(wing as ModuleControlSurface)?.transformName ?? wing.transformName;
+                    s.Foils[j]=string.IsNullOrEmpty(modelName) ? null : part.FindModelTransform(modelName);
+                    s.Lift[j]=wing.deflectionLiftCoeff;
+                    if(current!=null && i<current.stations.Count)
+                    {
+                        Station live=current.stations[i];
+                        if(live.Part==part && live.Replaced && j<live.Wings.Length && live.Wings[j]==wing)
+                            s.Lift[j]=live.Lift[j];
+                    }
+                }
+                stations.Add(s);
+            }
+        }
+
+        void Project(Vector3 velocity,Vector3 up)
+        {
+            Vector3 forward=velocity.normalized;
+            Vector3 local=root.transform.InverseTransformDirection(forward);
+            if(Time.unscaledTime<nextProjection && Vector3.Dot(lastDirection,local)>0.9986f) return;
+            lastDirection=local;
+            nextProjection=Time.unscaledTime+0.24f;
+            Vector3 side=Vector3.Cross(up,forward);
+            if(side.sqrMagnitude<0.001f) side=Vector3.Cross(root.transform.right,forward);
+            if(side.sqrMagnitude<0.001f) side=Vector3.Cross(root.transform.up,forward);
+            side.Normalize();
+            up=Vector3.Cross(forward,side);
+            Vector3 origin=root.transform.position;
+            float extent=0;
+            foreach(var s in stations)
+            {
+                Vector3 p=s.Part.transform.position-origin;
+                extent=Mathf.Max(extent,Mathf.Max(Mathf.Abs(Vector3.Dot(side,p)),Mathf.Abs(Vector3.Dot(up,p)))+s.Size.magnitude*0.5f);
+            }
+            exposure.Begin(stations.Count,extent);
+            for(int i=0;i<stations.Count;i++)
+            {
+                Station s=stations[i];
+                if(s.Part.ShieldedFromAirstream) continue;
+                Vector3 p=s.Part.transform.position-origin;
+                Vector3 center=new Vector3(Vector3.Dot(p,side),Vector3.Dot(p,up),Vector3.Dot(p,forward));
+                exposure.Project(i,center,new Vector3(s.Extent(side),s.Extent(up),s.Extent(forward)));
+            }
+            for(int i=0;i<stations.Count;i++) stations[i].Exposed=exposure.Fraction(i);
+        }
+
+        static Vector3 Force(Station s, Vector3 velocity, Vector3 up, float rho, float sound, float fluid)
+        {
+            float magnitude=velocity.magnitude;
+            if(magnitude<0.01f) return Vector3.zero;
+            Vector3 axis=velocity/magnitude;
+            Vector3 vertical=up-axis*Vector3.Dot(axis,up);
+            float pressure=0;
+            if(fluid>0)
+            {
+                float longitudinal=Mathf.Clamp(s.Flow.x,0.35f,1.24f);
+                float deflection=Mathf.Clamp(s.Flow.y,-0.23f,0.23f);
+                velocity=velocity*Mathf.Lerp(1,longitudinal,0.55f*fluid)-vertical*(magnitude*deflection*fluid);
+                pressure=fluid*s.Flow.z*0.16f*s.Exposed;
+            }
+            Vector3 n=s.Part.transform.InverseTransformDirection(axis);
+            Vector3 a=s.Size;
+            float area=Mathf.Abs(n.x)*a.y*a.z+Mathf.Abs(n.y)*a.x*a.z+Mathf.Abs(n.z)*a.x*a.y;
+            if(s.Wings.Length>0) area*=0.17f;
+            Vector3 load=AirLoads.Evaluate(velocity,rho,sound,area,s.Exposed,Vector3.zero,0,pressure);
+            for(int j=0;j<s.Wings.Length;j++)
+                if(s.Wings[j]!=null)
+                    load+=AirLoads.Evaluate(velocity,rho,sound,0,1,s.Normal(j),3.52f*Mathf.Abs(s.Lift[j]),0);
+            return load;
+        }
+
+        private void Rasterise(Vector3 forward, Vector3 up, float pitch)
+        {
+            if (grid == null) grid=new TunnelGrid();
+            if(!cpuOnly && gpu==null && GpuTunnel.Supported)
+            {
+                var shader=ShaderLibrary.FindCompute("Airflow");
+                if(shader!=null) gpu=new GpuTunnel(shader);
+            }
+            if(probes==null || probes.Length!=stations.Count) probes=new Vector2[stations.Count];
+            grid.Clear(lastSpeed,gpu==null); iterations=consumed=0; lastAngle=pitch;
+            Vector3 anchor=((Part)root).transform.position;
+            float min=0,max=0,bottom=0,top=0;
+            foreach (var s in stations)
+            {
+                if (s.Part == null) continue;
+                Vector3 p=s.Part.transform.position-anchor;
+                float r=0.5f*s.Size.magnitude, x=-Vector3.Dot(forward,p), y=Vector3.Dot(up,p);
+                min=Mathf.Min(min,x-r); max=Mathf.Max(max,x+r);
+                bottom=Mathf.Min(bottom,y-r); top=Mathf.Max(top,y+r);
+            }
+            float scale=Mathf.Min(33f/Mathf.Max(0.1f,max-min),18f/Mathf.Max(0.1f,top-bottom));
+            float angleRad=-pitch*Mathf.Deg2Rad, sn=Mathf.Sin(angleRad), cs=Mathf.Cos(angleRad);
+            for (int i=0; i<stations.Count; ++i)
+            {
+                var s=stations[i];
+                if (s.Part==null || s.Part.ShieldedFromAirstream) continue;
+                var tr=s.Part.transform;
+                Vector3 p=tr.position-anchor;
+                float x=(-Vector3.Dot(p,forward)-(min+max)*0.5f)*scale;
+                float y=(Vector3.Dot(p,up)-(bottom+top)*0.5f)*scale;
+                float cx=32+x*cs-y*sn,cy=20+y*cs+x*sn, w=s.Extent(forward)*scale, h=s.Extent(up)*scale;
+                grid.Obstacle(cx,cy,w,h,angleRad);
+                s.CellX=cx-(Mathf.Abs(cs)*w+Mathf.Abs(sn)*h)*0.5f-1.4f; s.CellY=cy;
+                probes[i]=new Vector2(s.CellX,s.CellY);
+            }
+            gpu?.Reset(grid,probes,tunnel);
+        }
+
+        void AdvanceGrid(Vector3 forward,Vector3 up,float pitch,float airspeed,float dt)
+        {
+            if(generation!=ShaderLibrary.Generation)
+            {
+                gpu?.Dispose(); gpu=null; cpuOnly=false;
+                generation=ShaderLibrary.Generation; lastAngle=999;
+            }
+            try
+            {
+                if(gpu!=null && gpu.Failed) throw new InvalidOperationException("readback failed");
+                if(grid==null || Mathf.Abs(Mathf.DeltaAngle(pitch,lastAngle))>(tunnel?0.4f:5f) ||
+                    Mathf.Abs(airspeed-lastSpeed)>Mathf.Max(12f,0.25f*lastSpeed) || lastAngle==999)
+                {
+                    lastSpeed=airspeed;
+                    Rasterise(forward,up,pitch);
+                }
+                if(gpu!=null && gpu.ReadySteps>consumed)
+                {
+                    consumed=iterations=gpu.ReadySteps;
+                    for(int i=0;i<stations.Count;i++)
+                        stations[i].Flow=Vector3.Lerp(stations[i].Flow,gpu.Flow[i],0.24f);
+                }
+                // Bound catch-up work and reduce the cadence after settling.
+                float rate=iterations<100 ? (gpu!=null ? 135f : 65f) : 18f;
+                accumulator=Mathf.Min(3,accumulator+dt*rate);
+                int n=(int)accumulator;
+                if(n==0) return;
+                accumulator-=n;
+                if(gpu!=null)
+                {
+                    bool paint=tunnel && Time.unscaledTime>=nextImage;
+                    gpu.Advance(n,paint);
+                    if(paint) nextImage=Time.unscaledTime+0.12f;
+                    return;
+                }
+                for(int i=0;i<n;i++) grid.Step();
+                iterations+=n;
+                foreach(var s in stations)
+                    s.Flow=Vector3.Lerp(s.Flow,grid.Probe(s.CellX,s.CellY),0.24f);
+            }
+            catch(Exception e) when(!cpuOnly)
+            {
+                Fallback(e);
+                Rasterise(forward,up,pitch);
+            }
+        }
+
+        float FluidWeight(float mach)
+        {
+            // D2Q9 resolves low-speed flow. Fade its contribution through the
+            // transonic range and retain compressible panel loads at high Mach.
+            return Mathf.InverseLerp(5,50,iterations)*Mathf.InverseLerp(1.05f,0.6f,mach);
+        }
+
+        public void FixedStep(Vessel craft,Vector3 air,int mode,EngineWind jets)
+        {
+            if(craft==null || craft.packed || !craft.loaded || craft.isEVA ||
+               craft.atmDensity<0.0001 || craft.parts.Count==0 || craft.ReferenceTransform==null)
+            {
+                Clear();
+                return;
+            }
+            foreach(var part in craft.parts)
+                if(part==null) { Clear(); return; }
+            Bind(craft.parts,craft);
+            var tr=craft.ReferenceTransform;
+            Vector3 up=-tr.forward;
+            Vector3 groundVelocity=(Vector3)craft.srf_velocity;
+            Vector3 velocity=groundVelocity-air;
+            float sound=Mathf.Max(1,(float)craft.speedOfSound);
+            float rho=(float)craft.atmDensity;
+            lastMach=velocity.magnitude/sound;
+            if(float.IsNaN(lastMach) || float.IsInfinity(lastMach) || float.IsNaN(rho))
+            {
+                Clear();
+                return;
+            }
+            float fluid=0;
+            if(velocity.sqrMagnitude>0.01f)
+            {
+                Project(velocity,up);
+                if(mode==2 && lastMach<1.05f && velocity.sqrMagnitude>4)
+                {
+                    float pitch=Mathf.Atan2(-Vector3.Dot(velocity,up),Vector3.Dot(velocity,tr.up))*Mathf.Rad2Deg;
+                    AdvanceGrid(tr.up,up,pitch,velocity.magnitude,TimeWarp.fixedDeltaTime);
+                    fluid=FluidWeight(lastMach);
+                }
+            }
+            lastForce=Vector3.zero;
+            replaced=0;
+            Vector3 center=craft.CoM;
+            Vector3 origin=jets!=null ? (Vector3)craft.GetWorldPos3D() : center;
+            foreach(var s in stations)
+            {
+                Part part=s.Part;
+                Rigidbody rb=part.Rigidbody;
+                // A deployed canopy and hydrodynamic drag have distinct force models.
+                bool canopy=s.Chute!=null && (s.Chute.deploymentState==ModuleParachute.deploymentStates.DEPLOYED ||
+                    s.Chute.deploymentState==ModuleParachute.deploymentStates.SEMIDEPLOYED);
+                if(rb==null || rb.isKinematic || canopy || part.submergedPortion>0 || part.ShieldedFromAirstream)
+                {
+                    s.Restore();
+                    continue;
+                }
+                Vector3 position=part.transform.TransformPoint(s.Wings.Length>0 ? part.CoLOffset : part.CoPOffset);
+                Vector3 rotation=Vector3.Cross(rb.angularVelocity,position-center);
+                Vector3 local=velocity+rotation;
+                if(jets!=null) local-=jets.Sample(position-origin,part);
+                Vector3 force=Force(s,local,up,rho,sound,fluid);
+                if(mode==0)
+                {
+                    // Stock KSP still supplies the still-air load. Only apply
+                    // the difference due to wind, at the same centre of pressure.
+                    s.Restore();
+                    force-=Force(s,groundVelocity+rotation,up,rho,sound,0);
+                    force=AirLoads.LimitWindDelta(force,air,rb.mass,TimeWarp.fixedDeltaTime);
+                }
+                if(float.IsNaN(force.sqrMagnitude) || float.IsInfinity(force.sqrMagnitude))
+                {
+                    s.Restore();
+                    continue;
+                }
+                if(mode!=0) { s.Replace(); replaced++; }
+                // Limit the impulse to a fraction of local momentum at high time warp.
+                float limit=rb.mass*0.40f*Mathf.Max(1,local.magnitude)/Mathf.Max(0.001f,TimeWarp.fixedDeltaTime);
+                force=Vector3.ClampMagnitude(force,limit);
+                lastForce+=force;
+                rb.AddForceAtPosition(force,position,ForceMode.Force);
+            }
+        }
+
+        public string Status
+        {
+            get
+            {
+                int stockSignals=0;
+                foreach(var s in stations)
+                {
+                    if(!s.Replaced || s.Part==null) continue;
+                    if(s.Part.dragModel!=Part.DragModel.NONE || s.Part.bodyLiftMultiplier!=0 ||
+                        Mathf.Abs(s.Part.dragScalar)>0.001f || Mathf.Abs(s.Part.bodyLiftScalar)>0.001f) stockSignals++;
+                    foreach(var w in s.Wings)
+                        if(w!=null && (w.deflectionLiftCoeff!=0 || w.liftForce.sqrMagnitude+w.dragForce.sqrMagnitude>1e-6f))
+                            stockSignals++;
+                }
+                return "overrides="+replaced+" solver="+(gpu!=null ? "GPU" : grid==null ? "grid" : "CPU")+
+                    " stations="+stations.Count+" mach="+lastMach.ToString("F2")+" forceKN="+lastForce.magnitude.ToString("F2")+
+                    " flowSteps="+iterations+" stockSignals="+stockSignals;
+            }
+        }
+
+        public void Panel(int mode,Aerodynamics current)
+        {
+            bool editor=HighLogic.LoadedSceneIsEditor;
+            Vessel craft=HighLogic.LoadedSceneIsFlight ? FlightGlobals.ActiveVessel : null;
+            if (!editor && craft==null) { Clear(); return; }
+            var parts=editor ? EditorLogic.fetch?.ship?.parts : craft.parts;
+            if (parts==null || parts.Count==0) { Clear(); return; }
+            if (GUILayout.Button(UI.Loc.T(tunnel ? "tunnel_close" : "tunnel_open")))
+            {
+                tunnel=!tunnel; lastAngle=999;
+                if (!tunnel) { Clear(); return; }
+            }
+            if (!tunnel) return;
+            foreach(var part in parts) if(part==null) return;
+            Bind(parts,craft,current);
+            previewMode=mode==2 ? 2 : 1;
+            Transform tr=editor ? parts[0].transform : craft.ReferenceTransform;
+            Vector3 forward=editor && EditorDriver.editorFacility==EditorFacility.SPH ? Vector3.forward : tr.up;
+            Vector3 up=editor && EditorDriver.editorFacility==EditorFacility.SPH ? Vector3.up : -tr.forward;
+            GUILayout.Label(string.Format("{0}  {1:F1} deg     {2:F0} m/s",UI.Loc.T("tunnel_aoa"),angle,speed));
+            angle=GUILayout.HorizontalSlider(angle,-22f,22f);
+            speed=GUILayout.HorizontalSlider(speed,5f,190f);
+            if(Event.current.type==EventType.Repaint)
+                AdvanceGrid(forward,up,angle,speed,Time.unscaledDeltaTime);
+            if (image==null)
+            {
+                image=new Texture2D(TunnelGrid.Width,TunnelGrid.Height,TextureFormat.RGB24,false);
+                image.filterMode=FilterMode.Point;
+                nextPaint=0;
+            }
+            if (grid!=null && Time.realtimeSinceStartup>=nextPaint)
+            {
+                grid.Paint(); image.SetPixels32(grid.Pixels); image.Apply(false,false); nextPaint=Time.realtimeSinceStartup+0.15f;
+            }
+            Vector3 test=(forward*Mathf.Cos(angle*Mathf.Deg2Rad)-up*Mathf.Sin(angle*Mathf.Deg2Rad))*speed;
+            if(Event.current.type==EventType.Repaint)
+            {
+                Vector3 force=Vector3.zero;
+                Project(test,up);
+                float blend=previewMode==2 ? FluidWeight(speed/340f) : 0;
+                foreach(var s in stations)
+                    if(s.Part!=null && !s.Part.ShieldedFromAirstream) force+=Force(s,test,up,1.225f,340f,blend);
+                previewLoads=new Vector2(Vector3.Dot(force,Vector3.ProjectOnPlane(up,test).normalized),-Vector3.Dot(force,test.normalized));
+            }
+            GUILayout.Label(UI.Loc.T(previewMode==2 ? "opt_aero_fluid" : "opt_aero_grid")+(gpu!=null ? "  GPU" : "  CPU"));
+            GUILayout.Label(image,GUILayout.Width(400),GUILayout.Height(200));
+            GUILayout.Label(string.Format(UI.Loc.T("tunnel_forces")+"  {0:F2} / {1:F2} kN",previewLoads.x,previewLoads.y));
+            GUILayout.Label(UI.Loc.T("tunnel_hint"));
+        }
+    }
+}

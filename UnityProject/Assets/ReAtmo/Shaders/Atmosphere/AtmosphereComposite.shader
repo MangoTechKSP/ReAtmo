@@ -1,0 +1,446 @@
+// Atmospheric scattering for one planet, applied over the rendered scene.
+// Every pixel marches its view ray through the atmosphere up to whatever it hits, accumulating in-scattered
+// light and transmittance, then combines them with the colour already on screen.
+//
+// Pass 0 "Exact": reads a copy of the scene (_RA_SceneCopy) and writes the combined colour.
+// Pass 1 "Blend": no scene copy; combines through fixed-function blending. Slightly less accurate in dark
+//                 areas, kept as a fallback for setups where the scene cannot be copied.
+Shader "ReAtmo/Atmosphere/Composite"
+{
+    SubShader
+    {
+        Cull Off
+        ZWrite Off
+        ZTest Always
+
+        CGINCLUDE
+        #pragma target 3.5
+        #include "UnityCG.cginc"
+        #include "../Include/Fullscreen.hlsl"
+        #include "../Include/AtmosphereCommon.hlsl"
+        #include "../Include/PlanetRay.hlsl"
+        #include "../Include/VolumeCloudCommon.hlsl"
+
+        sampler2D _RA_SceneCopy;
+        float4x4 _RE_Clip;
+        float4 _RE_East;
+        float4x4 _RV_SkyFrame;
+        float4 _RV_SkyIce;
+        float4 _RA_SkyExposure;
+
+        // Optically thin ice: one shell intersection per deck. No extra
+        // full-screen target, shadow march or history pair on Kerbin.
+        void SkyIce(PlanetRay ray, float sunHeight, inout float3 lum, inout float3 trans)
+        {
+            if (_RV_SkyIce.y < 0.5) return;
+            float a,b;
+            if (_RV_SkyIce.x > 0 && RaySphere(ray.origin,ray.dir,_RV_SkyIce.z,a,b))
+            {
+                float t = a > 0 ? a : b;
+                if (t>0 && t<ray.surfaceT)
+                {
+                    float3 normal = (ray.origin+ray.dir*t)/_RV_SkyIce.z;
+                    float3 q = mul((float3x3)_RV_SkyFrame,normal);
+                    float2 air = tex2Dlod(_RV_CoverageMap,float4(OctEncode(q),0,2.5)).rg;
+                    float cover = smoothstep(0.60,0.92,air.x);
+                    if (cover>0)
+                    {
+                        float lod = log2(max(1,t*_RA_March.z*9));
+                        float pattern = IcePattern(q*24,air.y,lod,air.x);
+                        float alpha = cover*pattern*min(0.31,0.089/max(0.1,abs(dot(normal,ray.dir))));
+                        float3 lit = SunTransmittance(_RV_SkyIce.z,dot(normal,_RA_SunDir.xyz))*0.082;
+                        if (a>0) lum = lerp(lum,lit,alpha);
+                        else lum += trans*lit*alpha;
+                        trans *= 1-alpha;
+                    }
+                }
+            }
+            // Mesospheric ice stays sunlit after the lower sky enters shadow.
+            if (sunHeight > -0.045 || sunHeight < -0.36 || ray.originRadius > _RV_SkyIce.w) return;
+            if (!RaySphere(ray.origin,ray.dir,_RV_SkyIce.w,a,b) || b<=0 || b>=ray.surfaceT) return;
+            float3 n = (ray.origin+ray.dir*b)/_RV_SkyIce.w;
+            float3 polar = mul((float3x3)_RV_SkyFrame,n);
+            float dip = sqrt(saturate(1-(_RA_Radii.x/_RV_SkyIce.w)*(_RA_Radii.x/_RV_SkyIce.w)));
+            float lit = smoothstep(-dip,0.04-dip,dot(n,_RA_SunDir.xyz))*smoothstep(0.69,0.93,abs(polar.y));
+            if (lit<=0) return;
+            float wave = tex3Dlod(_RV_DetailTex,float4(polar*float3(3,14,4),1.5)).r;
+            float folds = sin(245*polar.y+52*polar.x+wave*9);
+            lum += trans*float3(0.004,0.012,0.021)*lit*smoothstep(0.28,0.79,wave+0.16*folds)
+                * (1-smoothstep(-0.12,-0.045,sunHeight));
+        }
+
+        // Solar shaft-map lookup for the air integral. The ground shadow still
+        // uses CloudBeam; this path keeps each sample on the sun-aligned cache,
+        // opens the gaps, and holds the beam through the lower deck so a camera
+        // under or inside the cloud still sees the column. The cache fades at
+        // its rim and the remaining cloud above the sample.
+        float AirShaft(float3 p, float r)
+        {
+            if (_RV_Enable.z <= 0.0 || r >= _RV_Shell.y) return 1.0;
+            float3 right, up;
+            SolarAxes(right, up);
+            float3 rel = p - _RA_CamPos.xyz;
+            float2 q = float2(dot(right, rel), dot(up, rel)) / SolarSpan();
+            float border = 1.0 - smoothstep(0.34, 0.49, max(abs(q.x), abs(q.y)));
+            float heightFade = 1.0 - smoothstep(lerp(_RV_Shell.x, _RV_Shell.y, 0.58), _RV_Shell.y, r);
+            float light = tex2Dlod(_RV_ShaftMap, float4(q + 0.5, 0, 0)).r;
+            float gap = smoothstep(0.06, 0.76, light);
+            return lerp(1.0, gap, _RV_Enable.z * border * heightFade);
+        }
+
+        // Returns false when the pixel is not affected by this planet's atmosphere.
+        bool MarchAtmosphere(FullscreenVaryings i, bool skyPass, out float3 inscatter, out float3 transmittance, out float shadow)
+        {
+            inscatter = 0.0;
+            transmittance = 1.0;
+            shadow = 1.0;
+
+            PlanetRay ray = BuildPlanetRay(i);
+            float cloudVisibility=1;
+            if (skyPass)
+            {
+                float3 up=normalize(ray.origin);
+                float az=(i.uv.x-0.5)*2*RA_PI, h=i.uv.y*i.uv.y;
+                ray.dir=up*h+(_RE_East.xyz*sin(az)+cross(up,_RE_East.xyz)*cos(az))*sqrt(saturate(1-h*h));
+                ray.surfaceT=1e20;
+                ray.hasSurface=false;
+                float4 xy=mul(_RE_Clip,float4(ray.dir,0));
+                float2 n=xy.xy/max(xy.w,0.001);
+                cloudVisibility=step(0.001,xy.w)*saturate((1-max(abs(n.x),abs(n.y)))*9);
+                n.y*=_ProjectionParams.x*_RA_Flip.x;
+                #if UNITY_UV_STARTS_AT_TOP
+                    n.y=-n.y;
+                #endif
+                i.uv=saturate(n*0.5+0.5);
+            }
+            else if (BehindBody(ray.dir)) return false;
+            float rg = _RA_Radii.x, rt = _RA_Radii.y;
+
+            float a0, a1;
+            if (!RaySphere(ray.origin, ray.dir, rt, a0, a1) || a1 <= 0.0) return false;
+            if (!skyPass && !ray.geometry && _RA_Flags.y < 0.5) return false;
+
+            float tStart = max(a0, 0.0);
+            float tEnd = min(a1, ray.surfaceT);
+            if (tEnd <= tStart) return false;
+
+            float span = tEnd - tStart;
+            float hB = length(ray.origin + ray.dir * tEnd) - rg;
+            // The two endpoints of a limb ray can both be in vacuum, while
+            // its midpoint is in dense air. Allocate samples on both sides
+            // of closest approach without increasing the ray's step budget.
+            float along = dot(ray.origin, ray.dir);
+            float3 tangentPoint = ray.origin - ray.dir * along;
+            float split = saturate((-along - tStart) / span);
+            float hMin = length(tangentPoint + ray.dir * (along + tStart + split * span)) - rg;
+
+            float cosTheta = dot(ray.dir, _RA_SunDir.xyz);
+            float phaseR = RayleighPhase(cosTheta);
+            float phaseM = MiePhase(cosTheta, _RA_MieExt.a);
+
+            int steps = skyPass ? 12 : (int)clamp(_RA_March.x, 4.0, 96.0);
+            int first = split >= 1.0 ? steps : split <= 0.0 ? 0 :
+                (int)clamp(floor(split * steps + 0.5), 1.0, steps - 1.0);
+            float firstStep = rcp(max(1, first));
+            float secondStep = rcp(max(1, steps-first));
+            float fall = saturate((length(tangentPoint + ray.dir * (along + tStart)) - rg - hMin)
+                * (0.55 * _RA_Rayleigh.a));
+            float rise = saturate((hB - hMin) * (0.55 * _RA_Rayleigh.a));
+            float jitter = 0.5 + (InterleavedGradientNoise(i.positionCS.xy) - 0.5) * _RA_March.y;
+
+            // Clouds on this pixel: what they add, what they let through, and how far away they are.
+            float4 cloud = float4(0.0, 0.0, 0.0, 1.0);
+            float cloudT = 1e20;
+            if (_RV_Enable.x > 0.5 && cloudVisibility>0)
+                cloud = lerp(cloud,SampleCloudBuffers(i.uv, ray.surfaceT, cloudT),cloudVisibility);
+            if(skyPass) jitter=0.5;
+            bool cloudPending = cloud.a < 0.999;
+            // Atmosphere jitter is independent of cloud reprojection.
+            if (_RV_Enable.x > 0.5) jitter = lerp(0.5, jitter, 0.12);
+            float cloudDepth = 0.0;
+            shadow = VolumeGroundShadow(ray, cloudDepth);
+            // From orbit the air fills a surface shadow back in. Dim that
+            // column by the cloud optical depth, so a thin sheet only greys
+            // the ground and a thick deck stays dark. The cloud itself is
+            // added separately and keeps its own brightness.
+            float orbitalShade = _RV_Enable.y>0 && ray.hasSurface
+                ? cloudDepth*smoothstep(10,42,ray.originRadius-rg) : 0;
+            if (_RV_East.w > 0 && ray.hasSurface && ray.surfaceT < 24.0)
+                shadow *= 1-0.43*smoothstep(0.0,0.065,dot(normalize(ray.origin),_RA_SunDir.xyz))*
+                    (1-TerrainLight(ray.dir * ray.surfaceT,hB));
+
+            float3 lum = 0.0;
+            float3 cloudLum = 0.0;
+            float3 trans = 1.0;
+            float prev = 0.0;
+
+            float openAir = smoothstep(0.008, 0.08, cloud.a) * cloud.a;
+            float sunward = lerp(0.58, 1.0, smoothstep(-0.18, 0.62, cosTheta));
+            bool sampleShafts = !skyPass && _RV_Enable.z > 0.0 && openAir > 1e-4;
+            UNITY_LOOP for (int s = 0; s < steps; s++)
+            {
+                bool nearLeg = s < first;
+                float u = nearLeg ? (s + 1.0) * firstStep : (s + 1.0 - first) * secondStep;
+                float warp = u + (nearLeg ? fall : -rise) * u * (1.0-u);
+                float next = nearLeg ? split * warp : split + (1.0-split) * warp;
+                float dt = (next - prev) * span;
+                float t = tStart + (prev + (next - prev) * jitter) * span;
+                prev = next;
+
+                float3 p = tangentPoint + ray.dir * (along + t);
+                float pr = length(p);
+                float alt = pr - rg;
+                float muSun = dot(p, _RA_SunDir.xyz) / pr;
+
+                MediumSample m = SampleMedium(alt);
+                float3 ext = max(m.ext, 1e-9);
+                float3 stepT = exp(-ext * dt);
+
+                // A cloud blocks direct light, while diffuse skylight remains.
+                float beam = 1.0;
+                if (sampleShafts && pr < _RV_Shell.y + dt * 0.5)
+                {
+                    // Integrate visibility across the interval. A lone sample
+                    // would reproduce the shadow edge in discrete bands.
+                    float3 centre = ray.origin + ray.dir * (tStart + next * span - 0.5 * dt);
+                    int taps = (int)clamp(ceil(dt * 5.0), 1.0, 6.0);
+                    float lit = 0.0;
+                    UNITY_LOOP for (int b = 0; b < taps; b++)
+                    {
+                        float3 airPoint = centre + ray.dir * (dt * ((b + 0.5) / taps - 0.5));
+                        lit += AirShaft(airPoint, length(airPoint));
+                    }
+                    beam = lit / taps;
+                }
+                float terrain = 1.0;
+                if (_RV_Enable.y > 0.5 && alt < 16.0) terrain = TerrainLight(p - ray.origin, alt);
+                // Shaft contrast belongs to air that is not covered by cloud
+                // radiance. Darkening the haze in front of a cloud reprints
+                // the coarse shaft map as blocky cloud-top shade.
+                float shaft = lerp(1.0, beam, openAir * sunward);
+                float dense = saturate(0.40 * exp(-alt * _RA_MieScat.a) + 0.60 * exp(-alt * _RA_Rayleigh.a));
+                float fill = 1.0 - 0.26 * (1.0 - shaft) * dense;
+                float3 src = shaft * terrain * SunTransmittance(pr, muSun) * (m.scatR * phaseR + m.scatM * phaseM)
+                    + fill * MultiScatter(alt, muSun) * (m.scatR + m.scatM);
+
+                // Split the one interval containing the cloud at its actual depth.
+                // The sample jitter must not move an entire step of air in front
+                // of or behind the cloud. frontT * backT equals stepT.
+                float endT = tStart + next * span;
+                if (cloudPending && cloudT <= endT)
+                {
+                    float3 frontT = exp(-ext * clamp(cloudT - (endT - dt), 0.0, dt));
+                    float3 air = (1.0 - frontT) + cloud.a * (frontT - stepT);
+                    lum += trans * (src * air / ext);
+                    cloudLum += trans * frontT * cloud.rgb;
+                    trans *= cloud.a;
+                    cloudPending = false;
+                }
+                else lum += trans * (src - src * stepT) / ext;
+                trans *= stepT;
+            }
+
+            if (cloudPending)
+            {
+                cloudLum += trans * cloud.rgb;
+                trans *= cloud.a;
+            }
+            // Only the air seen past the cloud is shaded. A covered pixel
+            // keeps the cloud, and the haze in front of it, unchanged.
+            if (orbitalShade>0) lum *= 1.0-min(0.86,2.05*orbitalShade*saturate(cloud.a));
+            // Apply the camera calibration to air alone. The cloud buffer
+            // retains its own illumination and the underlying scene keeps its
+            // exposure. Reflections use the display-referred calibration.
+            lum *= _RA_SkyExposure.x * (!skyPass && _RA_Flags.w > 0.5 ? _RA_SkyExposure.y : 1.0);
+            lum += cloudLum;
+
+            // Long oblique light paths preferentially lose short wavelengths.
+            // Keep this correction common to the sky and its reflection.
+            float sunHeight = dot(ray.origin / ray.originRadius,_RA_SunDir.xyz);
+            SkyIce(ray,sunHeight,lum,trans);
+            float dusk=(1-smoothstep(0.0,0.115,sunHeight))*smoothstep(-0.12,-0.01,sunHeight)
+                     *(1-smoothstep(0.0,0.25,(ray.originRadius-rg)/(rt-rg)));
+            float warm=0.42+0.58*saturate(cosTheta);
+            lum*=lerp(1.0,float3(1.25,0.81,0.65),dusk*warm);
+            inscatter = lum * _RA_Sun.rgb;
+            transmittance = trans;
+            return true;
+        }
+        ENDCG
+
+        Pass
+        {
+            Name "Exact"
+            Blend Off
+
+            CGPROGRAM
+            #pragma vertex FullscreenVert
+            #pragma fragment Frag
+
+            #include "../Include/LocalEnvironment.hlsl"
+            float4 Frag(FullscreenVaryings i) : SV_Target
+            {
+                float3 lum, trans;
+                float shadow;
+                // Below the trough envelope the water integral replaces
+                // the entire air path. Keep only the small refracted sky LUT.
+                if(_RE_Surface.x>0.5 && _RE_Origin.w>0 && _RE_Origin.z < -5)
+                {
+                    lum=0; trans=1; shadow=1;
+                }
+                else if (!MarchAtmosphere(i, false, lum, trans, shadow)) discard;
+
+                float4 scene = tex2Dlod(_RA_SceneCopy, float4(SceneCopyUV(i), 0.0, 0.0));
+                UNITY_BRANCH if (any(_RE_Surface.xyz > 0.001) || any(_RE_Weather.xyz > 0.001) ||
+                                 _RW_Parameters.x>0.5 || any(_RE_Air.xyz>0.001) || _RE_RadiationFog>0 ||
+                                 _RE_Climate.w>0 || _RE_Shock.w>0 || _RE_Season.y>0.5)
+                    ApplyEnvironment(i, scene.rgb, lum, trans, shadow);
+                scene.rgb *= _RA_Flags.z > 0.5 ? pow(shadow, 1.0 / 2.2) : shadow;
+
+                float3 outRgb;
+                if (_RA_Flags.w > 0.5)
+                {
+                    // HDR target: plain radiance arithmetic, the game's own tonemapper follows.
+                    outRgb = scene.rgb * trans + lum * _RA_Sun.a * 0.1;
+                }
+                else
+                {
+                    // The scene is already display-referred. Treat it as the output of the same exposure curve
+                    // used for the sky, attenuate it in that space and add the in-scattered light, so the sum
+                    // rolls off towards white instead of clipping.
+                    float3 lin = min(TargetToLinear(scene.rgb), 0.9999);
+                    float3 result = 1.0 - pow(1.0 - lin, max(trans, 1e-4)) * exp(-lum * _RA_Sun.a);
+                    outRgb = LinearToTarget(result);
+                }
+                ApplyLens(i.uv, outRgb);
+                return float4(outRgb, scene.a);
+            }
+            ENDCG
+        }
+
+        Pass
+        {
+            Name "Blend"
+            // result = sky * (1 - scene) + scene * transmittance
+            Blend OneMinusDstColor SrcAlpha, Zero One
+
+            CGPROGRAM
+            #pragma vertex FullscreenVert
+            #pragma fragment Frag
+
+            float4 Frag(FullscreenVaryings i) : SV_Target
+            {
+                float3 lum, trans;
+                float shadow;
+                if (!MarchAtmosphere(i, false, lum, trans, shadow)) discard;
+
+                float3 sky = LinearToTarget(Tonemap(lum));
+                float t = dot(trans, float3(0.2126, 0.7152, 0.0722)) * shadow;
+                float tTarget = _RA_Flags.z > 0.5 ? pow(t, 1.0 / 2.2) : t;
+                return float4(sky, tTarget);
+            }
+            ENDCG
+        }
+        Pass
+        {
+            Name "Precipitation"
+            Blend SrcAlpha OneMinusSrcAlpha
+            ColorMask RGB
+            CGPROGRAM
+            #pragma target 4.0
+            #pragma vertex DropVert
+            #pragma fragment DropFrag
+            #include "../Include/Precipitation.hlsl"
+            ENDCG
+        }
+        Pass
+        {
+            Name "ReflectedSky"
+            Blend Off
+            CGPROGRAM
+            #pragma vertex FullscreenVert
+            #pragma fragment Sky
+            float4 Sky(FullscreenVaryings i):SV_Target
+            {
+                float3 light,trans; float shadow;
+                if(!MarchAtmosphere(i,true,light,trans,shadow)) return 0;
+                return float4(LinearToTarget(Tonemap(light)),1);
+            }
+            ENDCG
+        }
+        Pass
+        {
+            Name "WaveSlopes"
+            Blend Off
+            CGPROGRAM
+            #pragma vertex FullscreenVert
+            #pragma fragment Gradients
+            // Periodic Fourier slopes. The integer wave vectors tile exactly,
+            // with phases and directions spread across an annulus.
+            float2 PackSlope(float2 q,float seed)
+            {
+                float2 gradient=0;
+                UNITY_LOOP for(int k=0;k<96;k++)
+                {
+                    float f=k+1;
+                    float angle=f*2.399963+seed;
+                    float frequency=exp2(2.1+frac(f*0.41421356+seed)*4.7);
+                    float2 wave=round(float2(cos(angle),sin(angle))*frequency);
+                    float phase=2*RA_PI*(dot(q,wave)+frac(sin(f*12.917+seed)*1573.31));
+                    float weight=rsqrt(1+frequency*0.083);
+                    gradient+=normalize(wave)*cos(phase)*weight;
+                }
+                return 0.5+clamp(gradient*0.068,-0.49,0.49);
+            }
+            float4 Gradients(FullscreenVaryings i):SV_Target
+            {
+                return float4(PackSlope(i.uv,0.0),PackSlope(i.uv,1.743));
+            }
+            ENDCG
+        }
+        Pass
+        {
+            Name "TraceWater"
+            Blend Off
+            CGPROGRAM
+            #pragma vertex FullscreenVert
+            #pragma fragment TraceWater
+            #include "../Include/LocalEnvironment.hlsl"
+            ENDCG
+        }
+        Pass
+        {
+            Name "SurfaceWash"
+            Blend SrcAlpha OneMinusSrcAlpha
+            ColorMask RGB
+            CGPROGRAM
+            #pragma target 4.0
+            #pragma vertex WashVert
+            #pragma fragment WashFrag
+            #include "../Include/SurfaceWash.hlsl"
+            ENDCG
+        }
+        Pass
+        {
+            Name "BakeStorm"
+            Blend Off
+            CGPROGRAM
+            #pragma vertex FullscreenVert
+            #pragma fragment BakeStorm
+            #include "../Include/BakeStorm.hlsl"
+            ENDCG
+        }
+        Pass
+        {
+            Name "VolumeAurora"
+            Blend OneMinusDstColor One
+            ColorMask RGB
+            CGPROGRAM
+            #pragma vertex FullscreenVert
+            #pragma fragment AuroraFrag
+            #include "../Include/Aurora.hlsl"
+            ENDCG
+        }
+    }
+    Fallback Off
+}

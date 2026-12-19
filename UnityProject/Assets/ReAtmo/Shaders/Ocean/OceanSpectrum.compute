@@ -1,0 +1,152 @@
+#pragma kernel Rows
+#pragma kernel Columns
+#pragma kernel Surface
+
+#define SIDE 64
+#define TAU 6.28318530718
+
+struct Wave { float4 hx; float4 z; };
+RWStructuredBuffer<Wave> _Rows;
+RWStructuredBuffer<Wave> _Field;
+RWTexture2DArray<float4> _Ocean;
+float4 _Wind;
+float4 _OceanTime; // periodic time, gravity, elapsed, reset foam
+
+groupshared float4 rowHX[SIDE];
+groupshared float2 rowZ[SIDE];
+
+float Domain(uint band) { return band == 0 ? 64.0 : 8.0; }
+uint Index(uint x, uint y, uint band) { return x + SIDE * (y + SIDE * band); }
+
+float2 MulComplex(float2 a, float2 b)
+{
+    return float2(a.x*b.x-a.y*b.y, a.x*b.y+a.y*b.x);
+}
+
+float2 RandomNormal(uint2 p, uint band)
+{
+    uint h = p.x + 1317u * p.y + 17291u * band;
+    h = (h ^ 61u) ^ (h >> 16);
+    h = (h + (h << 3)) ^ (h >> 4);
+    h *= 668265261u;
+    h ^= h >> 15;
+    float2 seed = (float2(h & 65535u, h >> 16) + 0.5) / 65536.0;
+    float sn, cs;
+    sincos(TAU * seed.y, sn, cs);
+    return sqrt(-2.0 * log(seed.x)) * float2(cs,sn);
+}
+
+float2 Initial(uint2 p, uint band, float2 k, float kLength)
+{
+    float2 wind = band == 0 ? _Wind.xy : _Wind.zw;
+    float speed = length(wind);
+    float heading = dot(k,wind) / max(0.001,kLength*speed);
+    // Directional gravity-wave spectrum with a wind-dependent peak and
+    // tapered upper frequencies. Cascade bands overlap softly.
+    float index = kLength * Domain(band) / TAU;
+    float peak = band == 0 ? lerp(3.5, 1.6, saturate(speed/18)) : lerp(6.0, 3.0, saturate(speed/18));
+    float frequency = sqrt(index / peak);
+    float peakShape = exp(-0.5 * pow((frequency-1.0)/0.13,2));
+    float spectrum = exp(-1.25*pow(peak/max(index,0.01),2)) *
+        (1+1.7*peakShape) / max(index*index*index*index,1);
+    float directional = pow(saturate(0.5+0.5*heading),5.0) * smoothstep(0.1,1.2,speed);
+    float bandWindow = smoothstep(band == 0 ? 1.0 : 2.0, band == 0 ? 2.0 : 4.0, index)
+        * (1.0 - smoothstep(12.0,28.0,index));
+    float amplitude = (band == 0 ? 0.124 : 0.036) * min(1.35,speed/13);
+    return RandomNormal(p,band) * (sqrt(spectrum * directional) * bandWindow * amplitude);
+}
+
+void Inverse(uint i)
+{
+    [unroll] for (uint len = 2; len <= SIDE; len *= 2)
+    {
+        uint halfLen = len / 2;
+        uint j = i & (halfLen - 1);
+        uint lo = (i & ~(len-1)) + j;
+        float sn, cs;
+        sincos(TAU * j / len, sn, cs);
+        float2 w = float2(cs,sn) * ((i & halfLen) != 0 ? -1.0 : 1.0);
+        float4 a = rowHX[lo], b = rowHX[lo+halfLen];
+        float4 hx = a + float4(MulComplex(b.xy,w),MulComplex(b.zw,w));
+        float2 z = rowZ[lo] + MulComplex(rowZ[lo+halfLen],w);
+        GroupMemoryBarrierWithGroupSync();
+        rowHX[i] = hx;
+        rowZ[i] = z;
+        GroupMemoryBarrierWithGroupSync();
+    }
+}
+
+[numthreads(SIDE,1,1)]
+void Rows(uint3 lid:SV_GroupThreadID, uint3 group:SV_GroupID)
+{
+    uint i = lid.x;
+    uint2 p = uint2(reversebits(i)>>26,group.x);
+    uint band = group.y;
+    int2 cells = int2(p) - SIDE * int2(p >= SIDE/2);
+    float2 k = cells * (TAU / Domain(band));
+    float magnitude = length(k);
+    float2 h = 0, displacementX = 0, displacementZ = 0;
+    // Exclude DC and unpaired Nyquist terms. Pair +/- k so the inverse
+    // transform returns a real height and two real horizontal offsets.
+    if (magnitude > 0 && all(p != SIDE / 2))
+    {
+        uint2 mirror = (SIDE - p) & (SIDE-1);
+        float omega = round(sqrt(_OceanTime.y*magnitude)*(256.0/TAU))*(TAU/256.0);
+        float sn,cs;
+        sincos(omega*_OceanTime.x,sn,cs);
+        float2 positive = Initial(p,band,k,magnitude);
+        float2 negative = Initial(mirror,band,-k,magnitude);
+        // Re(h exp(i k x)) travels downwind when its temporal phase decreases.
+        h = MulComplex(positive,float2(cs,-sn)) + MulComplex(negative*float2(1,-1),float2(cs,sn));
+        float2 quadrature = float2(-h.y,h.x) / magnitude;
+        displacementX = quadrature*k.x;
+        displacementZ = quadrature*k.y;
+    }
+    rowHX[i] = float4(h,displacementX);
+    rowZ[i] = displacementZ;
+    GroupMemoryBarrierWithGroupSync();
+    Inverse(i);
+    Wave result;
+    result.hx=rowHX[i];
+    result.z=float4(rowZ[i],0,0);
+    _Rows[Index(i,group.x,band)]=result;
+}
+
+[numthreads(SIDE,1,1)]
+void Columns(uint3 lid:SV_GroupThreadID, uint3 group:SV_GroupID)
+{
+    uint i = lid.x;
+    Wave input = _Rows[Index(group.x, reversebits(i)>>26, group.y)];
+    rowHX[i] = input.hx;
+    rowZ[i] = input.z.xy;
+    GroupMemoryBarrierWithGroupSync();
+    Inverse(i);
+    Wave result;
+    result.hx=rowHX[i];
+    result.z=float4(rowZ[i],0,0);
+    _Field[Index(group.x,i,group.y)]=result;
+}
+
+float3 Displacement(uint2 p, uint band)
+{
+    p &= SIDE-1;
+    Wave v=_Field[Index(p.x,p.y,band)];
+    return float3(v.hx.z, v.hx.x, v.z.x);
+}
+
+[numthreads(8,8,1)]
+void Surface(uint3 p:SV_DispatchThreadID)
+{
+    uint band=p.z;
+    float cap=band == 0 ? 0.18 : 0.055;
+    float h=clamp(Displacement(p.xy,band).y,-cap,cap);
+    float3 dx=(Displacement(p.xy+uint2(1,0),band)-Displacement(p.xy-uint2(1,0),band))*(SIDE*0.5/Domain(band));
+    float3 dz=(Displacement(p.xy+uint2(0,1),band)-Displacement(p.xy-uint2(0,1),band))*(SIDE*0.5/Domain(band));
+    float a=1+1.25*dx.x, b=1+1.25*dz.z, shear=0.625*(dx.z+dz.x);
+    float determinant=a*b-shear*shear;
+    float2 gradient=float2(b*dx.y-shear*dz.y,a*dz.y-shear*dx.y)/max(0.44,determinant);
+    float prior=_OceanTime.w>0 ? 0.0 : _Ocean[p].w;
+    float foam=prior*exp(-2.7*_OceanTime.z);
+    foam += saturate((0.76-determinant)*2.6)*min(1.0,11.0*_OceanTime.z);
+    _Ocean[p]=float4(clamp(gradient,-0.7,0.7),h,saturate(foam));
+}

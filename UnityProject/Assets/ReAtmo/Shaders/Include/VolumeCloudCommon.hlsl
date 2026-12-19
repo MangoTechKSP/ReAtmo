@@ -1,0 +1,742 @@
+#ifndef REATMO_VOLUME_CLOUD_COMMON_INCLUDED
+#define REATMO_VOLUME_CLOUD_COMMON_INCLUDED
+#include "Noise.hlsl"
+
+// Values describing one volumetric cloud layer, and the lookup of its coverage map. Shared by the cloud
+// pass itself and by the atmosphere pass, which draws the layer's shadow on the ground.
+
+float4 _RV_Shell;       // x bottom radius km, y top radius km, z coverage 0..1, w extinction per km at full density
+float4 _RV_Noise;       // x 1 / shape repeat (per km), y 1 / detail repeat (per km), z edge erosion, w lowest cloud top (fraction of the layer)
+float4 _RV_March;       // x view steps, y light steps, z 1 = erode with detail noise, w farthest distance marched (km)
+float4 _RV_Step;        // x near step length km, y distance where that step has doubled, km
+float4 _RV_Light;       // x sunlight gain, y skylight gain, z resolution divisor, w strength of the shadow on the ground
+float4 _RV_Offset;      // xyz drift of the noise, in repeats
+float4 _RV_Tint;        // rgb
+float4 _RV_CovSize;     // xy coverage size and last mip, zw wisp and wave strengths
+float4x4 _RV_WorldToLayer;
+sampler2D _RV_CoverageMap, _RV_Tile;
+float4x4 _RV_TileFrame;
+float4 _RV_Page; // longitude & latitude in turns, atlas/page width, pixels/radian
+float _RV_TileActive;
+float _RV_Morphology; // 0 legacy, 1 lower troposphere, 2 high ice
+float4 _RV_Regime; // development, lift, moisture, optional authored profile weight
+float4 _RV_Stream; // terrestrial, signed zonal flow, annual wind chart, unused
+
+// Octahedral mapping between directions and the unit square, y being the pole axis. One square texture
+// covers the whole sphere with nearly uniform texel size and no polar pinching.
+float2 OctEncode(float3 n)
+{
+    n /= abs(n.x) + abs(n.y) + abs(n.z);
+    float2 e = n.xz;
+    if (n.y < 0.0)
+    {
+        float2 s = float2(e.x >= 0.0 ? 1.0 : -1.0, e.y >= 0.0 ? 1.0 : -1.0);
+        e = (1.0 - abs(e.yx)) * s;
+    }
+    return e * 0.5 + 0.5;
+}
+
+float3 OctDecode(float2 uv)
+{
+    float2 e = uv * 2.0 - 1.0;
+    float3 n = float3(e.x, 1.0 - abs(e.x) - abs(e.y), e.y);
+    float t = saturate(-n.y);
+    n.x += n.x >= 0.0 ? -t : t;
+    n.z += n.z >= 0.0 ? -t : t;
+    return normalize(n);
+}
+
+// Local cloud cover in a direction given in the layer's own frame: 0 = clear, 1 = solid overcast.
+// footprint = angular size of the area being asked about.
+float2 LayerWeather(float3 dirLayer, float footprint)
+{
+    float texel = 2.2 / _RV_CovSize.x;
+    float lod = clamp(log2(max(footprint / texel, 1.0)), 0.0, _RV_CovSize.y);
+    // Stay half a texel inside the square: the map does not wrap like an ordinary texture.
+    float2 uv = clamp(OctEncode(dirLayer), 0.5 / _RV_CovSize.x, 1.0 - 0.5 / _RV_CovSize.x);
+    float2 amount = tex2Dlod(_RV_CoverageMap, float4(uv, 0.0, lod)).rg;
+    UNITY_BRANCH if (_RV_TileActive>0 && footprint<0.0011)
+    {
+        float3 q=mul((float3x3)_RV_TileFrame,dirLayer);
+        float2 tc;
+        if (_RV_Page.z > 0)
+        {
+            float longitude = atan2(q.z,q.x) / (2 * RA_PI);
+            float latitude = asin(clamp(q.y,-1,1)) / (2 * RA_PI);
+            tc = float2(frac(longitude - _RV_Page.x) - 0.5, latitude - _RV_Page.y) * _RV_Page.z;
+        }
+        else tc=q.xy/(max(0.1,q.z)*0.275);
+        float edge=max(abs(tc.x),abs(tc.y));
+        if((_RV_Page.z>0 || q.z>0.97) && edge<0.5)
+        {
+            float pitch = _RV_Page.z>0 ? _RV_Page.w : 7447.27;
+            float2 fine=tex2Dlod(_RV_Tile,float4(tc+0.5,0,max(0.0,log2(max(footprint*pitch,1.0))))).rg;
+            float blend=(1-smoothstep(0.31,0.49,edge))*(1-smoothstep(0.00055,0.0011,footprint));
+            amount=lerp(amount,fine,blend);
+        }
+    }
+    float threshold = 1.0 - _RV_Shell.z;
+    amount.x += _RV_Regime.z;
+    amount.y = lerp(amount.y, _RV_Regime.x, _RV_Regime.w);
+    return float2(smoothstep(threshold - 0.22, threshold + 0.55, amount.x), amount.y);
+}
+
+float LayerCoverage(float3 dirLayer, float footprint)
+{
+    return LayerWeather(dirLayer, footprint).x;
+}
+
+sampler2D _RV_Terrain;
+float _RV_TerrainShadows;
+float4 _RV_East, _RV_North;  // tangent axes per km, UV at the camera
+float4 _RV_WakeBounds;
+float4 _RV_WakeNodes[12];  // camera-relative km, with radius in w
+int _RV_WakeCount;
+
+float4 _RV_WakeMotion[12];
+float2 WakeAt(float3 position,out float3 shift)
+{
+    // Use one continuous, age-advected centreline. Segment indices rotate
+    // in the ring buffer and must never drive the phase of a vortex.
+    shift=0;
+    float best=2.8, radius=0;
+    float3 delta=0, axis=0;
+    float4 motion=0;
+    UNITY_LOOP for(int k=1;k<_RV_WakeCount;k++)
+    {
+        float4 a=_RV_WakeNodes[k-1], b=_RV_WakeNodes[k];
+        float3 lineDir=b.xyz-a.xyz;
+        float u=saturate(dot(position-a.xyz,lineDir)/max(dot(lineDir,lineDir),1e-7));
+        float4 node=lerp(a,b,u);
+        float3 q=(position-node.xyz)/max(node.w,1e-4);
+        float d=dot(q,q);
+        if(d<best)
+        {
+            best=d;
+            radius=node.w;
+            delta=q;
+            axis=lineDir;
+            motion=lerp(_RV_WakeMotion[k-1],_RV_WakeMotion[k],u);
+        }
+    }
+    if(radius<=0) return 0;
+    axis*=rsqrt(max(1e-8,dot(axis,axis)));
+    float3 side=motion.xyz-axis*dot(motion.xyz,axis);
+    side*=rsqrt(max(1e-5,dot(side,side)));
+    float life=1-smoothstep(1.25,5.7,motion.w);
+    float3 l=delta+side*0.68,r=delta-side*0.68;
+    float core=0.065+0.037*motion.w;
+    float3 swirl=cross(axis,l/(core+dot(l,l))-r/(core+dot(r,r)));
+    float strength=(1-smoothstep(0.7,2.78,best))*life;
+    float3 deform=swirl*(strength*(0.13+0.26*smoothstep(0,1.6,motion.w)));
+    shift=radius*deform;
+    float dist=length(delta+deform);
+    float mask=1-smoothstep(0.51,1.10,dist);
+    float rim=smoothstep(0.63,0.96,dist)*(1-smoothstep(1.03,1.62,dist));
+    return float2(mask,rim)*life;
+}
+float2 TerrainUV(float3 rel)
+{
+    return float2(dot(rel, _RV_East.xyz) + _RV_East.w, dot(rel, _RV_North.xyz) + _RV_North.w);
+}
+
+// G holds the height of the shadow cast by the local horizon, B the
+// lee-side moisture deficit. Both are updated off the per-pixel hot path.
+float TerrainLight(float3 rel, float altitude)
+{
+    if (_RV_East.w <= 0.0 || _RV_TerrainShadows<=0) return 1.0;
+    float2 uv = TerrainUV(rel);
+    float edge = max(abs(uv.x - 0.5), abs(uv.y - 0.5));
+    float height = tex2Dlod(_RV_Terrain, float4(uv, 0, 0)).g * 16.0;
+    return 1.0 - (1.0 - smoothstep(0.4, 0.5, edge)) * smoothstep(0.025, 0.22, height - altitude);
+}
+
+float4 _RV_Enable;      // x cloud buffers valid, y ground shadow enabled, z shaft strength, w near hair detail
+float4 _RV_Temporal;    // x history reused, y blend, z phase rotation
+float4 _RV_CloudBufferSize; // xy inverse dimensions, z render divisor
+sampler3D _RV_ShapeTex;
+sampler3D _RV_DetailTex;
+
+// Keep thin vapour attached to the eroded contour. Two continuously
+// warped scales of 3D noise produce short curls, with no lattice of tufts.
+float Fray(float3 uv, float roll, float small, float edge, float width)
+{
+    float reach = smoothstep(-0.038, 0.083, edge) * (1.0 - smoothstep(0.07, 0.18, edge));
+    float3 folded = uv.zxy * 2.42 + float3(roll, small, -roll) * 0.39;
+    // Mip 0 of the shape volume sparkles once a pixel covers several texels.
+    float veil = tex3Dlod(_RV_ShapeTex, float4(folded, log2(max(1.0, width * 96.0)))).r;
+    float resolved = 1.0 - smoothstep(0.018, 0.070, width);
+    return reach * smoothstep(0.36, 0.82, veil + 0.32 * small) * resolved;
+}
+
+// Ice habits: anisotropic fallstreaks, clustered ripples, diffuse veil.
+// The thin-shell and full-volume paths use the same horizontal structure.
+float IcePattern(float3 ice, float development, float lod, float bend)
+{
+    float ripple = smoothstep(0.18,0.42,development) * (1-smoothstep(0.51,0.72,development));
+    float veil = smoothstep(0.56,0.86,development);
+    float3 streak = ice * float3(0.31,3.2,1.18);
+    streak.y += bend;
+    float silk = tex3Dlod(_RV_ShapeTex, float4(streak, lod)).r;
+    float packet = tex3Dlod(_RV_ShapeTex, float4(ice.zxy * 2.8 + 0.2 * silk, lod + 1.4)).r;
+    float bands = smoothstep(0.28,0.71,packet + (silk-0.55)*0.63);
+    float scales = bands*(0.61+0.39*smoothstep(0.39,0.64,silk));
+    float plumes = smoothstep(0.34,0.79,silk + 0.35*(packet-0.55));
+    return lerp(lerp(plumes,scales,ripple),0.64+0.23*silk,veil);
+}
+
+// Short fibres on a resolved rim. p is planet-centred, so a dot with the
+// local east or north axis is zero and the old lookup only changed with
+// altitude. That painted horizontal sheets. Sample the cartesian position,
+// which varies across the cloud, and keep the fibres short.
+float HairFilament(float3 p, float span)
+{
+    if (_RV_Enable.w < 0.5) return 0.0;
+    float near = 1.0 - smoothstep(0.010, 0.036, span * _RV_Noise.y);
+    if (near <= 0.0) return 0.0;
+    float lod = log2(max(1.0, span * _RV_Noise.y * 70.0));
+    float3 q = p * _RV_Noise.y * 1.35 + _RV_Offset.zxy * 1.4;
+    float warp = tex3Dlod(_RV_DetailTex, float4(q * 0.33, lod)).r - 0.46;
+    float3 strand = q + warp * float3(0.34, 0.18, -0.27);
+    float3 crossStrand = q.zxy * 1.07 + float3(1.7, 0.4, 2.2) + warp * float3(-0.21, 0.30, 0.16);
+    float a = tex3Dlod(_RV_DetailTex, float4(strand, lod)).r;
+    float b = tex3Dlod(_RV_DetailTex, float4(crossStrand + a * 0.18, lod)).r;
+    float ridge = 1.0 - abs(a * 2.0 - 1.0);
+    float hair = smoothstep(0.58, 0.94, ridge) * (0.40 + 0.60 * b);
+    return (hair - 0.32) * near;
+}
+
+// Surface distances in km. Longitude follows the zonal wind; latitude
+// separates neighbouring rows. Both vary across a local view, unlike a
+// dot of the planet-centred position with the local east axis.
+void WindAxes(float3 p, out float along, out float across, out float rise)
+{
+    float r = length(p);
+    float3 n = p / max(r, 1e-4);
+    float lat = asin(clamp(n.y, -1.0, 1.0));
+    float lon = atan2(n.z, n.x);
+    along = lon * r * max(0.08, cos(lat));
+    across = lat * r;
+    rise = r;
+}
+
+// A short displacement along the local wind. The amount stays small so
+// clouds bend with the flow instead of being pulled into long streaks.
+// Returned in shape-noise repeats, horizontal only.
+float3 WindWarp(float3 p)
+{
+    float wind = _RV_Stream.y;
+    if (_RV_Stream.x <= 0.0 || abs(wind) < 0.02) return 0;
+    float3 radial = normalize(p);
+    float3 east = cross(float3(0, 1, 0), radial);
+    float span = length(east);
+    if (span < 1e-4) return 0;
+    east /= span;
+    float3 north = cross(radial, east);
+    float3 q = p * (_RV_Noise.x * 0.16) + _RV_Offset.yzx;
+    float along = tex3Dlod(_RV_DetailTex, float4(q, 1.7)).r - 0.46;
+    float crosswind = tex3Dlod(_RV_ShapeTex, float4(q * 0.79 + 1.9, 2.0)).r - 0.5;
+    float amp = 0.058 * wind;
+    return east * (0.34 + along * 0.66) * amp + north * crosswind * amp * 0.38;
+}
+
+// Cloud streets: rows run with the wind, gaps sit across it. The lookup is
+// stretched along the flow, then bent, so the rows stay uneven. Individual
+// clouds keep their own lumps; only the places they grow are lined up.
+float WindStreet(float3 p)
+{
+    float along, across, rise;
+    float3 warped = p + WindWarp(p) / max(_RV_Noise.x, 1e-4);
+    WindAxes(warped, along, across, rise);
+    // Across-wind frequency is higher than along-wind, so a row stays
+    // continuous downwind and neighbouring rows stay separated.
+    float3 q = float3(along * 0.018, rise * 0.01, across * 0.11) + _RV_Offset.yzx * 0.7;
+    float warp = tex3Dlod(_RV_DetailTex, float4(q * float3(0.7, 0.4, 0.55), 1.1)).r - 0.46;
+    float bend = tex3Dlod(_RV_ShapeTex, float4(q * float3(0.45, 0.3, 0.35) + 2.4, 1.4)).r - 0.5;
+    q += float3(bend * 1.1, 0.0, warp * 0.7);
+    float broad = tex3Dlod(_RV_ShapeTex, float4(q, 1.05)).r;
+    float broken = tex3Dlod(_RV_ShapeTex, float4(q * float3(1.35, 1.0, 1.8) + 1.7, 1.55)).r;
+    // Gaps along the row keep the granules from sitting at an even pitch.
+    float spacing = tex3Dlod(_RV_DetailTex, float4(float3(along * 0.07, rise * 0.02, across * 0.05) + 3.1, 1.3)).r;
+    return saturate(broad * 0.55 + broken * 0.30 + spacing * 0.15);
+}
+
+float IceDensity(float3 p, float h, float2 weather, float column, float bend, float span)
+{
+    float veil = smoothstep(0.56, 0.86, weather.y);
+    float z = h - 0.54 - 0.29 * (column - 0.55) - 0.24 * bend;
+    float sheet = 1 - smoothstep(0.05, 0.25 + 0.21 * veil, abs(z));
+    if (sheet <= 0) return 0.0;
+    float3 ice = p * _RV_Noise.x + WindWarp(p);
+    float lod = log2(max(1, span * _RV_Noise.x * 240));
+    float pattern = IcePattern(ice + _RV_Offset.xyz, weather.y, lod, 0.72*bend + 0.22*column + z*z);
+    float iceDensity = smoothstep(0.19, 0.89, weather.x) * sheet * lerp(0.68, 0.42, veil) * pattern;
+    float hair = HairFilament(p, span);
+    return iceDensity * (1.0 + hair * 0.62 * sheet);
+}
+
+// Use a slowly varying column field for the local cloud top. Sampling at the
+// base radius keeps this envelope coherent over the whole depth of a column.
+float ResolvedDensity(float3 p, float r, float footprint, float2 fade, bool detailed, float pixelSpan,
+                      float h, float2 weather, float spacing, float3 dir)
+{
+    float3 radial = p / r;
+    float cover = weather.x;
+
+    // Break the repeat of the small 3D texture with a smooth, much
+    // larger displacement. Both coordinates are sampled in the planet frame.
+    float3 field = radial * (_RV_Shell.x * _RV_Noise.x);
+    bool shaped = _RV_Morphology > 0.5 || _RV_Stream.x > 0;
+    float bend = tex3Dlod(_RV_DetailTex, float4(field * 0.123 + _RV_Offset.zxy, shaped ? 1.4 : 0)).r - 0.46;
+    // The layer already travels with the wind. Apply shear only to the
+    // horizontal footprint; the vertical dimensions of towers stay intact.
+    // The small wind warp is added on top and must not replace this shear:
+    // dropping the height term lets the same contour line up as a sheet.
+    float3 shear = 0;
+    if (_RV_Stream.x > 0)
+    {
+        float3 east = cross(float3(0,1,0),radial);
+        float3 north = cross(radial,east);
+        shear = (north*(0.56*bend)-east*(0.15*h+0.23*bend))*_RV_Stream.y;
+    }
+    shear += WindWarp(p);
+    field += shear;
+    float3 columnUV = field.zxy * 0.31 + _RV_Offset.xyz + bend * float3(0.42, -0.29, 0.31);
+    float columnMip = shaped ? log2(max(1.6, footprint * _RV_Noise.x * 62)) : 0;
+    float column = tex3Dlod(_RV_ShapeTex, float4(columnUV, columnMip)).r;
+    column = lerp(0.55, column, saturate(1.5 - footprint * _RV_Noise.x * 1.6));
+    if (_RV_Morphology > 1.5)
+        return IceDensity(p, h, weather, column, bend, max(pixelSpan, footprint * 0.42));
+    float tower = smoothstep(0.42, 0.74, column) * smoothstep(0.42, 0.76, cover);
+    float top = lerp(_RV_Noise.w, 1.0, saturate(cover * 0.43 + tower * 0.76 + 0.29 * bend));
+    // Parallel wave crests belong to limited stable patches, independent
+    // of the fraying of individual cumulus edges. Sample the same height
+    // field on the shadow, light and camera paths.
+    float wave = _RV_CovSize.w * smoothstep(0.67, 0.82, column)
+               * (1.0 - smoothstep(0.62, 0.95, cover)) * fade.x;
+    float trough = 0.0;
+    if (wave > 0.001)
+    {
+        float phase = 2.0 * RA_PI * (p.y * _RV_Noise.x * 3.1 + _RV_Offset.y) + 3.4 * column;
+        trough = wave * (0.5 + 0.5 * sin(phase));
+        top *= 1.0 - trough * 0.86;
+    }
+    float baseLift = 0.15 * saturate(0.85 - column) + 0.048 * (1.0 - cover) + 0.048 * bend;
+    float sheet = 0, cellsWeight = 0, storm = 0, rainDeck = 0, middle = 0, capSpread = 0;
+    if (_RV_Morphology > 0.5)
+    {
+        // Continuous low-cloud families. Saturated stable columns deepen
+        // into rain sheets; unstable columns instead grow separated turrets.
+        float development = saturate(weather.y + 0.21 * (column - 0.55));
+        sheet = 1 - smoothstep(0.10, 0.35, development);
+        cellsWeight = (1 - sheet) * (1 - smoothstep(0.32, 0.55, development));
+        // A raised inversion lifts stable decks into altostratus or
+        // altocumulus. Strong standing waves pinch them into biconvex lenses.
+        float inversion = lerp(smoothstep(0.045,0.235,bend),_RV_Regime.y,_RV_Regime.w);
+        middle = smoothstep(0.12,0.63,inversion) * (1 - smoothstep(0.34,0.56,development));
+        float lens = middle * smoothstep(0.76,1,inversion);
+        if (lens > 0.001)
+        {
+            float wavePhase = field.z*7.8 + field.x*2.4 + 2.8*column + _RV_Offset.x;
+            float ridge = cos(wavePhase);
+            float halfWidth = (0.06+0.095*cover)*smoothstep(-0.55,0.76,ridge+0.38*(column-0.55));
+            float z = abs(h - 0.62 - 0.065*ridge - 0.14*bend);
+            float lenticular = (1-smoothstep(halfWidth*0.52,halfWidth+0.016,z))
+                * smoothstep(0,0.055,halfWidth) * smoothstep(0.22,0.81,cover);
+            if (lens >= 0.999) return lenticular*0.65;
+            // Let the lens envelope replace the adjoining stratified layer.
+            cover = lerp(cover, lenticular, lens);
+        }
+        rainDeck = sheet * smoothstep(0.66, 0.93, cover) * (1-middle);
+        storm = smoothstep(0.74, 0.93, development) * smoothstep(0.53, 0.84, cover);
+        capSpread = smoothstep(0.83,0.99,development)*smoothstep(0.26,0.62,cover);
+        float shallow = 0.21 + 0.10 * cover + 0.09 * bend + 0.31 * rainDeck;
+        // Humilis spread at the base, mediocris build rounded tops,
+        // congestus develop taller, narrower turrets below the storm lid.
+        float growth = smoothstep(0.39, 0.81, development);
+        float turret = 0.27 + 0.42*growth + tower*(0.095+0.29*growth) + 0.13*bend;
+        top = lerp(lerp(shallow, turret, 1-sheet), 1, max(storm,capSpread));
+        top = lerp(top,0.67+0.09*sheet+0.16*(column-0.55)+0.09*bend,middle);
+        top = min(1, top * (1 - trough * 0.6));
+        // A local condensation-level proxy: lift in drier air, drop in rain.
+        baseLift = max(0.012, (0.038 + 0.125 * (1 - cover) + 0.052 * bend)
+            * (1 - 0.52 * rainDeck) + 0.025 * (0.55 - column));
+        baseLift = lerp(baseLift,0.44+0.06*bend+0.05*(1-cover),middle);
+    }
+    float height = (h - baseLift) / max(0.01, top - baseLift);
+    if (height <= 0.0 || height >= 1.0) return 0.0;
+
+    // Two oblique scales break the regular rows of the repeating shape noise.
+    float3 coord = p * _RV_Noise.x + _RV_Offset.xyz + bend * float3(0.94, 0.82, -1.15) + shear;
+    // A broad warp moves cellular peaks off their lattice, so the small
+    // clouds no longer sit in rows and columns.
+    float3 lattice = tex3Dlod(_RV_DetailTex, float4(coord * 0.37 + 1.7, 1.2)).rgb - 0.46;
+    coord += lattice * 0.85;
+    const float3 axis = float3(0.36, 0.48, 0.8);
+    // A broader, non-commensurate displacement breaks up repeating
+    // noise tiles in long orbital views. Keep it common to all rays.
+    float3 rotated = reflect(coord, axis) + (column - 0.55) * float3(-0.24, 0.16, 0.31);
+    // Integrate subpixel structure over the sample span. Use the fine
+    // screen footprint on a nearby silhouette, not the full shadow cone.
+    float projected=max(pixelSpan,footprint*0.42);
+    // Close pixels keep the low mips, so lobes stay crisp. The mip only
+    // rises once the footprint itself covers the noise, which is what
+    // stops distant sparkle.
+    float shapeMip=log2(max(shaped ? 0.55 : 1.2, projected*_RV_Noise.x*(shaped ? 118 : 96)));
+    float shape = tex3Dlod(_RV_ShapeTex, float4(rotated, shapeMip)).r;
+    // Occupancy is carried by the parent volume. At a thin edge even a
+    // bright cellular peak must be supported by a wider neighbourhood.
+    float parent = shape;
+    if (shaped)
+    {
+        // The parent mip keeps neighbouring peaks inside one mass. Dropping
+        // that floor let the fine noise split the deck into separate puffs.
+        parent = tex3Dlod(_RV_ShapeTex, float4(rotated, max(2.15, shapeMip + 0.85))).r;
+        float support = smoothstep(0.38, 0.68, parent + 0.28 * (cover - 0.56));
+        shape = lerp(parent, shape, 0.38 + 0.62 * support);
+    }
+    // Flat stable clouds have stretched folds; growing cumulus keeps small
+    // rounded lobes distinct beneath its larger dome.
+    float flat = max(sheet, middle * 0.62) * (1.0 - storm);
+    float3 billowCoord = coord - radial * ((dot(coord, radial) - _RV_Shell.x * _RV_Noise.x) * (0.38 - 0.85 * flat));
+    float3 billowUV = reflect(billowCoord.yzx, float3(0.8, -0.6, 0.0)) * (shaped ? 1.92 : 2.63) + (column - 0.55) * float3(0.21, -0.15, 0.18);
+    billowUV+=float3(bend,column-0.55,bend)*(shape-0.54)*(shaped ? 0.62 : 1.1);
+    float billowMip = log2(max(shaped ? 1.0 : 2.05, projected*_RV_Noise.x*(shaped ? 205 : 228)));
+    float billows = tex3Dlod(_RV_ShapeTex,float4(billowUV,billowMip)).r;
+    float resolved = fade.x * (1.0-smoothstep(0.065,0.24,footprint * _RV_Noise.x));
+    // Broad shoulders carry smaller rounded lobes. Their intersections
+    // form a rim without filling the gaps with a transparent noise halo.
+    float crest = smoothstep(0.14, 0.68, height);
+    float lobes = (billows - 0.55) * (0.49 + crest * 0.74) * (1.0 - flat * 0.48);
+    // Secondary convex lobes survive in the valleys of the parent billow.
+    lobes += crest * 0.13 * smoothstep(0.60, 0.77, billows);
+    // Keep fine lobes attached to a parent mass instead of letting isolated
+    // maxima become freestanding beads. Filter in cloud space, not on screen.
+    if (shaped) lobes *= (0.30 + 0.72 * smoothstep(0.35, 0.65, parent)) *
+        (1 - smoothstep(0.022, 0.095, projected * _RV_Noise.x));
+    shape = lerp(0.56, shape + lobes * resolved, resolved);
+
+    float base = smoothstep(0.0, 0.19, height + (billows-0.55)*0.16*resolved);
+    float cap = 1.0 - smoothstep(0.42 + 0.17 * tower, 1.0, height);
+    float level = lerp(0.84, 0.255, cover) + 0.18 * (0.55 - column);
+    level += trough * 0.76;
+    if (_RV_Morphology > 0.5)
+    {
+        // Stable sheets damp the small lobes; stratocumulus breaks the
+        // sheet into cells. Deep convection spreads out under the inversion.
+        float anvil = max(storm*0.68,capSpread) * smoothstep(0.62, 0.81, height);
+        float smoothDeck = max(sheet, anvil);
+        shape = lerp(shape, 0.56 + 0.24 * (column - 0.55), 0.66 * smoothDeck);
+        level += cellsWeight * (0.05 + (0.21+0.44*middle) * (0.55 - billows));
+        level += capSpread * (1-anvil) * (1-storm) * 0.28;
+        level -= 0.078 * sheet + 0.10 * rainDeck + 0.23 * anvil;
+        level -= 0.068 * smoothstep(0.32, 0.62, cover);
+        cap = lerp(cap, 1 - smoothstep(0.76, 1, height), max(smoothDeck, storm));
+    }
+    float d = shape - level - 0.61 * (1.0 - base * cap);
+    float width = pixelSpan * _RV_Noise.y;
+    // At resolved scales the secondary cells also modulate the cloud
+    // interior, so shafts and cavities remain visible on the lit face.
+    // Interior billows stay broad. High-frequency modulation of the face
+    // reads as grain once the silhouette is already resolved.
+    d += (billows-0.52)*(shaped ? lerp(0.118,0.046,flat) : 0.10)*resolved;
+    bool edgeDetail = detailed && pixelSpan > 0.0 && width < 0.062 && _RV_CovSize.z > 0.0;
+    // Detail can add density as well as carve it. Fade the displacement
+    // before the coarse reject so that the reject plane never becomes visible.
+    if (d <= (detailed ? -0.055 : 0.0)) return 0.0;
+    float wisps = 0.0;
+    if (d < 0.52 && _RV_March.z > 0.5)
+    {
+        // Erode the outer shell. Keep the expected loss constant as individual
+        // scales become subpixel, so zooming out does not erase the cloud.
+        float carve = 0.18;
+        if (detailed)
+        {
+            float3 uv = p * _RV_Noise.y + _RV_Offset.xyz * 2.7 + float3(shape, column, bend) * 0.47;
+            uv += shear * (_RV_Noise.y / max(_RV_Noise.x, 1e-4));
+            float contour=1-smoothstep(0.04,0.23,abs(d-0.035));
+            // The step along the ray is not the projected silhouette width.
+            // Use the camera footprint for curls; keep shadows prefiltered.
+            float detailSpan=(shaped && pixelSpan>0 ? max(pixelSpan,0.17*footprint) : projected)*_RV_Noise.y;
+            float rolls = tex3Dlod(_RV_DetailTex,float4(uv,log2(max(1,72*detailSpan)))).r-0.46;
+            float fineWeight = (1-smoothstep(0.010,0.048,detailSpan))*contour;
+            float fine = 0.0;
+            if (fineWeight > 0.0)
+            {
+                float3 fineUV = reflect(uv.zxy, axis) * 4.16 + rolls * 0.44;
+                fineUV+=float3(column-0.55,bend,rolls)*1.35;
+                fine = tex3Dlod(_RV_DetailTex,float4(fineUV,log2(max(1,240*detailSpan)))).r-0.46;
+            }
+            if (edgeDetail && d < 0.20)
+                wisps = Fray(uv, rolls, fine, d, width) * _RV_CovSize.z * (shaped ? 0.62 : 0.24);
+            // Carve a fibrous rim. The face keeps broad lobes; the edge
+            // breaks into strands instead of a soft leaf.
+            float rim = contour * (1.0 - smoothstep(0.02, 0.16, d));
+            float gate = fade.y * smoothstep(-0.055,0.074,d) * rim;
+            if (shaped) gate *= (0.28 + 0.72 * contour) * (1 - smoothstep(0.012, 0.060, detailSpan));
+            float curls = rolls * 0.78 + fine * (0.36 * fineWeight);
+            float cells=(rolls*0.34+fine*(0.28*fineWeight))*gate;
+            d += cells*(0.70+0.30*crest)*(1-smoothstep(0.16,0.34,d));
+            carve += lerp(curls, -curls, smoothstep(0.0, 0.22, height)) * gate;
+        }
+        d -= max(carve, 0.0) * _RV_Noise.z * saturate(1.0 - d / 0.35);
+    }
+    // Integrate narrow transitions over the sample footprint, particularly
+    // for the last, wide solar intervals. Keep resolved silhouettes steep.
+    float widthD = min(0.07, projected*_RV_Noise.y*0.25);
+    float edge = (shaped ? 0.018 : 0.014) + widthD;
+    float body = smoothstep(0.0, edge, d);
+    if (spacing > 1e-5)
+    {
+        // Average the density ramp over the unresolved variation in a view
+        // interval. The filter reaches to both sides of the original edge.
+        float climb = abs(dot(dir, p / max(r, 1e-4))) * spacing;
+        float heightStep = climb / max(_RV_Shell.y - _RV_Shell.x, 1e-4);
+        float width = min(0.29, heightStep * 2.6 + spacing * _RV_Noise.x * 0.70);
+        if (width > edge * 0.25)
+        {
+            float2 x = (d + float2(-0.5, 0.5) * width) / edge;
+            float2 u = saturate(x);
+            // Integral of smoothstep with constant extension past either endpoint.
+            float2 area = u*u*u*(1.0 - 0.5*u) + max(x - 1.0, 0.0);
+            body = saturate((area.y - area.x) * edge / width);
+        }
+    }
+    body *= 0.36 + 0.64*smoothstep(0.007, 0.14, d);
+    float extinction = 1 - 0.29 * sheet + 0.49 * rainDeck + 0.26 * storm - 0.23*middle;
+    float density = max(wisps, body) * base * smoothstep(0.18, 0.40, cover) * extinction;
+    // Hair only mottles the rim. A strong multiply turns thin cloud into
+    // bright and dark columns, which reads as a stretched shaft.
+    float hair = HairFilament(p, max(pixelSpan, footprint * 0.22));
+    float shell = smoothstep(-0.01, 0.035, d) * (1.0 - smoothstep(0.10, 0.28, d));
+    return density * (1.0 + hair * (0.22 + 0.40 * shell));
+}
+
+float Density(float3 p, float r, float footprint, float2 fade, bool detailed, float pixelSpan,
+              float spacing, float3 dir)
+{
+    float h = (r - _RV_Shell.x) / (_RV_Shell.y - _RV_Shell.x);
+    if (h <= 0 || h >= 1) return 0;
+    float2 weather = LayerWeather(p / r, footprint / r);
+    if (_RV_Stream.x > 0.5)
+    {
+        // Rows of cumulus follow the wind. Gaps between the rows stay open.
+        // A solid deck stays joined; only broken cover is sorted into rows.
+        float wind = saturate(abs(_RV_Stream.y));
+        float broken = 1.0 - smoothstep(0.42, 0.80, weather.x);
+        if (wind * broken > 0.0)
+        {
+            float street = WindStreet(p);
+            float row = smoothstep(0.34, 0.62, street);
+            weather.x = saturate(weather.x * lerp(1.0, 0.22 + 1.05 * row, wind * broken));
+        }
+    }
+    if (weather.x <= 0.09) return 0;
+
+    // Once a pixel spans several lobes, sample the mean column instead of
+    // thresholding one arbitrary 3D peak. The latter creates sparkles in
+    // satellite views, even with very fine coverage textures.
+    float span = max(pixelSpan, footprint * 0.54) * _RV_Noise.x;
+    // A long march step averages the column over its interval just as a wide
+    // pixel does. Without this, coarse grazing steps pick arbitrary members of
+    // the unresolved 3D field and adjacent columns tear apart at the edge.
+    float stepSpan = spacing / max(_RV_Shell.y - _RV_Shell.x, 1e-4);
+    float stepBlend = smoothstep(0.06, 0.28, stepSpan);
+    float blend = _RV_Stream.x > 0 ? max(smoothstep(0.003, 0.018, span), stepBlend)
+                : _RV_Morphology > 0 ? max(smoothstep(0.005, 0.030, span), stepBlend) : 0;
+    float mean = 0;
+    if (blend > 0)
+    {
+        float cover = smoothstep(0.23, 1.0, weather.x);
+        float development = smoothstep(0.14, 0.87, weather.y);
+        float top = 0.28 + 0.43 * development + 0.28 * cover;
+        // Keep mesoscale folds even when the individual billows disappear.
+        // The rim factor is zero outside the existing cloud and at its core.
+        float rim = 4*cover*(1-cover);
+        if (cover>0.001)
+        {
+            // Stretch the field around the rotation axis rather than
+            // scaling a fixed world X/Z axis. Independent, oblique scales
+            // bend the streamlines and prevent identical rows of puffs.
+            float3 q = p * _RV_Noise.x + WindWarp(p);
+            float3 front = q.zxy*float3(0.14,0.071,0.164) + _RV_Offset.xyz;
+            float lod = log2(max(2.5,footprint*_RV_Noise.x*17));
+            if (_RV_Stream.x > 0)
+            {
+                float stretch = abs(_RV_Stream.y)*(1-0.7*_RV_Stream.z);
+                float bend = tex3Dlod(_RV_DetailTex,float4(q*0.103+_RV_Offset.zxy,1.6)).r-0.46;
+                float3 uvw = q*lerp(float3(0.23,0.23,0.23),float3(0.071,0.34,0.071),stretch);
+                uvw.y += bend*0.72 + 0.16*sin(dot(q,float3(0.41,0.24,-0.53))+_RV_Offset.x);
+                front = reflect(uvw,float3(0.36,0.48,0.8))+_RV_Offset.xyz+bend*float3(0.35,-0.17,0.4);
+            }
+            float fold = tex3Dlod(_RV_ShapeTex,float4(front,lod)).r-0.55;
+            cover = saturate(cover+rim*0.78*fold);
+            top = clamp(top+(rim*0.21+0.38)*fold,0.19,1);
+            cover *= saturate(0.91+fold*0.7);
+        }
+        float profile = smoothstep(0.04, 0.18, h) * (1 - smoothstep(top * 0.6, top, h));
+        mean = profile * cover * (0.08 + 0.19 * cover);
+        if (_RV_Morphology > 1.5)
+            mean = (1 - smoothstep(0.08, 0.4, abs(h - 0.54))) * cover * (0.18 + development * 0.24);
+        if (blend >= 1) return mean;
+    }
+    return lerp(ResolvedDensity(p,r,footprint,fade,detailed,pixelSpan,h,weather,spacing,dir),mean,blend);
+}
+
+// A broad solar interval needs column extinction, not fine visible-edge
+// erosion. The nearest sample still uses the full density for local relief.
+float BroadSolarDensity(float3 p, float r, float footprint)
+{
+    float h = (r - _RV_Shell.x) / (_RV_Shell.y - _RV_Shell.x);
+    if (h <= 0.0 || h >= 1.0) return 0.0;
+    float2 weather = LayerWeather(p / r, footprint / r);
+    if (weather.x < 0.16) return 0.0;
+    float cover = smoothstep(0.18, 0.82, weather.x);
+    float top = lerp(0.33, 0.98, smoothstep(0.16, 0.90, weather.y));
+    float profile = smoothstep(0.03, 0.16, h) * (1.0 - smoothstep(top * 0.62, top, h));
+    float3 q = p * _RV_Noise.x + _RV_Offset.xyz;
+    float lod = log2(max(4.0, footprint * _RV_Noise.x * 91.0));
+    float broad = tex3Dlod(_RV_ShapeTex, float4(q, lod)).r;
+    return profile * cover * smoothstep(0.35, 0.72, broad + (cover - 0.46) * 0.4);
+}
+
+float Density(float3 p, float r, float footprint, float2 fade, bool detailed, float pixelSpan)
+{
+    return Density(p, r, footprint, fade, detailed, pixelSpan, 0.0, float3(0, 1, 0));
+}
+
+// Orthographic solar transmittance in a patch around the camera.
+// A whole ray towards the sun has the same UV. Sample this during the
+// atmosphere integral, in world space, before compositing the clouds.
+sampler2D _RV_ShaftMap;
+void SolarAxes(out float3 right, out float3 up)
+{
+    float3 sun = _RA_SunDir.xyz;
+    float3 axis = abs(sun.y) < 0.95 ? float3(0,1,0) : float3(1,0,0);
+    right = normalize(cross(axis, sun));
+    up = cross(sun, right);
+}
+
+float SolarSpan()
+{
+    return clamp((_RV_Shell.y - _RV_Shell.x) * 13.0, 36.0, 128.0);
+}
+
+float CloudBeam(float3 p, float r)
+{
+    if (_RV_Enable.z <= 0.0 || r >= _RV_Shell.y) return 1.0;
+    float3 right, up;
+    SolarAxes(right, up);
+    float3 rel = p - _RA_CamPos.xyz;
+    float2 q = float2(dot(right, rel), dot(up, rel)) / SolarSpan();
+    float border = 1.0 - smoothstep(0.34, 0.49, max(abs(q.x), abs(q.y)));
+    float below = 1.0 - smoothstep(_RV_Shell.x, _RV_Shell.y, r);
+    float light = tex2Dlod(_RV_ShaftMap, float4(q + 0.5, 0, 0)).r;
+    return lerp(1.0, light, _RV_Enable.z * border * below);
+}
+
+// Integrate the coarse density towards the sun for opaque surfaces below the layer.
+// graded keeps rising with optical depth after the surface shadow has
+// already gone dark, so a thin veil and a deep deck stay different from orbit.
+float VolumeGroundShadow(PlanetRay ray, out float graded)
+{
+    graded = 0.0;
+    if (_RV_Enable.y < 0.5 || !ray.hasSurface) return 1.0;
+    float3 surface = ray.origin + ray.dir * ray.surfaceT;
+    float radius = length(surface);
+    float muSun = dot(surface, _RA_SunDir.xyz) / radius;
+    if (radius >= _RV_Shell.y || muSun <= 0.02) return 1.0;
+
+    float strength=_RV_Light.w*smoothstep(0.02,0.2,muSun);
+    float cached=0, blend=0;
+    if (_RV_Enable.z > 0.01 && radius < _RV_Shell.x)
+    {
+        // The cached beam and long-range integral must share a dawn fade.
+        blend=1-smoothstep(0.25,0.36,ray.surfaceT/SolarSpan());
+        if(blend>0) cached=(1.0-CloudBeam(surface,radius))/_RV_Enable.z;
+        if(blend>=1)
+        {
+            graded = strength * cached;
+            return 1.0-strength*cached;
+        }
+    }
+    float entry, exit;
+    RaySphere(surface, _RA_SunDir.xyz, _RV_Shell.y, entry, exit);
+    float start = 0.0;
+    if (radius < _RV_Shell.x)
+        RaySphere(surface, _RA_SunDir.xyz, _RV_Shell.x, entry, start);
+
+    float span = exit - start;
+    float3x3 transform = (float3x3)_RV_WorldToLayer;
+    float3 origin = mul(transform, surface + _RA_SunDir.xyz * start);
+    float3 sun = mul(transform, _RA_SunDir.xyz);
+    float footprint = ray.surfaceT * _RA_March.z;
+    float shape = saturate(1.5 - footprint * _RV_Noise.x * 6.0);
+    // Eight taps keep a thin veil from being counted as a deep deck.
+    // Optical depth, not a binary hit, sets how dark the shadow is.
+    float depth = 0.0;
+    float filled = 0.0;
+    UNITY_LOOP for (int k = 0; k < 8; k++)
+    {
+        float3 p = origin + sun * (span * (k + 0.5) / 8.0);
+        float sample = Density(p, length(p), footprint, float2(shape, 0.0), false, 0.0);
+        depth += sample;
+        filled += sample > 0.02 ? 1.0 : 0.0;
+    }
+    float tau = depth * _RV_Shell.w * span * 0.125;
+    // Surface shadows keep the previous thin-versus-deep weighting.
+    // The orbital grade uses the unscaled integral, which keeps rising
+    // after the surface shadow has already gone dark.
+    float surfaceTau = tau * lerp(0.62, 1.18, filled / 8.0);
+    float opacity = 1.0 - exp(-surfaceTau);
+    graded = strength * lerp(tau / (tau + 5.4), cached, blend);
+    return 1.0 - strength * lerp(opacity,cached,blend);
+}
+
+float VolumeGroundShadow(PlanetRay ray)
+{
+    float graded;
+    return VolumeGroundShadow(ray, graded);
+}
+
+// Sample colour and its distance together so the stand-alone and atmosphere composites
+// both reject cloud samples that belong behind the opaque surface.
+sampler2D _RV_Buffer0;
+sampler2D _RV_Buffer1;
+
+float4 SampleCloudBuffers(float2 uv, float surfaceT, out float distance)
+{
+    float2 moments = tex2Dlod(_RV_Buffer1, float4(uv, 0.0, 0.0)).rg;
+    distance = moments.x / max(moments.y, 1e-4);
+    if (moments.y <= 1e-4 || distance >= surfaceT)
+    {
+        distance = 1e20;
+        return float4(0.0, 0.0, 0.0, 1.0);
+    }
+    float4 centre = tex2Dlod(_RV_Buffer0, float4(uv, 0.0, 0.0));
+    if (_RV_CloudBufferSize.z < 1.5) return centre;
+    // The buffer may round down at odd target sizes. Use its actual texel size,
+    // including on paths which do not bind a cloud shadow caster.
+    float2 texel = _RV_CloudBufferSize.xy;
+    float tapWeight = _RV_CloudBufferSize.z > 2.5 ? 0.20 : 0.11;
+    float4 sum = centre;
+    float weight = 1.0;
+    float2 offset[4] = { float2(texel.x, 0), float2(-texel.x, 0), float2(0, texel.y), float2(0, -texel.y) };
+    UNITY_UNROLL for (int k = 0; k < 4; k++)
+    {
+        float2 tap = uv + offset[k];
+        float2 side = tex2Dlod(_RV_Buffer1, float4(tap, 0.0, 0.0)).rg;
+        float sideT = side.x / max(side.y, 1e-4);
+        if (side.y <= 1e-4 || sideT >= surfaceT) continue;
+        if (abs(sideT - distance) > 0.18 + 0.04 * distance) continue;
+        float4 sideCloud = tex2Dlod(_RV_Buffer0, float4(tap, 0.0, 0.0));
+        // Do not average across a silhouette. That is what turns a hard
+        // edge back into a soft leaf.
+        if (abs(sideCloud.a - centre.a) > 0.10) continue;
+        sum += sideCloud * tapWeight;
+        weight += tapWeight;
+    }
+    return sum / weight;
+}
+
+#endif

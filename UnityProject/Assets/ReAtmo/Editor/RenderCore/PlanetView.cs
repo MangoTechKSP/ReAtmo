@@ -1,0 +1,200 @@
+using System.Collections.Generic;
+using UnityEngine;
+
+namespace ReAtmo.RenderCore
+{
+    /// <summary>A 2D cloud layer: a thin shell at one altitude.</summary>
+    public sealed class FlatCloudLayer
+    {
+        public string Name;
+        public float AltitudeKm = 5f;
+        public float ThicknessKm = 1f;
+
+        /// <summary>Fraction of the sky that has cloud, 0..1.</summary>
+        public float Coverage = 0.5f;
+        public float Opacity = 1f;
+        public Color Tint = Color.white;
+
+        /// <summary>Size of the large weather patterns and of the small billows, as cycles per planet radius.</summary>
+        public float BaseFrequency = 3.2f;
+        public float DetailFrequency = 42f;
+        public float Warp = 0.7f;
+        public float Seed;
+        public float Bands = 1f;
+        public float Jets;
+        public float Erosion = 0.55f;
+
+        public float ShadowStrength = 0.6f;
+
+        /// <summary>Eastward drift in metres per second, and how fast the pattern itself changes (1 = default).</summary>
+        public float WindSpeed = 8f;
+        public float Evolution = 1f;
+
+        /// <summary>Optional coverage map (equirectangular). Null means the coverage is generated.</summary>
+        public Texture CoverageMap;
+        public Vector4 MapChannel = new Vector4(1f, 0f, 0f, 0f);
+        public float MapLongitudeOffset;
+        public float MapGain = 1f;
+
+        // Weather maps store coverage and convective development separately.
+        public bool WeatherTypes, Cirrus, AnnualWeather, SurfaceClimate;
+        public float ShellRadiusM;
+        public Texture SurfaceColor;
+        // (longitude scale, offset, latitude scale, offset), angles in turns.
+        public Vector4 SurfaceUV = new Vector4(1, 0.5f, 1, 0.5f);
+    }
+
+    /// <summary>
+    /// One planet as seen by one camera in one frame, in the form the passes need: everything relative to the
+    /// planet centre, in kilometres, whatever units and scale the camera itself works in.
+    /// </summary>
+    public sealed class PlanetView
+    {
+        public string Name;
+
+        /// <summary>Camera position relative to the planet centre, kilometres, world orientation.</summary>
+        public Vector3 CameraPosKm;
+        public int JetCount;
+        public int WashCount;
+        public readonly Vector4[] WashCenter=new Vector4[4];
+        public readonly Vector4[] SprayVelocity=new Vector4[4];
+        // Paired bow sheets, or the two outer ridges of an aircraft pressure
+        // footprint. Centres are camera relative in metres, not planet space.
+        public void AddSpray(Vector3 centre, Vector3 forward, Vector3 up, float radius, float strength, bool ship, float gravity)
+        {
+            if (centre.sqrMagnitude>180*180 || strength<0.14f || WashCount>WashCenter.Length-2) return;
+            Vector3 lateral=Vector3.Cross(up,forward).normalized;
+            for(int side=-1;side<=1;side+=2)
+            {
+                Vector3 p=centre+lateral*(side*radius*(ship?0.59f:0.81f));
+                Vector3 v=(side*lateral*(ship?5f:8f)-forward*(ship?6f:2f))*strength;
+                SprayVelocity[WashCount]=new Vector4(v.x,v.y,v.z,Mathf.Max(0.1f,gravity));
+                WashCenter[WashCount++]=new Vector4(p.x,p.y,p.z,-strength*(ship?1f:0.67f));
+            }
+        }
+        public readonly Vector4[] JetStart=new Vector4[4], JetVector=new Vector4[4];
+        /// <summary>Unit vector from the planet towards its sun, world orientation.</summary>
+        public Vector3 SunDir = Vector3.up;
+        public Color SunColor = Color.white;
+
+        public float RadiusKm;
+        /// <summary>Kilometres per world unit of the camera; converts depth-buffer distances.</summary>
+        public float UnitsToKm = 0.001f;
+
+        /// <summary>Rotation from world orientation to the planet's own frame (y = spin axis).</summary>
+        public Matrix4x4 WorldToBody = Matrix4x4.identity;
+        // Maps a non-spherical backdrop mesh into the physical planet frame.
+        public Matrix4x4 AtmosphereFrame = Matrix4x4.identity;
+
+        /// <summary>Read the camera depth texture to find scene geometry.</summary>
+        public bool UseDepth;
+        // ScaledSpace often provides no usable depth for opaque bodies.
+        public readonly Vector4[] Foreground = new Vector4[8];
+        public int ForegroundCount;
+        public void AddOccluder(Vector3 toBody, float radius)
+        {
+            float distance=toBody.magnitude, target=CameraPosKm.magnitude;
+            if (distance<=radius || distance>=target || target<=OuterRadiusKm) return;
+            Vector3 dir=toBody/distance;
+            float r=Mathf.Clamp01(radius/distance);
+            float t=Mathf.Clamp01(OuterRadiusKm/target);
+            if (Vector3.Dot(dir,-CameraPosKm/target) < Mathf.Sqrt((1-r*r)*(1-t*t))-r*t-1e-6f) return;
+            int slot=ForegroundCount;
+            if(slot==Foreground.Length)
+            {
+                slot=0;
+                for(int i=1;i<Foreground.Length;i++) if(Foreground[i].w<Foreground[slot].w) slot=i;
+                if(r*r<=Foreground[slot].w) return;
+            }
+            else ForegroundCount++;
+            Foreground[slot]=new Vector4(dir.x,dir.y,dir.z,r*r);
+        }
+        /// <summary>Also treat pixels with no geometry (sky, scaled planet). False only on the near camera of a split pair.</summary>
+        public bool ApplyBackground = true;
+
+        /// <summary>Seconds; drives cloud drift so clouds follow game time.</summary>
+        public double Time;
+
+        public AtmosphereMedium Medium;
+        public AtmosphereLuts Luts;
+        public Aurora Aurora;
+        /// <summary>Layers drawn as thin shells this frame.</summary>
+        public readonly List<FlatCloudLayer> Clouds = new List<FlatCloudLayer>();
+        /// <summary>Layers drawn as volumes this frame.</summary>
+        public readonly List<VolumeCloudLayer> Volumes = new List<VolumeCloudLayer>();
+        /// <summary>Every layer drawn this frame in its shell form: what may stand between the camera and a star.</summary>
+        public readonly List<FlatCloudLayer> SunOccluders = new List<FlatCloudLayer>();
+
+        /// <summary>Set by the volumetric cloud pass: the cloud buffers hold this planet's clouds for the current camera.</summary>
+        public bool CloudBuffer, PersistentCloudBuffer;
+        /// <summary>The volumetric layer whose shadow the atmosphere pass draws on the ground, if any.</summary>
+        public VolumeCloudLayer ShadowLayer;
+        public VolumeSettings ShadowSettings;
+        public float ShaftStrength;
+        public Texture Terrain;
+        public bool TerrainShadows=true;
+        public Vector4 TerrainEast, TerrainNorth;
+        public const int WakeCapacity=12;
+        public readonly Vector4[] WakeNodes=new Vector4[WakeCapacity];
+        public readonly Vector4[] WakeMotion=new Vector4[WakeCapacity]; // span axis and age in seconds
+        public Vector4 WakeBounds;
+        public int WakeCount;
+        public void SetWakeBounds(int count)
+        {
+            WakeCount=count;
+            if(count<2) return;
+            Vector3 min=WakeNodes[0],max=min;
+            for(int i=1;i<count;i++)
+            {
+                min=Vector3.Min(min,WakeNodes[i]);max=Vector3.Max(max,WakeNodes[i]);
+            }
+            Vector3 center=(min+max)*0.5f;
+            float extent=0;
+            for(int i=0;i<count;i++)
+                extent=Mathf.Max(extent,Vector3.Distance(center,WakeNodes[i])+1.68f*WakeNodes[i].w);
+            WakeBounds=new Vector4(center.x,center.y,center.z,extent);
+        }
+        public float SeaGravity = 9.81f;
+        public Vector4 Weather, Surface, WaterOrigin, WaterAxis, WaterEast,Strike,SurfaceAnchor,SeaState,WaveOffset;
+        // Body-space camera velocity (m/s). Used only for streak direction;
+        // drop positions stay on the planet lattice through SurfaceAnchor.
+        public Vector4 CamMotion, SurfaceFlow, Lens;
+        // xy wrapped tangent position (m), z true signed altitude (m),
+        // w near ocean, with stock water removed from this camera.
+        public Vector4 OceanOrigin;
+        public bool BelowWater => Surface.x>0 && OceanOrigin.w>0 && OceanOrigin.z<0;
+        public StormField Storm;
+        public VolumeCloudLayer StormLayer;
+        public Texture RainMap;
+        public Vector4 RainEast, RainNorth, AirOptics, AirOpticsClimate;
+        public float FreezeFraction, Moisture, RadiationFog, GroundKelvin;
+        // x = sine of the subsolar latitude, y = 1 when snowfall follows the season.
+        public Vector4 Season;
+        public Vector4 SnowSurface, SnowExclusion;
+        // A mountain can be inside the precipitating cloud. Keep a short
+        // visible fall above that ground, but never above the source layer.
+        public float PrecipitationCeilingKm => StormLayer == null ? 1.7f :
+            Mathf.Clamp(SnowSurface.w + 0.32f, StormLayer.BottomKm, StormLayer.BottomKm + StormLayer.ThicknessKm);
+        public Vector4 Shock, ShockAxis;
+        public readonly Vector4[] Swell=new Vector4[WindSwell.Count];
+        public Texture Ripples;
+        public Texture WaterTrail;
+        public Vector4 TrailOrigin;
+        public Vector3 TrailEast, TrailNorth;
+
+        public bool HasAtmosphere { get { return Medium != null && !Medium.IsVacuum && Luts != null && Luts.IsValid; } }
+
+        /// <summary>Radius of the outermost thing this planet draws.</summary>
+        public float OuterRadiusKm
+        {
+            get
+            {
+                float r = RadiusKm + Aurora.Top;
+                if (Medium != null && !Medium.IsVacuum) r = Mathf.Max(r, Medium.TopRadius);
+                for (int i = 0; i < Clouds.Count; i++) r = Mathf.Max(r, RadiusKm + Clouds[i].AltitudeKm);
+                for (int i = 0; i < Volumes.Count; i++) r = Mathf.Max(r, RadiusKm + Volumes[i].BottomKm + Volumes[i].ThicknessKm);
+                return r;
+            }
+        }
+    }
+}

@@ -1,0 +1,170 @@
+using System;
+using UnityEngine;
+using UnityEngine.Rendering;
+
+namespace ReAtmo.RenderCore
+{
+    // A rolling, planet-fixed patch. R precipitation, G liquid on the
+    // ground, B snow cover, A convective cloud depth. Two 64 x 64 targets.
+    public sealed class StormField
+    {
+        public const int Side=64;
+        public const float Span=96f;
+        static readonly VolumeSettings bakeSettings=new VolumeSettings { Downscale=2, Steps=8 };
+        readonly MaterialPropertyBlock bake=new MaterialPropertyBlock();
+        readonly RenderTexture[] textures=new RenderTexture[2];
+        readonly Color32[] sample=new Color32[Side*Side];
+        int current=-1, generation, sentGeneration;
+        bool pending, readable;
+        Vector3 centre, east, north;
+        Vector3 sampleCentre, sampleEast, sampleNorth, sentCentre, sentEast, sentNorth;
+        double lastTime;
+        float deadline;
+
+        public void Clear()
+        {
+            if(current<0 && textures[0]==null && textures[1]==null) return;
+            for(int i=0;i<textures.Length;i++)
+            {
+                CloudNoise.DestroyTexture(textures[i]);
+                textures[i]=null;
+            }
+            current=-1;
+            readable=false;
+            generation++;
+            deadline=0;
+        }
+
+        public void Bake(CommandBuffer cb, Material material, PlanetView view)
+        {
+            var layer=view.StormLayer;
+            if(layer==null || !layer.CoverageReady || !CloudNoise.IsValid || material.passCount<=7) return;
+            Vector3 eye=view.WorldToBody.MultiplyVector(view.CameraPosKm);
+            Vector3 anchor=eye.normalized*view.RadiusKm;
+            bool move=current<0 || (anchor-centre).sqrMagnitude>8*8;
+            bool reset=current<0 || view.Time<lastTime;
+            if(move || reset || !Application.isPlaying || Time.realtimeSinceStartup>=deadline)
+            {
+                int next=current==0 ? 1 : 0;
+                if(textures[next]==null)
+                {
+                    var format=SystemInfo.SupportsRenderTextureFormat(RenderTextureFormat.ARGBHalf)
+                        ? RenderTextureFormat.ARGBHalf : RenderTextureFormat.ARGB32;
+                    textures[next]=new RenderTexture(Side,Side,0,format,RenderTextureReadWrite.Linear)
+                    {
+                        name="ReAtmo precipitation field",filterMode=FilterMode.Bilinear,
+                        wrapMode=TextureWrapMode.Clamp,hideFlags=HideFlags.HideAndDontSave
+                    };
+                    textures[next].Create();
+                }
+                Vector3 oldCentre=centre, oldEast=east, oldNorth=north;
+                if(move)
+                {
+                    centre=anchor;
+                    east=Vector3.Cross(Mathf.Abs(anchor.normalized.y)>0.98f ? Vector3.right : Vector3.up,anchor).normalized;
+                    north=Vector3.Cross(anchor.normalized,east);
+                }
+
+                bake.Clear();
+                VolumeCloudPass.FillLayer(bake,view,layer,bakeSettings);
+                Matrix4x4 bodyToLayer=PlanetPasses.LayerMatrix(view,layer.Flat)*view.WorldToBody.transpose;
+                bake.SetMatrix("_RW_ToLayer",bodyToLayer);
+                bake.SetVector("_RW_Centre",new Vector4(centre.x,centre.y,centre.z,view.RadiusKm));
+                bake.SetVector("_RW_BakeEast",east*Span);
+                bake.SetVector("_RW_BakeNorth",north*Span);
+                if(view.Terrain!=null)
+                {
+                    // Reproject the ground height patch into the moving storm
+                    // chart, in body coordinates. Do not move snow with clouds.
+                    Vector3 tx=view.WorldToBody.MultiplyVector(view.TerrainEast);
+                    Vector3 ty=view.WorldToBody.MultiplyVector(view.TerrainNorth);
+                    bake.SetVector("_RW_HeightX",new Vector4(tx.x,tx.y,tx.z,view.TerrainEast.w+Vector3.Dot(centre-eye,tx)));
+                    bake.SetVector("_RW_HeightY",new Vector4(ty.x,ty.y,ty.z,view.TerrainNorth.w+Vector3.Dot(centre-eye,ty)));
+                    bake.SetTexture("_RV_Terrain",view.Terrain);
+                }
+                bake.SetVector("_RW_Thermal",new Vector4(view.Terrain!=null?1:0,view.SnowSurface.w,
+                    view.GroundKelvin,Mathf.Clamp01(Vector3.Dot(view.SunDir,view.CameraPosKm.normalized))));
+                bake.SetVector("_RW_Bake",new Vector4(reset ? 0 : Mathf.Clamp((float)(view.Time-lastTime),0f,120f),
+                    view.FreezeFraction,reset ? 0 : 1, layer.ThicknessKm));
+                if(!reset)
+                {
+                    bake.SetTexture("_RW_Previous",textures[current]);
+                    bake.SetVector("_RW_PreviousEast",ChartAxis(oldEast,centre-oldCentre));
+                    bake.SetVector("_RW_PreviousNorth",ChartAxis(oldNorth,centre-oldCentre));
+                }
+                cb.SetRenderTarget(textures[next]);
+                cb.DrawProcedural(Matrix4x4.identity,material,7,MeshTopology.Triangles,3,1,bake);
+                current=next;
+                lastTime=view.Time;
+                deadline=Time.realtimeSinceStartup+0.65f;
+                if(SystemInfo.supportsAsyncGPUReadback && !pending)
+                {
+                    pending=true;
+                    sentCentre=centre;
+                    sentEast=east;
+                    sentNorth=north;
+                    sentGeneration=generation;
+                    cb.RequestAsyncReadback(textures[current],0,TextureFormat.RGBA32,Complete);
+                }
+                cb.SetRenderTarget(BuiltinRenderTextureType.CameraTarget);
+            }
+
+            Matrix4x4 toWorld=view.WorldToBody.transpose;
+            Vector3 offset=eye-centre;
+            Vector4 x=ChartAxis(east,offset), y=ChartAxis(north,offset);
+            Vector3 xAxis=toWorld.MultiplyVector(east)/Span, yAxis=toWorld.MultiplyVector(north)/Span;
+            view.RainEast=new Vector4(xAxis.x,xAxis.y,xAxis.z,x.w);
+            view.RainNorth=new Vector4(yAxis.x,yAxis.y,yAxis.z,y.w);
+            view.RainMap=textures[current];
+        }
+
+        static Vector4 ChartAxis(Vector3 tangent,Vector3 offset)
+        {
+            Vector3 axis=tangent/Span;
+            return new Vector4(axis.x,axis.y,axis.z,0.5f+Vector3.Dot(offset,axis));
+        }
+
+        void Complete(AsyncGPUReadbackRequest request)
+        {
+            pending=false;
+            if(request.hasError || sentGeneration!=generation) return;
+            request.GetData<Color32>().CopyTo(sample);
+            sampleCentre=sentCentre;
+            sampleEast=sentEast;
+            sampleNorth=sentNorth;
+            readable=true;
+        }
+
+        public Vector4 Sample(Vector3 point)
+        {
+            if(!readable) return Vector4.zero;
+            Vector3 rel=point-sampleCentre;
+            float u=(Vector3.Dot(rel,sampleEast)/Span+0.5f)*Side-0.5f;
+            float v=(Vector3.Dot(rel,sampleNorth)/Span+0.5f)*Side-0.5f;
+            int x=Mathf.FloorToInt(u), y=Mathf.FloorToInt(v);
+            if(x<0 || y<0 || x>=Side-1 || y>=Side-1) return Vector4.zero;
+            int a=y*Side+x;
+            return Vector4.Lerp(Vector4.Lerp(AsVector(sample[a]),AsVector(sample[a+1]),u-x),
+                Vector4.Lerp(AsVector(sample[a+Side]),AsVector(sample[a+Side+1]),u-x),v-y);
+        }
+
+        public bool DropDrawRequired(Vector3 eye)
+        {
+            if(!readable) return true;
+            Vector3 p=eye-sampleCentre;
+            int x=Mathf.RoundToInt((Vector3.Dot(p,sampleEast)/Span+0.5f)*Side-0.5f);
+            int y=Mathf.RoundToInt((Vector3.Dot(p,sampleNorth)/Span+0.5f)*Side-0.5f);
+            // A ground-level shower can be up to about 1.3 km downwind
+            // of the parent column. Check the neighbouring texels too.
+            for(int j=Mathf.Max(0,y-1);j<=Mathf.Min(Side-1,y+1);j++)
+                for(int i=Mathf.Max(0,x-1);i<=Mathf.Min(Side-1,x+1);i++)
+                    if(sample[j*Side+i].r>5) return true;
+            return false;
+        }
+
+        static Vector4 AsVector(Color32 c)
+        {
+            return new Vector4(c.r,c.g,c.b,c.a)/255f;
+        }
+    }
+}

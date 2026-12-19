@@ -1,0 +1,806 @@
+// World-space weather and water share the existing scene colour and depth.
+float4 _RE_Swell[5], _RE_Origin, _RE_Surface, _RE_Weather, _RE_Wind, _RE_Patch, _RE_Sea, _RE_Drift, _RE_Strike, _RE_Anchor, _RE_Season;
+float4 _RE_CamMotion, _RE_SurfaceFlow, _RE_Lens;
+#include "StormField.hlsl"
+float4x4 _RE_Body;
+sampler2D _RE_Waves, _RE_Mirror;
+Texture2D _RE_Ripples, _RE_Sky, _RE_WaterTrail;
+UNITY_DECLARE_TEX2DARRAY(_RE_OceanSpectrum);
+float _RE_SpectralOcean;
+
+float2 SpectrumWarp(float2 metres)
+{
+    // Break the short tiles with a larger, stationary field. All periods
+    // divide the moving ocean origin's 4096 m wrap.
+    return tex2Dlod(_RE_Waves,float4(metres/512.0,0,2.0)).xy-0.5;
+}
+
+float2 BroadSpectrumUV(float2 metres, float2 warp)
+{
+    return (metres + warp * 51.0) / 64.0;
+}
+
+float4 SpectrumAt(float2 metres, float footprint)
+{
+    float broadWeight = 1.0 - smoothstep(1.1,5.0,footprint);
+    if (broadWeight <= 0.0) return 0;
+    float2 warp = SpectrumWarp(metres);
+    float mip = log2(max(1.0, footprint));
+    float4 broad = UNITY_SAMPLE_TEX2DARRAY_LOD(_RE_OceanSpectrum,
+        float3(BroadSpectrumUV(metres,warp),0), min(6.0,mip));
+    float fineWeight = 1.0-smoothstep(0.12,0.9,footprint);
+    if (fineWeight > 0.0)
+    {
+        float2 fine = metres + warp.yx * float2(22.0,-25.0);
+        float4 shortWave = UNITY_SAMPLE_TEX2DARRAY_LOD(_RE_OceanSpectrum,
+            float3(float2(fine.y,-fine.x)/8.0,1), min(6.0,log2(max(1.0,footprint*8.0))));
+        shortWave.xy = float2(-shortWave.y,shortWave.x);
+        broad += fineWeight * shortWave;
+    }
+    return broad * broadWeight;
+}
+
+float WaterSpecular(float3 n, float3 view, float3 light, float roughness)
+{
+    float nl=saturate(dot(n,light)), nv=saturate(dot(n,view));
+    float3 h=normalize(light+view);
+    float nh=saturate(dot(n,h));
+    float alpha2=roughness*roughness;
+    float d=1.0+(alpha2-1.0)*nh*nh;
+    float ggx=alpha2/max(1e-6,3.14159265*d*d);
+    float v=nl*sqrt(alpha2+(1-alpha2)*nv*nv);
+    float l=nv*sqrt(alpha2+(1-alpha2)*nl*nl);
+    float fresnel=0.0204+0.9796*pow(1.0-saturate(dot(view,h)),5.0);
+    return min(2.2,ggx*fresnel*nl/max(0.06,2*(v+l)));
+}
+float4 _RE_TrailOrigin;
+float4 _RE_Snow, _RE_SnowExclusion; // enabled, displaced terrain, ocean, reference height; vessel sphere
+float3 _RE_TrailEast,_RE_TrailNorth;
+
+float Hash21(float2 v)
+{
+    float3 q=frac(v.xyx*float3(0.1031,0.11369,0.13787));
+    q+=dot(q,q.yzx+19.19);
+    return frac((q.x+q.y)*q.z);
+}
+
+float Noise2(float2 p)
+{
+    float2 k=floor(p),f=frac(p); f=f*f*(3-2*f);
+    return lerp(lerp(Hash21(k),Hash21(k+float2(1,0)),f.x),
+                lerp(Hash21(k+float2(0,1)),Hash21(k+1),f.x),f.y);
+}
+
+// Ridged snow keeps crests and hollows instead of smooth cloud-like blobs.
+float SnowRidge(float2 p)
+{
+    float n=Noise2(p);
+    float r=1.0-abs(n*2.0-1.0);
+    return r*r;
+}
+
+// Snow height in metres. Broad drifts stay readable from the air; clumps,
+// crumbs and crystals appear only while a pixel is small enough to hold them.
+float SnowDrift(float2 coord)
+{
+    float2 warp=float2(Noise2(coord*0.033),Noise2(coord*0.047+5.6))-0.5;
+    float2 p=coord+warp*4.2;
+    float broad=Noise2(p*0.046);
+    float heap=SnowRidge(p*0.12+broad*1.7);
+    float mound=Noise2(p*0.29+heap*1.4);
+    float clump=SnowRidge(p*0.74+mound*1.8);
+    return saturate(broad*0.28+heap*0.27+mound*0.24+clump*0.21);
+}
+
+float SnowCrystal(float2 coord)
+{
+    float2 cell=floor(coord);
+    float2 f=frac(coord)-0.5;
+    float2 rnd=float2(Hash21(cell+2.7),Hash21(cell+9.1))-0.5;
+    float size=0.26+0.36*Hash21(cell+6.2);
+    float d=length(f-rnd*0.58);
+    float grain=saturate(1.0-d/size);
+    return grain*grain*(0.32+0.68*Hash21(cell+4.4));
+}
+
+float SnowPile(float2 coord,float fine,float micro)
+{
+    float drift=SnowDrift(coord);
+    float2 warp=float2(Noise2(coord*1.15),Noise2(coord*1.55+2.4))-0.5;
+    float2 p=coord+warp*0.16;
+    float grain=Noise2(p*4.8+drift*2.4);
+    float grit=SnowRidge(p*9.6+grain*1.7);
+    float crumb=SnowCrystal(p*16.5+drift*1.5);
+    float flake=SnowCrystal(p*36.0+float2(grit,grain)*1.9);
+    return saturate(drift
+        +(grain-0.5)*0.22*fine
+        +(grit-0.46)*0.16*fine
+        +(crumb-0.32)*0.20*micro
+        +(flake-0.28)*0.12*micro);
+}
+
+float2 ProjectScreen(float3 relative,out float eye)
+{
+    float4 clip=mul(_RE_Clip,float4(relative,1));
+    eye=clip.w;
+    return clip.xy/max(clip.w,1e-6)*0.5+0.5;
+}
+float2 CopyUV(float2 uv)
+{
+    float y=_ProjectionParams.x*_RA_Flip.x;
+    #if UNITY_UV_STARTS_AT_TOP
+        y=-y;
+    #endif
+    y*=1-2*_RA_Flip.y;
+    uv.y=(uv.y-0.5)*y+0.5;
+    return uv;
+}
+
+// Trace only puddle pixels. Ray distances are metres in the local camera.
+// A depth crossing is refined before testing thickness to reject silhouettes.
+float4 PoolReflection(float3 origin,float3 reflected,float4 fallback)
+{
+    float start=max(0.12,0.006*length(origin)), travel=start, prev=0;
+    UNITY_LOOP for(int k=0;k<15;k++)
+    {
+        float eye;
+        float2 uv=ProjectScreen(origin+reflected*travel,eye);
+        if(eye<0.05 || any(uv<0) || any(uv>1)) break;
+        float z=SceneEyeDepth(SAMPLE_DEPTH_TEXTURE_LOD(_CameraDepthTexture,float4(uv,0,0)));
+        if(eye>z && z>0 && k>0)
+        {
+            float end=travel;
+            UNITY_UNROLL for(int j=0;j<4;j++)
+            {
+                float mid=(prev+end)*0.5;
+                float2 sampleUV=ProjectScreen(origin+reflected*mid,eye);
+                float depth=SceneEyeDepth(SAMPLE_DEPTH_TEXTURE_LOD(_CameraDepthTexture,float4(sampleUV,0,0)));
+                if(eye>depth) {end=mid; uv=sampleUV; z=depth;} else prev=mid;
+            }
+            float hitW;
+            ProjectScreen(origin+reflected*end,hitW);
+            if(hitW-z<max(0.38,hitW*0.025))
+            {
+                float fade=saturate(24*min(min(uv.x,uv.y),min(1-uv.x,1-uv.y)));
+                return lerp(fallback,float4(tex2Dlod(_RA_SceneCopy,float4(CopyUV(uv),0,0)).rgb,1),fade);
+            }
+            break;
+        }
+        prev=travel;
+        travel=travel*1.52+start;
+    }
+    return fallback;
+}
+
+float4 TraceWater(FullscreenVaryings i):SV_Target
+{
+    PlanetRay ray=BuildPlanetRay(i);
+    if(!ray.hasSurface || ray.surfaceT>0.20 || ray.surfaceT<0.002) return 0;
+    float3 up=normalize(ray.origin);
+    float3 contactPos=ray.dir*ray.surfaceT;
+    if(abs(length(ray.origin+contactPos)-_RA_Radii.x)>0.003) return 0;
+    float3 r=reflect(ray.dir,up);
+    if(dot(r,up)<0.025) return 0;
+    return PoolReflection(contactPos*1000+up*0.03,r,0);
+}
+
+// A 384 x 96 upper hemisphere. It contains the scattering solution and
+// the visible portion of the actual cloud buffers. No reflected camera.
+float3 ReflectedSky(float3 dir,float3 up,float3 east,float3 north)
+{
+    float2 uv=float2(atan2(dot(dir,east),dot(dir,north))*(0.5/RA_PI)+0.5,sqrt(saturate(dot(dir,up))));
+    return _RE_Sky.SampleLevel(re_linear_clamp_sampler,saturate(uv),0).rgb;
+}
+float2 WindSlope(float2 p, float footprint, float rain)
+{
+    float longSpeed=length(_RE_Sea.xy),speed=length(_RE_Sea.zw);
+    float2 wind=_RE_Sea.xy/max(longSpeed,0.01);
+    float2 crossWind=float2(wind.y,-wind.x);
+    float lod=log2(max(0.001,footprint*512));
+    // Integer transforms with different rotations preserve the world-origin
+    // wrap. Their angular spectra and drifting phases break up regular rows.
+    float2x2 skewA=float2x2(3,1,-1,3),skewB=float2x2(1,-2,2,1);
+    float4 swell=tex2Dlod(_RE_Waves,float4((p-_RE_Drift.xy)/2048,0,max(2,lod-11)))-0.5;
+    p+=swell.xy*24.0;
+    float4 a=tex2Dlod(_RE_Waves,float4((p-_RE_Drift.xy)/256,0,max(0,lod-8)))-0.5;
+    float4 b=tex2Dlod(_RE_Waves,float4(mul(skewA,(p-_RE_Drift.xy*0.5)/256)+a.xy*0.081,0,max(0,lod-6.25)))-0.5;
+    float4 c=tex2Dlod(_RE_Waves,float4(mul(skewB,(p-_RE_Drift.zw)/64)+b.zw*0.091,0,max(0,lod-4.8)))-0.5;
+    float2 capillary=0;
+    if(footprint<0.37)
+        capillary=(tex2Dlod(_RE_Waves,float4((p-_RE_Drift.zw*0.25)/8+c.xy*0.093,0,max(0,lod-3.0))).xy-0.5)*
+            (1-smoothstep(0.10,0.37,footprint));
+    float envelope=0.78+0.51*smoothstep(-0.20,0.19,a.x+a.w);
+    float2 broad=(swell.zw*0.24+a.zw*0.47+b.xy*0.42)*saturate(longSpeed*0.12);
+    broad-=0.33*crossWind*dot(broad,crossWind);
+    float2 ripples=(c.zw*0.38+capillary*0.25)*saturate(speed*0.14+rain*0.27);
+    return (broad+ripples)*envelope;
+}
+
+float Bolt(float3 dir,float3 up,float3 east,float3 north,float altitude,float depth)
+{
+    float3 toward=east*_RE_Strike.x+north*_RE_Strike.y;
+    float facing=dot(dir,toward);
+    if(facing<0.15 || facing*depth<_RE_Strike.z) return 0;
+    float h=altitude+_RE_Strike.z*dot(dir,up)/facing;
+    if(h<0 || h>2.3) return 0;
+    float x=_RE_Strike.z*dot(dir,cross(toward,up))/facing;
+    float s=h+_RE_Strike.w*52;
+    x+=0.16*(Noise2(float2(3*s,2))-0.5)+0.071*(Noise2(float2(14*s,4))-0.5)+0.015*(Noise2(float2(s*55,7))-0.5);
+    float d=min(abs(x),abs(x-(1.3-h)*0.3+0.017*(Noise2(float2(s*38,2))-0.5))+0.0008+max(0,h-1.3)+max(0,0.66-h));
+    return (0.46*exp(-d*370)+0.055*exp(-d*22))*(1-smoothstep(1.2,2.3,h));
+}
+
+#include "AirOptics.hlsl"
+
+float2 OceanPlane(float3 hit,float3 east,float3 north)
+{
+    return 1000*float2(dot(hit,east),dot(hit,north));
+}
+
+// Altitude above the mean sphere, measured without subtracting two
+// large radii. The same wave phases drive intersections and buoyancy.
+float SeaAltitude(float3 relative,float3 up,float radius,float eyeAltitude)
+{
+    float vertical=dot(relative,up);
+    return 1000*(eyeAltitude+vertical+dot(relative-up*vertical,relative-up*vertical)/(2*radius));
+}
+
+float4 SampleWaterTrail(float3 relative)
+{
+    if(_RE_TrailOrigin.w<=0) return 0;
+    float3 q=(relative-_RE_TrailOrigin.xyz)*_RE_TrailOrigin.w;
+    float2 uv=float2(dot(q,_RE_TrailEast),dot(q,_RE_TrailNorth))+0.5;
+    if(any(uv<=0) || any(uv>=1)) return 0;
+    float4 v=_RE_WaterTrail.SampleLevel(re_linear_clamp_sampler,uv,0);
+    // Decode once to physical slopes and metres (WaterTrail.Pack).
+    v.yzw=(v.yzw-128.0/255.0)*(255.0/127.0)/float3(2.25,2.25,2.2);
+    return v*(1-smoothstep(0.445,0.50,max(abs(uv.x-0.5),abs(uv.y-0.5))));
+}
+
+float SeaHeight(float2 at, float2 viewStretch, float footprint, out float2 gradient, out float compression)
+{
+    gradient = 0;
+    compression = 0;
+    float height = 0;
+    UNITY_UNROLL for (int j = 0; j < 5; j++)
+    {
+        float4 wave = _RE_Swell[j];
+        float k = length(wave.xy);
+        float span = footprint * (k + abs(dot(wave.xy, viewStretch)));
+        float amplitude = wave.w * (1.0 - smoothstep(0.55, 2.8, span));
+        float sn, cs;
+        sincos(wave.z + dot(at, wave.xy), sn, cs);
+        // First bound harmonic of a travelling gravity wave. Its shorter
+        // wavelength is filtered separately to keep distant crests stable.
+        float steepness = min(0.18, k * wave.w) * (1.0 - smoothstep(0.35, 1.4, span));
+        height += amplitude * (sn + steepness * (sn * sn - 0.5));
+        gradient += wave.xy * (amplitude * cs * (1.0 + 2.0 * steepness * sn));
+        compression += k * amplitude * sn;
+    }
+    return height;
+}
+
+// ShallowWater.Encode: signed metres, negative centred slope, compression.
+float4 PatchAt(float3 relative,float3 east,float3 north)
+{
+    if(_RE_Patch.w<=0) return 0;
+    float3 p=(relative-_RE_Patch.xyz)*_RE_Patch.w;
+    float2 q=float2(dot(p,east),dot(p,north));
+    float edge=max(abs(q.x),abs(q.y));
+    if(edge>=0.48) return 0;
+    float4 v=_RE_Ripples.SampleLevel(re_linear_clamp_sampler,q+0.5,0);
+    v.rgb=(v.rgb-128.0/255.0)*(255.0/127.0)*float3(0.55,0.8,0.8);
+    return v*(1-smoothstep(0.35,0.48,edge));
+}
+
+// All lengths are kilometres except the signed height and wave field (metres).
+// Neither the pixel footprint nor the angle of view changes the actual surface.
+float WaterDistance(float3 p,float3 up,float3 east,float3 north,float eye)
+{
+    float2 slope;
+    float compression;
+    float2 at=OceanPlane(p,east,north);
+    float h=SeaHeight(at,0,0,slope,compression);
+    if (_RE_SpectralOcean > 0.5)
+    {
+        float resolved=1.0-smoothstep(16.0,48.0,length(p)*1000.0);
+        if (resolved > 0)
+        {
+            float2 metres = _RE_Origin.xy + at;
+            h += 0.55 * resolved * UNITY_SAMPLE_TEX2DARRAY_LOD(_RE_OceanSpectrum,
+                float3(BroadSpectrumUV(metres,SpectrumWarp(metres)),0),0).z;
+        }
+    }
+    return SeaAltitude(p,up,_RA_Radii.x,eye)-h-SampleWaterTrail(p).w-PatchAt(p,east,north).r;
+}
+
+// Bracket the first crossing from either side of the interface. Relative
+// coordinates retain centimetre precision, even with a sub-metre camera.
+float IntersectSea(PlanetRay ray,float3 up,float3 east,float3 north,float eye,float meanT,out bool submerged)
+{
+    float envelope=0.002;
+    UNITY_UNROLL for(int k=0;k<5;k++) envelope+=1.09*abs(_RE_Swell[k].w);
+    if (_RE_SpectralOcean>0.5) envelope+=0.10;
+    if(_RE_Patch.w>0) envelope+=0.55;
+    if(_RE_TrailOrigin.w>0) envelope+=0.46;
+    float vertical=dot(ray.dir,up);
+    submerged=eye<0;
+    if(abs(eye)*1000<envelope)
+        submerged=WaterDistance(0,up,east,north,eye)<0;
+    float signSide=submerged ? -1 : 1;
+    float toward=-signSide*vertical;
+    float gap=eye*signSide-envelope*0.001;
+    if(gap>0 && toward<=0) return meanT;
+    if(abs(eye)*1000<envelope && (submerged!=(eye<0))) meanT=1e20;
+    float first=max(0,gap/max(0.00001,toward));
+    if(first>=0.19 || first>ray.sceneT) return meanT;
+    float endT=toward>0 ? (eye*signSide+envelope*0.001+0.00004)/toward : 0.12;
+    endT=min(min(endT,0.22),ray.sceneT);
+    float last=first;
+    float residual=signSide*WaterDistance(ray.dir*first,up,east,north,eye);
+    if(residual<=0) return first;
+    float delta=(endT-first)/8.0;
+    if(delta<=0) return 1e20;
+    UNITY_LOOP for(int k=1;k<=12;k++)
+    {
+        // Do not step over the nearest crest when grazing the surface.
+        float stepT=min(delta,max(0.00045,0.001*residual/(0.22+abs(vertical))));
+        stepT=max(stepT,(endT-last)/(18-k));
+        float t=k==12 ? endT : min(endT,last+stepT);
+        float next=signSide*WaterDistance(ray.dir*t,up,east,north,eye);
+        if(next<=0)
+        {
+            UNITY_UNROLL for(int j=0;j<2;j++)
+            {
+                float mid=lerp(last,t,clamp(residual/max(1e-6,residual-next),0.08,0.92));
+                float gapMid=signSide*WaterDistance(ray.dir*mid,up,east,north,eye);
+                if(gapMid>0) { last=mid; residual=gapMid; } else { t=mid;next=gapMid; }
+            }
+            float hit=lerp(last,t,residual/max(1e-6,residual-next));
+            return meanT<0.25 ? lerp(hit,meanT,smoothstep(0.14,0.19,first)) : hit;
+        }
+        if(t>=endT) break;
+        last=t; residual=next;
+    }
+    return endT<0.19 ? 1e20 : meanT;
+}
+
+#include "WaterLight.hlsl"
+
+void ApplyEnvironment(FullscreenVaryings i,inout float3 scene,inout float3 lum,inout float3 trans,inout float shadow)
+{
+    PlanetRay ray=BuildPlanetRay(i);
+    float3 up=normalize(ray.origin);
+    float3 east=_RE_East.xyz,north=cross(up,east);
+    float sun=smoothstep(-0.032,0.28,dot(up,_RA_SunDir.xyz));
+    float surfaceAltitude=max(0,ray.originRadius-_RA_Radii.x);
+    if(_RE_Surface.x+_RE_Surface.y+_RE_Surface.z+_RE_Weather.x+_RE_Weather.y+_RE_Weather.z+_RW_Parameters.x+_RE_Season.y<=0.001)
+    {
+        ApplyAirOptics(i,ray,up,sun,surfaceAltitude,0,scene,lum,trans);
+        return;
+    }
+    // Use the exact camera altitude for the water, including cameras
+    // below the mean level. The air solver keeps its own above-ground eye.
+    bool exposed=_RE_Surface.x>0.5 && _RE_Origin.w>0.5;
+    float eye=_RE_Surface.x>0.5 ? _RE_Origin.z*0.001 : ray.originRadius-_RA_Radii.x;
+    float b=(_RA_Radii.x+eye)*dot(up,ray.dir);
+    float c=eye*(2*_RA_Radii.x+eye);
+    float disc=b*b-c;
+    float root=sqrt(max(0,disc));
+    float waterT=eye<0 ? (b>0 ? -c/(b+root) : root-b) :
+        (disc>=0 && b<0 ? c/max(-b+root,1e-7) : 1e20);
+    bool submerged=exposed && eye<0;
+    UNITY_BRANCH if(exposed && abs(eye)<0.19)
+        waterT=IntersectSea(ray,up,east,north,eye,waterT,submerged);
+    UNITY_BRANCH if(submerged)
+    {
+        scene=SubmergedView(ray,up,east,north,eye,waterT,sun,scene);
+        trans=1;lum=0;shadow=1;
+        return;
+    }
+    bool waveHit=exposed && waterT<ray.sceneT && waterT<1e19;
+    if(exposed)
+    {
+        ray.surfaceT=min(ray.sceneT,waterT);
+        ray.hasSurface=ray.surfaceT<1e19;
+    }
+    float3 off=ray.dir*min(80.0,ray.surfaceT);
+    float3 geom=ray.dir*min(22.0,ray.sceneT);
+    float3 dx=ddx(geom),dy=ddy(geom);
+    float footprint=ray.surfaceT*_RA_March.z*1000*1.12;
+    float3 normal=cross(dx,dy);
+    normal*=rsqrt(max(dot(normal,normal),1e-26));
+    float rain=_RE_Weather.x, snow=_RE_Weather.y;
+    float4 column=0;
+    float2 precipDepth=0;
+    if(_RW_Parameters.x>0.5)
+    {
+        column=SampleStorm(off);
+        rain=column.x*(1-_RW_Parameters.z);
+        snow=column.x*_RW_Parameters.z;
+        precipDepth=RainDepth(ray,up,surfaceAltitude);
+    }
+    float wetness=_RW_Parameters.x>0.5 ? column.y : _RE_Surface.y;
+    float snowCover=_RW_Parameters.x>0.5 ? column.z : _RE_Surface.z;
+    float storm=_RW_Parameters.x>0.5
+        ? 0.81*(1-exp(-0.21*(precipDepth.x+precipDepth.y)))
+        : smoothstep(0.01,0.87,rain+snow);
+    float3 sky=lerp(float3(0.44,0.61,0.79),float3(0.34,0.38,0.43),storm)*(sun*0.83+0.07);
+    float clock=_RE_Surface.w;
+    ApplyAirOptics(i,ray,up,sun,surfaceAltitude,precipDepth,scene,lum,trans);
+    if(ray.hasSurface && (waveHit || (ray.surfaceT < 22 && ray.surfaceT > 0.0004)))
+    {
+        float slope=abs(dot(normal,up));
+        float alt=length(ray.origin+off)-_RA_Radii.x;
+        float sea = exposed ? (waveHit ? 1 : 0) :
+            _RE_Surface.x * (1-smoothstep(0.00045,0.0018,abs(alt)))
+            * (1-smoothstep(6,22,ray.surfaceT)) * step(waterT-0.004,ray.sceneT);
+        float4 localFluid=PatchAt(off,east,north);
+        float ripple=localFluid.x;
+        float2 wakeSlope=localFluid.yz;
+        float2 plane=_RE_Origin.xy+float2(dot(off,east),dot(off,north))*1000;
+        float impact=0;
+        float2 impactSlope=0;
+        UNITY_BRANCH if(rain>0.025 && ray.geometry && ray.sceneT<0.067)
+            impact=RainImpact(ray.dir*ray.sceneT,normal,up,clock,rain,footprint,impactSlope);
+        float grazing=1-saturate(-dot(ray.dir,up));
+        float fresnel=0.022+0.978*pow(grazing,5);
+        UNITY_BRANCH if(sea>0.001)
+        {
+            float incidence=max(0.012,abs(dot(ray.dir,up)));
+            float2 wavesAt=OceanPlane(off,east,north);
+            float2 planarDir=float2(dot(ray.dir,east),dot(ray.dir,north));
+            float2 viewStretch = planarDir / incidence;
+            float2 slopeSea;
+            float crestCompression;
+            float height = SeaHeight(wavesAt, viewStretch, waveHit ? 0.0 : footprint,
+                slopeSea, crestCompression);
+            // One Newton correction near the camera. Include the slope in
+            // the ray derivative, and bound the correction near silhouettes.
+            float travel=-height/max(0.18,incidence);
+            UNITY_BRANCH if(!waveHit && ray.surfaceT<0.24 && incidence>0.035)
+            {
+                float denom=max(0.085,incidence+dot(planarDir,slopeSea));
+                float blend=1-smoothstep(0.12,0.24,ray.surfaceT);
+                travel=lerp(travel,clamp(-height/denom,-6.0,6.0),blend);
+                float2 displaced=wavesAt+planarDir*travel;
+                float2 corrected;
+                float correctedCompression;
+                SeaHeight(displaced, viewStretch, footprint, corrected, correctedCompression);
+                slopeSea = lerp(slopeSea, corrected, blend);
+                crestCompression = lerp(crestCompression, correctedCompression, blend);
+            }
+            if(waveHit) travel=0;
+            plane+=planarDir*travel;
+            off+=ray.dir*(0.001*travel);
+            float projectedFootprint = footprint * rsqrt(incidence);
+            float4 spectrum = 0;
+            float2 grad = WindSlope(plane, projectedFootprint, rain) - slopeSea;
+            UNITY_BRANCH if (_RE_SpectralOcean > 0.5)
+            {
+                spectrum = SpectrumAt(plane, projectedFootprint);
+                grad -= spectrum.xy * 0.48;
+            }
+            grad*=lerp(0.61,1,smoothstep(0.01,0.15,incidence));
+            grad+=wakeSlope+impactSlope;
+            float4 trail=SampleWaterTrail(off);
+            float3 trailNormal=_RE_TrailEast*trail.y+_RE_TrailNorth*trail.z;
+            grad-=float2(dot(trailNormal,east),dot(trailNormal,north));
+            float3 n=normalize(up+east*grad.x+north*grad.y);
+            float3 r=reflect(ray.dir,n);
+            float grazingWave=1-saturate(-dot(n,ray.dir));
+            float F=0.021+0.979*pow(grazingWave,5);
+            F=lerp(min(F,0.79),F,smoothstep(0.0,0.16,incidence));
+            float openSky = smoothstep(-0.075,0.055,dot(r,up));
+            F *= lerp(0.82,1.0,openSky);
+            float3 refl=ReflectedSky(r,up,east,north);
+            float3 soft=ReflectedSky(reflect(ray.dir,up),up,east,north);
+            // Both views already contain atmospheric reddening. Keep the
+            // reflected hue, including at sunset and under a passing cloud.
+            float3 skyLight=TargetToLinear(soft);
+            float skyBlur = smoothstep(0.15,1.8,footprint)*0.54;
+            float3 reflected=lerp(TargetToLinear(refl),skyLight,max(skyBlur,0.18*(1.0-openSky)));
+            float3 overcast=lerp(skyLight,dot(skyLight,float3(0.213,0.715,0.072)).xxx,0.56);
+            refl=LinearToTarget(lerp(reflected,overcast*0.58,storm*0.75));
+            if(ray.surfaceT<0.20)
+            {
+                float2 shift=mul((float3x3)_RE_Clip,n-up).xy;
+                #if UNITY_UV_STARTS_AT_TOP
+                    shift.y=-shift.y;
+                #endif
+                shift.y*=_ProjectionParams.x*_RA_Flip.x;
+                float2 uv=clamp(i.uv+shift*float2(0.051,0.098),0.001,0.999);
+                float4 mirror=tex2Dlod(_RE_Mirror,float4(uv,0,0));
+                float edge=1-smoothstep(0.12,0.2,ray.surfaceT);
+                edge *= lerp(0.72,1.0,openSky);
+                refl=refl*(1-mirror.a*edge)+mirror.rgb*edge;
+            }
+            float micro=saturate(projectedFootprint*0.31);
+            float3 hitUp=normalize(ray.origin+off);
+            float solar=dot(hitUp,_RA_SunDir.xyz);
+            float directSun=smoothstep(0.0,0.020,solar)*TerrainLight(off,0.003);
+            float windRoughness=saturate(length(_RE_Sea.zw)/18.0);
+            float roughness=0.036+0.085*windRoughness+0.115*micro;
+            float dusk=(1-smoothstep(0,0.16,solar))*directSun*(1-storm);
+            float3 tint=skyLight/max(0.035,max(skyLight.r,max(skyLight.g,skyLight.b)));
+            float3 warm=lerp(1.0,tint,0.10+0.82*dusk);
+            float3 halfVector = normalize(_RA_SunDir.xyz-ray.dir);
+            float glint = pow(saturate(dot(n,halfVector)),lerp(1800,80,micro));
+            float glitter = pow(saturate(dot(up,halfVector)),39);
+            float shapedLight = glint*lerp(1.85,0.46,micro)+glitter*lerp(0.041,0.137,micro);
+            float facetLight = WaterSpecular(n,-ray.dir,_RA_SunDir.xyz,roughness);
+            float3 sunSpec = (1.0-storm)*directSun*warm*lerp(shapedLight,facetLight,0.23);
+            float crest=saturate(0.38+dot(n-up,_RA_SunDir.xyz)*1.7+0.7*grad.y);
+            float3 hit=ray.origin+off;
+            float bottom=150.0;
+            if (_RV_East.w>0.0)
+            {
+                float2 uv=TerrainUV(off);
+                float mapEdge=max(abs(uv.x-0.5),abs(uv.y-0.5));
+                if(mapEdge<0.48)
+                {
+                    float encoded=tex2Dlod(_RV_Terrain,float4(uv,0,0)).a;
+                    if(encoded>0.025)
+                        bottom=lerp(encoded*encoded*310.0,150.0,smoothstep(0.36,0.48,mapEdge));
+                }
+            }
+            if(ray.geometry && ray.sceneT>waterT+0.003 && ray.sceneT<waterT+0.45)
+            {
+                float visibleDepth=max(0,_RA_Radii.x-length(ray.origin+ray.dir*ray.sceneT))*1000;
+                if(visibleDepth>0.2) bottom=min(bottom,visibleDepth);
+            }
+            // The colour of the bed is visible through short paths. Red is
+            // extinguished before blue/green; the deep-water term takes over
+            // gradually in the distance and at shallow viewing angles.
+            float3 viewInWater=refract(ray.dir,n,1.0/1.333);
+            float path=bottom/max(0.16,abs(dot(viewInWater,up)));
+            float beam=CloudBeam(hit,length(hit));
+            float sunlit=(0.065+0.935*sun*(1-storm*0.56))*lerp(0.66,1,beam);
+            float3 deep=TargetToLinear(lerp(float3(0.016,0.107,0.20),float3(0.023,0.157,0.285),crest)*sunlit);
+            float3 bed=TargetToLinear(float3(0.41,0.41,0.31)*sunlit);
+            float turbidity=saturate(rain*0.7+storm*0.28);
+            float3 waterBody;
+            if(exposed)
+                waterBody=ThroughWater(ray,off,up,viewInWater,scene,deep,bed,path,east,north,sun*beam,turbidity);
+            else
+                waterBody=WaterTransmission(bed,deep,path,turbidity);
+            sunSpec*=lerp(0.34,1,beam);
+            float diffuse=dot(waterBody,float3(0.213,0.715,0.072));
+            waterBody=lerp(waterBody,tint*diffuse,(0.10+0.25*dusk)*smoothstep(2,19,path));
+            float3 water=LinearToTarget(lerp(waterBody,TargetToLinear(refl),F));
+            float crestGlint=pow(saturate(dot(n,halfVector)),24)*saturate(length(grad)*3.1);
+            water+=directSun*sun*windRoughness*soft*0.17*crestGlint*(1-storm)*beam;
+            float windChop=smoothstep(5,16,length(_RE_Sea.zw));
+            float foamGrain=Noise2(plane*0.72-_RE_Drift.zw*0.17);
+            float crestFoam = max(spectrum.w*0.73,
+                0.7*smoothstep(0.14,0.35,crestCompression+0.28*length(slopeSea))) *
+                smoothstep(0.32,0.65,foamGrain)*windChop;
+            // Foam follows converging water and the steep shoulders of
+            // passing crests, not a white disk at the pressure minimum.
+            float breaking=localFluid.a*0.72+max(0,ripple)*0.31+0.57*length(wakeSlope);
+            float washFoam=smoothstep(0.07,0.39,breaking)*lerp(0.22,0.94,foamGrain);
+            float shoreFoam=(1-smoothstep(0.36,1.75,bottom))*smoothstep(0.45,0.76,foamGrain)*(0.15+0.55*windChop);
+            float wakeFoam=0;
+            if(trail.x>0.003)
+            {
+                float bubbles=Noise2(plane*1.24+_RE_Drift.zw*0.04);
+                wakeFoam=pow(trail.x,0.74)*lerp(0.48,1.52,smoothstep(0.22,0.72,bubbles));
+            }
+            // Downwash also roughens the two travelling flanks, even
+            // without ship foam or the vessel-centred ripple simulation.
+            float flank=smoothstep(0.045,0.23,length(trail.yz)+max(0,trail.w)*0.38);
+            wakeFoam+=flank*foamGrain*0.42;
+            float foam=saturate(crestFoam+washFoam+shoreFoam+wakeFoam);
+            float froth=0;
+            // Foam collects in thin ridges before breaking into bubbles.
+            // Warp in metres by the moving surface, not by screen pixels.
+            UNITY_BRANCH if(foam>0.012 && footprint<0.56)
+            {
+                float2 stream=plane-_RE_Drift.zw*0.11+1.3*slopeSea+0.42*wakeSlope;
+                stream+=float2(0.82,-0.63)*(foamGrain-0.5);
+                float2 uv=float2(dot(stream,float2(0.8,0.6)),dot(stream,float2(-0.6,0.8)));
+                float filaments=Noise2(uv*float2(1.65,3.25));
+                float cells=Noise2(uv.yx*6.7+filaments*1.8);
+                float close=1-smoothstep(0.035,0.18,footprint);
+                float lace=1-smoothstep(0.025,0.16,abs(filaments+0.24*(cells-0.5)*close-0.5));
+                float holes=smoothstep(0.57,0.79,cells)*close;
+                float resolved=1-smoothstep(0.12,0.56,footprint);
+                froth=(0.68*lace-0.52*holes+0.27*(filaments-0.5))*resolved;
+                foam=saturate(foam+froth*smoothstep(0.012,0.24,foam)*(1-0.65*foam));
+            }
+            float3 whitecap=LinearToTarget((skyLight*0.56+warm*sun*beam*0.44)*(1-0.47*storm)*(1+0.32*froth));
+            water=lerp(water,whitecap,foam);
+            water+=sunSpec*(1-0.76*foam)+abs(ripple)*0.14+impact*sun*0.34;
+            scene=lerp(scene,max(0,water),sea);
+        }
+        else if(ray.geometry)
+        {
+            // Procedural 16K grid over 256 metres. Interpolate at the
+            // native 15.625 mm pitch instead of allocating a full atlas.
+            // Stationary ground keeps the storm-chart wetness. A fast vessel
+            // sheds that film: marks slide backward along surface velocity.
+            float3 hitKm=ray.dir*ray.sceneT;
+            float craftMask=0;
+            if(_RE_SnowExclusion.w>0)
+                craftMask=1-smoothstep(0.82,1.18,length(hitKm-_RE_SnowExclusion.xyz)/_RE_SnowExclusion.w);
+            float craftSpeed=_RE_SurfaceFlow.w;
+            float movingCraft=craftMask*smoothstep(7,26,craftSpeed);
+            float hold=1-movingCraft*0.72;
+            float3 bodyHit=mul((float3x3)_RE_Body,hitKm*1000)+_RE_Anchor.xyz;
+            float2 filmUV=float2(dot(bodyHit,float3(0.73,0.19,0.66)),dot(bodyHit,float3(-0.41,0.82,0.39)));
+            UNITY_BRANCH if(movingCraft>0.01)
+            {
+                float3 slip=mul((float3x3)_RE_Body,-_RE_SurfaceFlow.xyz);
+                filmUV+=float2(dot(slip,float3(0.73,0.19,0.66)),dot(slip,float3(-0.41,0.82,0.39)))
+                    *_RE_Surface.w*0.085*movingCraft;
+            }
+            float film=0.55+0.45*Noise2(filmUV*1.7)+0.22*Noise2(filmUV*float2(0.55,4.8));
+            float beads=smoothstep(0.42,0.86,Noise2(filmUV*6.4+wetness*2.1))*wetness;
+            scene*=1-(wetness*0.16+rain*0.07)*(0.65+0.35*slope)*hold*lerp(0.82,1.08,film);
+            scene=lerp(scene,float3(0.58,0.66,0.72),wetness*0.10*slope*hold);
+            scene=lerp(scene,float3(0.70,0.76,0.82),beads*0.22*hold*(sun+0.18));
+            scene=lerp(scene,float3(0.64,0.71,0.76),impact*0.48*(sun+0.13));
+            UNITY_BRANCH if(wetness>0.01 && slope>0.94 && ray.surfaceT<0.30)
+            {
+                float2 poolUV=plane*0.14;
+                float level=Noise2(poolUV)*0.63+Noise2(poolUV*3.37)*0.24+
+                            Noise2(poolUV*12.6)*0.10+Noise2(plane*64)*0.03*saturate(1-footprint*12);
+                float edge=0.70-wetness*0.23;
+                float wet=smoothstep(edge,edge+0.076,level)*wetness*smoothstep(0.94,0.992,slope)
+                         *(1-smoothstep(0.15,0.3,ray.surfaceT))*hold;
+                scene*=1-wetness*0.16*hold;
+                UNITY_BRANCH if(wet>0.005)
+                {
+                    float2 drift=(float2(Noise2(plane*4+clock),Noise2(plane*5-clock))-0.5)*rain*0.026;
+                    drift+=wakeSlope*0.28+impactSlope*0.6;
+                    float3 n=normalize(up+east*drift.x+north*drift.y);
+                    float3 r=reflect(ray.dir,n);
+                    float3 mirror=PoolReflection(off*1000+0.045*up,r,float4(lerp(ReflectedSky(r,up,east,north),sky,storm),0)).rgb;
+                    scene=lerp(scene,lerp(scene*0.67,mirror,0.32+fresnel*0.68),wet);
+                }
+            }
+            // Composite only onto opaque depth. Parallax owns its displaced
+            // geometry, normal maps and lighting; retain the incoming contrast.
+            UNITY_BRANCH if(_RE_Snow.x>0 && snowCover>0.002 && slope>0.34 && ray.sceneT<=ray.surfaceT+0.001)
+            {
+                float ground=1;
+                if(_RE_Snow.z>0) ground=smoothstep(0.0003,0.0025,alt);
+                // Snow stays on a parked hull and on the ground. Fast flight
+                // scours the vessel sphere so cover cannot ride along.
+                if(_RE_SnowExclusion.w>0)
+                    ground*=lerp(1,smoothstep(0.8,1.1,length(off-_RE_SnowExclusion.xyz)/_RE_SnowExclusion.w),
+                        smoothstep(6,22,_RE_SurfaceFlow.w));
+                float3 local=mul((float3x3)_RE_Body,off*1000)+_RE_Anchor.xyz;
+                float3 eastB=mul((float3x3)_RE_Body,east);
+                float3 northB=mul((float3x3)_RE_Body,north);
+                float2 coord=float2(dot(local,eastB),dot(local,northB));
+                // Fine grain is only stable while a pixel is smaller than the
+                // grain. Farther ground returns to the standard snow sheet so
+                // a moving view does not sparkle.
+                float range=ray.surfaceT*1000;
+                float fine=1-smoothstep(0.040,0.16,footprint);
+                float micro=1-smoothstep(0.010,0.055,footprint);
+                float standard=max(smoothstep(0.12,0.48,footprint),smoothstep(70,220,range));
+                float coarse=SnowDrift(coord);
+                float spanStd=0.90;
+                float sideStdX=SnowDrift(coord+float2(spanStd,0));
+                float sideStdY=SnowDrift(coord+float2(0,spanStd));
+                float2 gradStd=float2(coarse-sideStdX,coarse-sideStdY)/spanStd;
+                float3 snowN=normalize(up+east*gradStd.x*4.2+north*gradStd.y*4.2);
+                float pile=coarse;
+                float hollow=saturate(0.5+(coarse*2-sideStdX-sideStdY)*2.2);
+                float spark=0;
+                UNITY_BRANCH if(standard<0.999)
+                {
+                    pile=SnowPile(coord,fine,micro);
+                    float span=lerp(0.42,0.045,max(fine,micro));
+                    float sideX=SnowPile(coord+float2(span,0),fine,micro);
+                    float sideY=SnowPile(coord+float2(0,span),fine,micro);
+                    float2 grad=float2(pile-sideX,pile-sideY)/span;
+                    float3 nearN=normalize(up+east*grad.x*9.5+north*grad.y*9.5);
+                    snowN=normalize(lerp(snowN,nearN,1-standard));
+                    hollow=lerp(saturate(0.48+(pile*2-sideX-sideY)*3.4),hollow,standard);
+                    spark=(1-standard)*micro*smoothstep(0.70,0.94,SnowCrystal(coord*34.0+pile));
+                }
+                float ndotl=saturate(dot(snowN,_RA_SunDir.xyz));
+                float shade=lerp(0.78,1.08,ndotl)*lerp(0.86,1.10,pile)*lerp(0.90,1.06,hollow);
+                shade=lerp(shade,lerp(0.84,1.04,ndotl)*lerp(0.92,1.05,coarse),standard);
+                shade+=spark*0.10*sun*(1-standard);
+                // Thick cover stays closed. Detail lives in the height, not in holes.
+                float drift=(pile-0.50)*(1.0-snowCover)*1.20;
+                float settled=smoothstep(0.03,0.40,snowCover+drift);
+                float retention=smoothstep(lerp(0.59,0.43,_RE_Snow.y),0.94,slope);
+                float mask=ground*retention*settled*smoothstep(0,0.13,snowCover);
+                // Thinning cover uncovers meltwater instead of staying a dry sheet.
+                mask*=1-smoothstep(0.18,0.62,wetness)*(1-smoothstep(0.08,0.42,snowCover));
+                float3 base=TargetToLinear(scene);
+                float value=dot(base,float3(0.213,0.715,0.072));
+                float relief=lerp(0.86,1.04,saturate(sqrt(max(0,value))*1.25));
+                float3 snowLight=lerp(float3(0.55,0.69,0.89),float3(0.94,0.96,1),sun);
+                float light=0.008+sun*(1-0.38*storm)*lerp(0.73,1.10,slope);
+                float3 powder=relief*snowLight*light*shade;
+                powder*=lerp(float3(0.94,0.96,1.0),float3(1,1,1),pile);
+                scene=LinearToTarget(lerp(base,powder,mask*lerp(0.98,0.93,_RE_Snow.y)));
+            }
+        }
+    }
+    // Same cloud deck, same season, same place: a camera in orbit sees the
+    // curtains that the surface cameras resolve as flakes.
+    UNITY_BRANCH if(_RE_Season.y>0.5 && ray.hasSurface)
+    {
+        float3 hit=normalize(ray.origin+ray.dir*ray.surfaceT);
+        float3 body=mul((float3x3)_RE_Body,hit);
+        float2 weather=LayerWeather(mul((float3x3)_RV_WorldToLayer,hit),max(ray.surfaceT*_RA_March.z,0.002));
+        float lat=body.y;
+        float kelvin=286-34*lat*lat+18*lat*_RE_Season.x;
+        float deck=smoothstep(0.36,0.70,weather.x);
+        float flake=deck*saturate((274.2-kelvin)/7.5);
+        float drop=deck*saturate((kelvin-269.5)/6.5);
+        float distant=smoothstep(3.2,14,ray.originRadius-_RA_Radii.x);
+        float tau=(flake*0.85+drop*0.28)*distant;
+        float veil=1-exp(-tau);
+        float3 fall=lerp(float3(0.62,0.66,0.70),float3(0.86,0.90,0.94),flake);
+        lum=lerp(lum,fall*(0.012+0.03*smoothstep(-0.05,0.25,dot(hit,_RA_SunDir.xyz))),veil);
+        trans*=1-veil*0.72;
+    }
+    if(rain+snow+precipDepth.x+precipDepth.y+_RE_Weather.z>0)
+    {
+        float dist=min(ray.surfaceT,6);
+        float tau=_RW_Parameters.x>0.5 ? precipDepth.x*0.17+precipDepth.y*0.21 :
+            dist*(rain*1.1+snow*0.94);
+        float fog=1-exp(-min(7,tau));
+        float twilight=smoothstep(-0.14,0.04,dot(up,_RA_SunDir.xyz));
+        float gray=dot(lum,float3(0.23,0.68,0.09));
+        float3 veil=float3(0.70,0.80,0.91)*(0.0001+0.009*twilight+0.024*sun+0.33*min(gray,0.092));
+        // Extinction and in-scattering share a continuous optical depth.
+        lum=lerp(lum,veil,fog*0.82);
+        trans*=1-fog;
+        if(_RE_Weather.z>0.001)
+        {
+            float bolt=Bolt(ray.dir,up,east,north,ray.originRadius-_RA_Radii.x,ray.surfaceT);
+            lum+=_RE_Weather.z*float3(0.81,0.88,1)*(0.044*fog+bolt);
+        }
+    }
+    if(_RE_Air.w>0.5) lum+=RainBow(ray.dir,up,sun,
+        _RW_Parameters.x>0.5 ? precipDepth.x : min(ray.surfaceT,5)*rain);
+}
+
+// Cheap camera-lens film. Droplets stay on the rim; the centre of the
+// frame is left open. Stillness is already baked into _RE_Lens.yz.
+void ApplyLens(float2 uv,inout float3 color)
+{
+    if(_RE_Lens.x<0.5) return;
+    float water=_RE_Lens.y, snow=_RE_Lens.z, fly=_RE_Lens.w;
+    if(water+snow<0.012) return;
+    float2 p=uv*2-1;
+    float2 corner=abs(p);
+    float rim=smoothstep(0.38,0.96,max(corner.x*0.92,corner.y));
+    rim=max(rim,smoothstep(0.62,1.05,length(p*float2(0.78,1))));
+    if(rim<0.01) return;
+    float3 camVel=mul(_RE_CamMotion.xyz,(float3x3)_RE_Body);
+    float3 viewBack=mul(-camVel,(float3x3)_RA_CamToWorld);
+    float flowLen=length(viewBack.xy);
+    float2 dir=flowLen>1e-4 ? viewBack.xy/flowLen : float2(0,-1);
+    float2 drift=dir*fly*0.085+float2(p.y,-p.x)*fly*0.012;
+    float2 q=uv+drift;
+    float2 cell=floor(q*float2(18,11));
+    float rnd=Hash21(cell+3.1);
+    float2 local=frac(q*float2(18,11))-0.5;
+    local+=float2(Hash21(cell+1.7),Hash21(cell+8.4))*0.28-0.14;
+    float drop=saturate(1-dot(local,local)*lerp(7.5,3.4,rnd));
+    drop*=smoothstep(0.18,0.72,rnd)*water;
+    float2 sUV=q*float2(9,6)+float2(2.4,-1.1);
+    float clump=smoothstep(0.52,0.88,Noise2(sUV*2.3)+0.18*Noise2(sUV*6.1))*snow;
+    float streak=0;
+    UNITY_BRANCH if(fly>0.08 && water>0.02)
+    {
+        float2 s=q+dir*fly*0.04;
+        float lane=abs(frac(dot(s,float2(-dir.y,dir.x))*22+rnd)-0.5);
+        streak=water*fly*(1-smoothstep(0.02,0.11,lane))*smoothstep(0.35,0.9,Hash21(floor(s*16)));
+    }
+    float film=rim*(drop*0.55+clump*0.62+streak*0.28);
+    film=min(film,0.46);
+    float3 wet=lerp(color,color*0.72+float3(0.18,0.22,0.26),drop*rim*0.65);
+    float3 flake=lerp(wet,float3(0.86,0.90,0.94),clump*rim*0.55);
+    color=lerp(color,flake,film);
+}

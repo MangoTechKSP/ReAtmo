@@ -1,0 +1,238 @@
+#ifndef REATMO_CLOUD_COVERAGE_INCLUDED
+#define REATMO_CLOUD_COVERAGE_INCLUDED
+
+// Where a cloud layer has cloud: the large-scale field shared by the 2D layers (evaluated per pixel) and the
+// volumetric layers (baked into a map). Requires AtmosphereCommon.hlsl and Noise.hlsl.
+
+float4 _RC_Shell;   // x shell radius km, y layer thickness km, z coverage 0..1, w opacity
+float4 _RC_Noise;   // x base frequency, y detail frequency, z warp strength, w seed
+float4 _RC_Shape;   // x latitude band strength, y edge erosion, z evolution phase, w shadow strength
+float4 _RC_Color;   // rgb tint
+float4 _RC_Map;     // x 1 = coverage map present, y map width in texels, z longitude offset (turns), w map gain
+float4 _RC_MapChannel;
+float _RC_Jets;
+float4x4 _RC_WorldToLayer;
+sampler2D _RC_CoverageMap;
+float4 _RC_Climate; // weather types, cirrus, surface width (0 if absent), Earth year
+float4 _RC_SurfaceUV;
+float4x4 _RC_ToBody;
+sampler2D _RW_Wind;
+float4 _RW_Season; // year fraction, northern summer, forecast blend, wind enabled
+float _RW_CycloneCount;
+float4 _RW_Cyclones[6], _RW_CycloneData[6];
+
+float2 GlobeAngles(float3 p)
+{
+    return float2(atan2(p.z, p.x) * (0.5 / RA_PI), asin(clamp(p.y, -1, 1)) / RA_PI);
+}
+
+// Steer parcels in the tangent plane. A storm does not cross a UV seam or
+// change handedness when its longitude passes through +/-180 degrees.
+float3 EarthFlow(float3 p, float footprint, out float4 cyclone)
+{
+    float4 pair = tex2Dlod(_RW_Wind, float4(GlobeAngles(p) + 0.5, 0, 0));
+    float2 en = lerp(pair.xy, pair.zw, _RW_Season.z);
+    float3 east = float3(-p.z, 0, p.x) * rsqrt(max(1e-8, dot(p.xz, p.xz)));
+    float3 velocity = east * en.x + cross(east, p) * en.y;
+    cyclone = 0; // bands, eye, convective eyewall, displaced background
+    UNITY_LOOP for (int i = 0; i < (int)_RW_CycloneCount; i++)
+    {
+        float4 c = _RW_Cyclones[i];
+        float3 delta = p - c.xyz;
+        float rr = dot(delta, delta);
+        if (rr >= 0.0256) continue;
+        float4 data = _RW_CycloneData[i];
+        float fade = 1 - smoothstep(0.0064, 0.0256, rr);
+        float3 inward = c.xyz - p * dot(p, c.xyz);
+        // Limit only the chart backtrace, not the physical wind. A straight
+        // half-day step through the eyewall would pull distant fronts into
+        // radial streaks. Keep the tangent displacement within one turn.
+        float rate = 2 * data.x * c.w * fade / (rr + data.x * data.x);
+        velocity += (cross(p, c.xyz) * data.w + 0.2 * inward) * (rate / (1 + rate / 540));
+        float3 axis = normalize(float3(-c.z, 0, c.x));
+        float angle = atan2(dot(delta, cross(axis, c.xyz)), dot(delta, axis));
+        float radius = sqrt(rr) / data.x;
+        float spin = data.w * (angle - data.z * 6.28318) - 12 * data.y;
+        float ragged = PerlinFbm(p * 174 + data.z * 31, footprint * 174, 4);
+        float radiusWarp = max(0, radius * (1 + 0.055 * sin(3 * spin)) + ragged * 0.48);
+        float arc = spin + 4.35 * log(1 + radiusWarp) + ragged * 0.77;
+        float arms = smoothstep(-0.82, 1.08, cos(2 * arc + 0.42 * sin(3 * arc + radius)));
+        float strength = saturate(c.w / 42) * fade;
+        float eye = (1 - smoothstep(0.14, 0.66, radiusWarp)) * smoothstep(21, 42, c.w);
+        float wall = 1 - smoothstep(0.88, 2.45, radiusWarp);
+        float reach = 1 - smoothstep(2.1, 12.5, radiusWarp);
+        float bands = max(0.83 * wall, arms * reach * (0.74 + ragged * 0.52 + 0.09 * sin(spin + radius * 0.4)));
+        cyclone = max(cyclone, float4(bands * strength, eye, wall * strength, reach * strength));
+    }
+    return velocity * _RW_Season.w;
+}
+
+float2 EarthChart(float3 p, float lod)
+{
+    float2 uv = GlobeAngles(p) + float2(0.5 + _RC_Map.z, 0.5);
+    return tex2Dlod(_RC_CoverageMap, float4(uv, 0, lod)).rg;
+}
+
+// Differential rotation about a pressure centre on the unit sphere. The
+// compact falloff keeps distant weather systems independent, including at
+// the longitude seam. Neighbouring parcels keep their distance from the centre.
+float3 TurnFront(float3 p, float3 centre, float strength, float invWidth)
+{
+    float along = dot(p, centre);
+    float ring = saturate(1.0 - (1.0 - along) * invWidth);
+    float sn, cs;
+    sincos(strength * ring * ring * (3.0 - 2.0 * ring), sn, cs);
+    return p * cs + cross(centre, p) * sn + centre * along * (1.0 - cs);
+}
+
+// How much cloud there is in direction p (unit vector in the layer's own frame), before shaping.
+// Centred on 0.5.
+float2 BaseWeather(float3 p, float footprint)
+{
+    if (_RC_Map.x > 0.5)
+    {
+        float u = atan2(p.z, p.x) / (2.0 * RA_PI) + 0.5 + _RC_Map.z;
+        float v = asin(clamp(p.y, -1.0, 1.0)) / RA_PI + 0.5;
+        float lod = log2(max(footprint * _RC_Map.y / (2.0 * RA_PI), 1.0));
+        float amount = dot(tex2Dlod(_RC_CoverageMap, float4(u, v, 0.0, lod)), _RC_MapChannel) * _RC_Map.w;
+        // Break up the texel grid of low-resolution maps with a little generated variation.
+        float texel = 2.0 * RA_PI / _RC_Map.y;
+        amount += PerlinFbm(p / (texel * 6.0), footprint / (texel * 6.0), 3) * 0.12;
+        return float2(amount, 0.5);
+    }
+
+    // The same field is baked in octahedral coordinates for the volume
+    // and evaluated on the sphere in map view. All coordinates are 3D.
+    float phase = _RC_Shape.z;
+    float3 seed = _RC_Noise.w * float3(5.73, 3.11, 7.19);
+    // Distort the pressure contours before winding the fronts. Smaller
+    // showers use the unrotated position so the spiral arms break apart.
+    float3 local = p * _RC_Noise.x + seed;
+    float2 eddy = float2(Perlin3(local * 1.6), Perlin3(local.zxy * 2.1 + 3.5));
+    float3 air = normalize(p + float3(eddy.x, eddy.y, -eddy.x) * 0.057);
+    air = TurnFront(air, normalize(float3(0.45, 0.61, 0.65)), 2.85 * _RC_Noise.z, 6.8);
+    air = TurnFront(air, normalize(float3(-0.48, -0.52, 0.72)), -2.85 * _RC_Noise.z, 7.9);
+    air = TurnFront(air, normalize(float3(-0.73, 0.58, -0.36)), 2.6 * _RC_Noise.z, 8.6);
+    air = TurnFront(air, normalize(float3(0.49, -0.7, -0.65)), -3.0 * _RC_Noise.z, 6.4);
+    float3 q = lerp(local, air * _RC_Noise.x + seed, saturate(_RC_Noise.z));
+    float winding = smoothstep(0.16, 1.3, length(q - local));
+    q += winding * float3(eddy.y, -eddy.x, eddy.x) * 0.37;
+    float3 flow = float3(Perlin3(q + float3(21.7, phase, 0.0)),
+                         Perlin3(q + float3(0.0, 4.3, phase)),
+                         Perlin3(q + float3(phase, 0.0, 9.1)));
+    float3 advected = q + flow * (0.72 * _RC_Noise.z);
+    float pixel = footprint * _RC_Noise.x;
+    float front = PerlinFbm(advected * float3(1.13, 1.94, 1.13), pixel * (1.6 + winding * 3.4), 6);
+    float showers = PerlinFbm((local + flow * (0.18 - winding * 0.15)) * 6.7, pixel * 6.7, 6);
+    front = lerp(front, Perlin3(local * 1.72 + 0.13 * flow), winding * 0.25);
+    float latitude = asin(clamp(p.y, -1.0, 1.0)) + flow.y * 0.14;
+    float belt = cos(latitude * 6.7) * (1.0 - smoothstep(1.10, 1.53, abs(latitude)));
+    float moisture = 0.495 + belt * (0.063 * _RC_Shape.x) + front * 1.52;
+    float amount = moisture + showers * (0.76 + winding * 0.21);
+    // Zonal jets on a gas giant, sheared around the pressure centres.
+    if (_RC_Jets > 0.0)
+    {
+        float lat = asin(clamp(p.y, -1.0, 1.0)) + 0.032 * flow.x + 0.018 * showers + (air.y - p.y) * 0.12;
+        float jets = 0.51 + 0.19 * sin(29.0 * lat) + 0.10 * sin(65.0 * lat + flow.y)
+                   + 0.07 * sin(119.0 * lat + 2.2 * eddy.y);
+        amount = lerp(amount, jets + front * 0.4, _RC_Jets);
+    }
+    float development = 0.5;
+    if (_RC_Climate.x > 0)
+    {
+        float thermal = 1 - smoothstep(0.18, 0.95, abs(p.y));
+        development = 0.27 + 0.36 * thermal + 0.71 * flow.x + 0.46 * front + 0.34 * showers;
+        if (_RC_Climate.z > 0)
+        {
+            // Sample in the fixed surface frame, not the moving weather frame.
+            // Broad fetch softens coastlines; local colour picks out arid and
+            // vegetated regions without ever tracing a coastline as a cloud.
+            float3 body = mul((float3x3)_RC_ToBody, p);
+            float2 uv = GlobeAngles(body) * _RC_SurfaceUV.xz + _RC_SurfaceUV.yw;
+            float lod = max(0, log2(_RC_Climate.z * max(footprint * 0.16, 0.0015)));
+            float3 land = tex2Dlod(_RC_CoverageMap, float4(frac(uv.x), saturate(uv.y), 0, lod)).rgb;
+            float3 fetch = tex2Dlod(_RC_CoverageMap, float4(frac(uv.x - 0.006 * _RC_SurfaceUV.x), saturate(uv.y), 0, lod + 1)).rgb;
+            float water = smoothstep(0.015, 0.13, land.b - land.r);
+            float marine = smoothstep(0.015, 0.13, fetch.b - fetch.r);
+            float dry = smoothstep(0.01, 0.22, land.r - land.g);
+            float coast = max(0, marine - water);
+            amount += (0.073 * marine + 0.088 * coast - 0.115 * dry - 0.034) * (0.72 + thermal * 0.28);
+            development += thermal * (0.22 * coast + 0.16 * (1 - water)) - 0.19 * marine - 0.14 * dry;
+        }
+    }
+    return saturate(float2(amount, development));
+}
+
+float2 CloudWeather(float3 p, float footprint)
+{
+    if (_RC_Climate.w < 0.5) return BaseWeather(p, footprint);
+    float4 cyclone;
+    float3 wind = EarthFlow(p, footprint, cyclone);
+    float2 weather;
+    if (_RC_Map.x > 0.5)
+    {
+        // Crossfade two offset advections; each resets at zero weight.
+        // Integer cycles make the final frame continuous into the next year.
+        float t = frac(_RW_Season.x * 730);
+        float3 stepDir = wind * lerp(43229.0, 64844.0, _RC_Climate.y) / 6371000.0;
+        // Interpolate across adjacent quantised contour levels, keeping
+        // the original chart in the blend even at the finest page pitch.
+        float lod = log2(max(footprint * _RC_Map.y / (2 * RA_PI), 1.6));
+        float2 a = EarthChart(normalize(p - stepDir * (t - 0.5)), lod);
+        float2 b = EarthChart(normalize(p - stepDir * (frac(t + 0.5) - 0.5)), lod);
+        weather = lerp(b, a, 1 - abs(2 * t - 1));
+        // Sample a short streamline in the same velocity field as the
+        // forecast, including the changing tangent around an eyewall.
+        // This runs at chart bake time, not at every volume march step.
+        float3 parcel = p * 117 + _RC_Shape.z;
+        float3 tangent = wind * rsqrt(49 + dot(wind,wind));
+        float cells = PerlinFbm(parcel, footprint * 117, 3);
+        float3 drift = tangent * (0.39 + 0.22*cells);
+        cells = 0.46*cells + 0.27*(Perlin3(parcel-drift)+Perlin3(parcel+drift));
+        weather.x = weather.x * _RC_Map.w + cells * 0.31;
+        weather.y = saturate(weather.y * 2.25 + cells * 0.36);
+    }
+    else weather = BaseWeather(normalize(p - wind * 0.0018), footprint);
+    float belt = p.y - 0.06 - 0.13 * _RW_Season.y;
+    float moisture = 1 - smoothstep(0.02, 0.22, abs(belt));
+    weather += float2(0.11, 0.18) * moisture;
+    // Bands replace part of the existing cloud, rather than stacking two
+    // opaque decks over a fully saturated photograph.
+    weather.x *= 1 - cyclone.w * lerp(0.38, 0.54, _RC_Climate.y);
+    weather.x = lerp(weather.x, lerp(0.95, 0.79, _RC_Climate.y), saturate(cyclone.x)) * (1 - cyclone.y);
+    weather.y = max(weather.y, max(cyclone.x * 0.62, cyclone.z * 0.83));
+    return saturate(weather);
+}
+
+// Cloud opacity in direction p, 0..1.
+float CloudOpacity(float3 p, float footprint, bool detailed, float amount)
+{
+    float threshold = 1.0 - _RC_Shell.z;
+    float a = _RC_Map.x > 0.5
+        ? smoothstep(threshold - 0.21, threshold + 0.44, amount)
+        : smoothstep(threshold - 0.07, threshold + 0.32, amount);
+
+    if (a > 0.002 && _RC_Shape.y > 0.0)
+    {
+        // Billows from kilometres down to a few hundred metres carve the edges; thick cores resist.
+        // The rough variant uses the average billow, which keeps the same overall amount of cloud.
+        float billow = 0.45;
+        if (detailed) billow = WorleyFbm(p * _RC_Noise.y + _RC_Noise.w * 3.1, footprint * _RC_Noise.y, 5);
+        if (_RC_Map.x > 0.5 && detailed)
+        {
+            float variation = PerlinFbm(p * _RC_Noise.y * 1.6, footprint * _RC_Noise.y * 1.6, 4);
+            a = saturate(a * (0.88 + variation * 0.75 + (billow - 0.45) * 0.8));
+        }
+        float erosion = (1.0 - billow) * _RC_Shape.y * (1.0 - a * 0.65);
+        if (_RC_Map.x > 0.5) erosion *= 0.5;
+        a = saturate((a - erosion) / max(1.0 - erosion, 1e-3));
+    }
+    return a;
+}
+
+float CloudField(float3 p, float footprint, bool detailed)
+{
+    return CloudOpacity(p,footprint,detailed,CloudWeather(p,footprint).x);
+}
+
+#endif

@@ -1,0 +1,130 @@
+using System.Collections.Generic;
+using ReAtmo.RenderCore;
+using UnityEngine;
+
+namespace ReAtmo
+{
+    // One snapshot per physics tick. All positions are relative to the
+    // active craft, so a floating-origin shift cannot move a jet between ticks.
+    internal sealed class EngineWind
+    {
+        readonly List<ModuleEngines> engines=new List<ModuleEngines>();
+        readonly Part[] sources=new Part[48];
+        public readonly ExhaustJet[] Jets=new ExhaustJet[48];
+        public int Count {get; private set;}
+        public Vessel Owner {get; private set;}
+        public Vector3 Nozzle, Direction, Up;
+        public float Thrust;
+        int partCount;
+        float refresh;
+
+        public void Clear()
+        {
+            engines.Clear();
+            System.Array.Clear(sources,0,Count);
+            Count=partCount=0;
+            Owner=null;
+            Thrust=0;
+            refresh=0;
+        }
+
+        void Collect(Vessel craft)
+        {
+            foreach(var part in craft.parts)
+                if(part!=null)
+                    for(int i=0;i<part.Modules.Count;i++)
+                        if(part.Modules[i] is ModuleEngines e) engines.Add(e);
+        }
+
+        public void Update(Vessel vessel)
+        {
+            if(vessel!=Owner || partCount!=vessel.parts.Count || Time.unscaledTime>=refresh)
+            {
+                Clear();
+                Owner=vessel;
+                partCount=vessel.parts.Count;
+                refresh=Time.unscaledTime+0.6f;
+                Collect(vessel);
+                var loaded=FlightGlobals.VesselsLoaded;
+                if(loaded!=null)
+                    foreach(var other in loaded)
+                        if(other!=null && other!=vessel && !other.packed && other.mainBody==vessel.mainBody &&
+                            (other.GetWorldPos3D()-vessel.GetWorldPos3D()).sqrMagnitude<160*160)
+                            Collect(other);
+            }
+            Up=vessel.upAxis;
+            Vector3 center=vessel.GetWorldPos3D();
+            double surface=vessel.mainBody.ocean ? System.Math.Max(0,vessel.terrainAltitude) : vessel.terrainAltitude;
+            float altitude=(float)(vessel.altitude-surface);
+            float density=(float)vessel.atmDensity;
+            Nozzle=Direction=Vector3.zero;
+            Thrust=0;
+            int old=Count;
+            Count=0;
+            foreach(var engine in engines)
+            {
+                if(engine==null || !(engine.finalThrust>0) || engine.thrustTransforms==null ||
+                    engine.vessel==null || engine.vessel.packed || engine.part==null) continue;
+                var ports=engine.thrustTransforms;
+                var weights=engine.thrustTransformMultipliers;
+                for(int i=0;i<ports.Count;i++)
+                {
+                    Transform port=ports[i];
+                    if(port==null) continue;
+                    float w=engine.finalThrust*(weights!=null && weights.Count==ports.Count ? weights[i] : 1f/ports.Count);
+                    Vector3 origin=port.position-center;
+                    if(!(w>0) || origin.sqrMagnitude>160*160) continue;
+                    Vector3 axis=port.forward;
+                    if(engine.vessel==vessel)
+                    {
+                        Direction+=axis*w;
+                        Nozzle+=origin*w;
+                        Thrust+=w;
+                    }
+                    if(Count>=Jets.Length) continue;
+                    float h=altitude>=0 ? altitude+Vector3.Dot(origin,Up) : -1;
+                    sources[Count]=engine.part;
+                    Jets[Count++]=new ExhaustJet(origin,axis,w,density,Up,h);
+                }
+            }
+            if(old>Count) System.Array.Clear(sources,Count,old-Count);
+            if(Thrust>0) Nozzle/=Thrust;
+            Direction=Direction.sqrMagnitude>0.001f ? Direction.normalized : -vessel.ReferenceTransform.up;
+        }
+
+        public Vector3 Sample(Vector3 offset,Part exclude)
+        {
+            Vector3 wind=Vector3.zero;
+            for(int j=0;j<Count;j++)
+                if(!ReferenceEquals(exclude,sources[j])) wind+=Jets[j].Sample(offset,Up);
+            return Vector3.ClampMagnitude(wind,115);
+        }
+
+        public void Precipitation(PlanetView view,Vector3 offset)
+        {
+            view.JetCount=0;
+            for(int j=0;j<Count && view.JetCount<view.JetStart.Length;j++)
+            {
+                var jet=Jets[j];
+                Vector3 p=offset*1000+jet.Origin;
+                if(p.sqrMagnitude>145*145) continue;
+                int k=view.JetCount++;
+                view.JetStart[k]=new Vector4(p.x,p.y,p.z,jet.Width);
+                view.JetVector[k]=new Vector4(jet.Axis.x,jet.Axis.y,jet.Axis.z,jet.Momentum);
+            }
+        }
+
+        public void SurfaceWash(PlanetView view,Vector3 offset,bool sea)
+        {
+            for(int j=0;j<Count && view.WashCount<view.WashCenter.Length;j++)
+            {
+                var jet=Jets[j];
+                if(jet.GroundSpeed<3) continue;
+                Vector3 p=offset*1000+jet.Ground;
+                if(p.sqrMagnitude>240*240) continue;
+                float strength=Mathf.InverseLerp(3,56,jet.GroundSpeed);
+                view.WashCenter[view.WashCount++]=new Vector4(p.x,p.y,p.z,sea ? -strength : strength);
+            }
+        }
+    }
+}

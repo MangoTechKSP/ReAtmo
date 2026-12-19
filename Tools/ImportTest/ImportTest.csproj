@@ -1,0 +1,35 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- Offline harness for the config importer: runs the same converter sources as the mod, outside the game. -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net472</TargetFramework>
+    <LangVersion>9.0</LangVersion>
+    <PlatformTarget>x64</PlatformTarget>
+    <AppendTargetFrameworkToOutputPath>false</AppendTargetFrameworkToOutputPath>
+    <OutputPath>..\..\build\out\ImportTest\</OutputPath>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Compile Include="Program.cs" />
+    <Compile Include="..\..\Source\ReAtmo\Importers\ImportModel.cs" Link="Importers\ImportModel.cs" />
+    <Compile Include="..\..\Source\ReAtmo\Importers\ImportReport.cs" Link="Importers\ImportReport.cs" />
+    <Compile Include="..\..\Source\ReAtmo\Importers\ImportRules.cs" Link="Importers\ImportRules.cs" />
+    <Compile Include="..\..\Source\ReAtmo\Importers\ImportEngine.cs" Link="Importers\ImportEngine.cs" />
+    <Compile Include="..\..\Source\ReAtmo\Importers\EveCloudConverter.cs" Link="Importers\EveCloudConverter.cs" />
+    <Compile Include="..\..\Source\ReAtmo\Importers\ScattererAtmoConverter.cs" Link="Importers\ScattererAtmoConverter.cs" />
+    <Compile Include="..\..\Source\ReAtmo\Config\Units.cs" Link="Config\Units.cs" />
+    <Compile Include="..\..\Source\ReAtmo\Config\MapSourceConfig.cs" Link="Config\MapSourceConfig.cs" />
+    <Compile Include="..\..\Source\ReAtmo\Config\ConfigMerge.cs" Link="Config\ConfigMerge.cs" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- Copied next to the exe so the game's ConfigNode type resolves at run time. Build output only; never shipped. -->
+    <Reference Include="$(KspManaged)\Assembly-CSharp.dll" Private="true" />
+    <Reference Include="$(KspManaged)\Assembly-CSharp-firstpass.dll" Private="true" />
+    <Reference Include="$(KspManaged)\UnityEngine.dll" Private="true" />
+    <Reference Include="$(KspManaged)\UnityEngine.CoreModule.dll" Private="true" />
+  </ItemGroup>
+
+</Project>

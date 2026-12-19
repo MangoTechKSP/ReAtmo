@@ -1,0 +1,241 @@
+// A cloud layer drawn as a thin spherical shell around a planet, without geometry: each pixel intersects
+// its view ray with the shell. Used for 2D layers everywhere and for every layer at the main menu.
+//
+// Where the clouds are comes from a low-frequency field: either a coverage map or generated noise. The map
+// only says how much cloud there is; edges and small-scale structure are always generated here.
+// The same pass also darkens the surface under the clouds (their shadow), so both stay in step.
+Shader "ReAtmo/Clouds/Flat"
+{
+    SubShader
+    {
+        Cull Off
+        ZWrite Off
+        ZTest Always
+
+        CGINCLUDE
+            #pragma target 3.5
+            #include "UnityCG.cginc"
+            #include "../Include/Fullscreen.hlsl"
+            #include "../Include/AtmosphereCommon.hlsl"
+            #include "../Include/PlanetRay.hlsl"
+            #include "../Include/Noise.hlsl"
+            #include "../Include/CloudCoverage.hlsl"
+
+            // Opacity of cloud amount a when the view crosses the shell at a slant: a slanted view
+            // passes through more cloud.
+            float SlantAlpha(float a, float cosView)
+            {
+                return 1.0 - pow(saturate(1.0 - a * _RC_Shell.w), 1.0 / max(cosView, 0.2));
+            }
+
+            // Match the far-field column in the volume marcher. Development
+            // sets the top: shallow sheets cast shorter shadows than towers.
+            float CloudTop(float2 weather)
+            {
+                float cover = smoothstep(0.23,1,smoothstep(0.78-_RC_Shell.z,1.55-_RC_Shell.z,weather.x));
+                return _RC_Climate.y > 0 ? 0.78 : 0.28 + 0.43*smoothstep(0.14,0.87,weather.y) + 0.28*cover;
+            }
+
+            float SunColumn(float3 s, float3 sun, float radius, float footprint, float h)
+            {
+                float a,b;
+                if (!RaySphere(s,sun,radius,a,b) || b<=0) return 0;
+                float3 dir = mul((float3x3)_RC_WorldToLayer,(s+sun*b)/radius);
+                float2 weather = CloudWeather(dir,footprint);
+                float depth = smoothstep(0.83-_RC_Shell.z,1.43-_RC_Shell.z,weather.x);
+                return depth*smoothstep(h-0.14,h+0.14,CloudTop(weather));
+            }
+        ENDCG
+
+        Pass
+        {
+            Name "Shell"
+            // result = cloud * alpha + scene * (1 - alpha) * shadow; the fragment outputs premultiplied
+            // cloud colour and the scene factor.
+            Blend One SrcAlpha, Zero One
+
+            CGPROGRAM
+            #pragma vertex FullscreenVert
+            #pragma fragment Frag
+
+            float4 Frag(FullscreenVaryings i) : SV_Target
+            {
+                PlanetRay ray = BuildPlanetRay(i);
+                if (BehindBody(ray.dir)) discard;
+                bool background = _RA_Flags.y > 0.5;
+                if (!ray.geometry && !background) discard;
+
+                float rc = _RC_Shell.x;
+                float3 sunDir = _RA_SunDir.xyz;
+                float3x3 toLayer = (float3x3)_RC_WorldToLayer;
+
+                float alpha = 0.0;
+                float3 color = 0.0;
+
+                float c0, c1;
+                if (background && RaySphere(ray.origin, ray.dir, rc, c0, c1))
+                {
+                    bool below = ray.originRadius < rc;
+                    float tc = below ? c1 : c0;
+                    if (tc > 0.0 && tc < ray.surfaceT)
+                    {
+                        float3 n = normalize(ray.origin + ray.dir * tc);
+                        float cosView = abs(dot(n, ray.dir));
+                        float footprint = tc * _RA_March.z / (rc * max(cosView, 0.08));
+                        float3 dir = mul(toLayer,n);
+                        float2 weather = CloudWeather(dir,footprint);
+                        float a = CloudOpacity(dir,footprint,true,weather.x);
+
+                        if (a > 0.002)
+                        {
+                            float muSun = dot(n, sunDir);
+                            float3 sunLight = SunTransmittance(rc, muSun);
+
+                            // Relief: look a short way towards the sun; thicker cloud there shades this spot.
+                            float3 tangent = sunDir - n * muSun;
+                            float tl = length(tangent);
+                            float relief = 1.0;
+                            if (tl > 1e-3 && muSun > -0.15)
+                            {
+                                if (_RC_Climate.x>0)
+                                {
+                                    float h=CloudTop(weather);
+                                    float reach = _RC_Shell.y / rc * 0.51 / max(muSun,0.14);
+                                    float3 n2 = normalize(n + tangent * reach);
+                                    float2 neighbour = CloudWeather(mul(toLayer,n2),footprint);
+                                    float rise = CloudTop(neighbour)-h + 0.54*(neighbour.x-weather.x);
+                                    float tau = smoothstep(-0.04,0.47,rise)*saturate(tl*1.7);
+                                    relief = exp(-tau*1.18);
+                                }
+                                else
+                                {
+                                    float reach = _RC_Shell.y / rc * 2.5 / max(muSun + 0.2, 0.25);
+                                    float3 n2 = normalize(n + tangent * reach);
+                                    float a2 = CloudField(mul(toLayer, n2), footprint, false);
+                                    relief = 1.0 - 0.6 * saturate(a2 * 1.4 - a * 0.5) * saturate(tl * 1.5);
+                                }
+                            }
+
+                            float wrap = saturate((muSun + 0.3) / 1.3);
+                            float3 direct = sunLight * wrap * relief;
+
+                            // From underneath, thick cloud lets little sunlight through; from above it is bright.
+                            float through = exp(-a * 2.2) * 0.9 + 0.1;
+                            direct *= below ? through : lerp(0.8, 1.0, a);
+
+                            float rayleighMax = max(max(_RA_Rayleigh.r, _RA_Rayleigh.g), max(_RA_Rayleigh.b, 1e-9));
+                            float3 skyTint = lerp(float3(1.0, 1.0, 1.0), _RA_Rayleigh.rgb / rayleighMax, 0.55);
+                            float hasAir = step(1e-8, rayleighMax);
+                            float3 ambient = skyTint * 0.14 * hasAir * smoothstep(-0.15, 0.25, muSun) * CloudTwilight(rc, muSun);
+
+                            float3 radiance = _RC_Color.rgb * (0.9 / RA_PI) * (direct + ambient) * _RA_Sun.rgb;
+                            if (_RC_Jets>0.5)
+                            {
+                                float lat=asin(clamp(mul(toLayer,n).y,-1,1));
+                                float band=saturate(0.17+0.55*a+0.2*sin(lat*29)+0.115*sin(lat*74));
+                                radiance *= lerp(float3(0.035,0.16,0.043),float3(0.56,0.99,0.32),band);
+                            }
+                            color = _RA_Flags.w > 0.5 ? radiance * _RA_Sun.a * 0.1 : Tonemap(radiance);
+
+                            alpha = SlantAlpha(a, cosView);
+                        }
+                    }
+                }
+
+                float shadow = 1.0;
+                if (ray.hasSurface && _RC_Shape.w > 0.0 && alpha < 0.995)
+                {
+                    float3 s = ray.origin + ray.dir * ray.surfaceT;
+                    float rs = length(s);
+                    float muSurf = dot(s, sunDir) / rs;
+                    if (rs < rc && muSurf > 0.02)
+                    {
+                        float s0, s1;
+                        RaySphere(s, sunDir, rc, s0, s1);
+                        float3 q = normalize(s + sunDir * s1);
+                        float footprint = ray.surfaceT * _RA_March.z / rc;
+                        float opacity;
+                        if (_RC_Climate.x>0)
+                        {
+                            // Trace the sun through two radial slices. Merge
+                            // them if the projected separation is subpixel.
+                            float dh = _RC_Shell.y;
+                            float penumbra = max(footprint,0.005*s1/rc);
+                            float shift = dh*sqrt(saturate(1-muSurf*muSurf))/max(0.08,muSurf);
+                            float split = smoothstep(0.8,2.4,shift/max(0.01,footprint*rc));
+                            float tau = SunColumn(s,sunDir,rc-dh*(0.12+0.15*split),penumbra,0.25);
+                            if (split>0)
+                                tau = lerp(tau,SunColumn(s,sunDir,rc+0.17*dh,penumbra,0.67),0.39*split);
+                            opacity = 1-exp(-tau*(_RC_Climate.y>0 ? 0.55 : 2.55)/max(0.16,muSurf));
+                        }
+                        else opacity = CloudField(mul(toLayer, q), footprint, true);
+                        shadow = 1.0 - _RC_Shape.w * opacity * _RC_Shell.w * smoothstep(0.02, 0.2, muSurf);
+                    }
+                }
+
+                if (alpha <= 0.0 && shadow >= 0.999) discard;
+
+                float keep = (1.0 - alpha) * (_RA_Flags.z > 0.5 ? pow(shadow, 1.0 / 2.2) : shadow);
+                return float4(LinearToTarget(color) * alpha, keep);
+            }
+            ENDCG
+        }
+
+        Pass
+        {
+            Name "SunOcclusion"
+            // Drawn into a tiny target that starts out white: each layer multiplies in how much of the star
+            // it lets through, as seen from the camera. Every pixel of the target looks at a different
+            // point of the star's disc, so reading the target with filtering gives the average.
+            Blend Zero SrcColor, Zero One
+
+            CGPROGRAM
+            #pragma vertex FullscreenVert
+            #pragma fragment FragOcclusion
+
+            float4 _RS_Dir;     // xyz direction from the camera to the star, w its angular radius
+
+            float4 FragOcclusion(FullscreenVaryings i) : SV_Target
+            {
+                float rg = _RA_Radii.x;
+                float3 o = _RA_CamPos.xyz;
+                float ro = length(o);
+                float minR = rg + 0.0005;
+                if (ro < minR)
+                {
+                    o = ro > 1e-6 ? o * (minR / ro) : float3(0.0, minR, 0.0);
+                    ro = minR;
+                }
+
+                float3 sd = normalize(mul((float3x3)_RA_AtmosphereFrame, _RS_Dir.xyz));
+                float3 right = normalize(cross(sd, abs(sd.y) < 0.99 ? float3(0.0, 1.0, 0.0) : float3(1.0, 0.0, 0.0)));
+                float3 up = cross(right, sd);
+                // The target is 2 x 2 pixels; their centres map to four points inside the disc.
+                float2 j = (i.positionCS.xy * 0.5 - 0.5) * 2.4;
+                float3 dir = normalize(sd + (right * j.x + up * j.y) * _RS_Dir.w);
+
+                float rc = _RC_Shell.x;
+                float through = 1.0;
+                float c0, c1;
+                if (RaySphere(o, dir, rc, c0, c1))
+                {
+                    float tc = ro < rc ? c1 : c0;
+                    float g0, g1;
+                    bool ground = RaySphere(o, dir, rg, g0, g1) && g0 > 0.0;
+                    if (tc > 0.0 && (!ground || tc < g0))
+                    {
+                        float3 n = normalize(o + dir * tc);
+                        float cosView = abs(dot(n, dir));
+                        // Judge the cloud at the scale of the star's disc, not of a screen pixel.
+                        float footprint = tc * max(_RS_Dir.w, _RA_March.z) / (rc * max(cosView, 0.08));
+                        float a = CloudField(mul((float3x3)_RC_WorldToLayer, n), footprint, true);
+                        through = 1.0 - SlantAlpha(a, cosView);
+                    }
+                }
+                return float4(through, through, through, 1.0);
+            }
+            ENDCG
+        }
+    }
+    Fallback Off
+}

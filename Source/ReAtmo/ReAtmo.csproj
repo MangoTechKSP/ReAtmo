@@ -1,0 +1,29 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net472</TargetFramework>
+    <LangVersion>9.0</LangVersion>
+    <AssemblyName>ReAtmo</AssemblyName>
+    <RootNamespace>ReAtmo</RootNamespace>
+    <Version>$(ReAtmoVersion)</Version>
+    <Nullable>disable</Nullable>
+    <DebugType>none</DebugType>
+    <AppendTargetFrameworkToOutputPath>false</AppendTargetFrameworkToOutputPath>
+    <AppendRuntimeIdentifierToOutputPath>false</AppendRuntimeIdentifierToOutputPath>
+    <OutputPath>..\..\build\out\$(Configuration)\</OutputPath>
+    <TreatWarningsAsErrors>false</TreatWarningsAsErrors>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <!-- Game assemblies are referenced, never copied or redistributed. -->
+    <Reference Include="$(KspManaged)\Assembly-CSharp.dll" Private="false" />
+    <Reference Include="$(KspManaged)\Assembly-CSharp-firstpass.dll" Private="false" />
+    <Reference Include="$(KspManaged)\UnityEngine.dll" Private="false" />
+    <Reference Include="$(KspManaged)\UnityEngine.*.dll" Private="false" />
+  </ItemGroup>
+
+  <ItemGroup Condition="'$(Configuration)' != 'Debug'">
+    <Compile Remove="Diagnostics/**/*.cs;Core/DevConfig.cs" />
+  </ItemGroup>
+
+</Project>

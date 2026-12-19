@@ -1,0 +1,595 @@
+// Volumetric clouds: a layer between two altitudes, filled with a density field and lit by marching rays
+// through it. The approach is the one described in the published real-time cloud literature:
+//   - where clouds are comes from a coverage map (baked here from the same field the 2D layers use, or
+//     from an imported map), which only carries the large-scale picture;
+//   - their shape comes from repeating 3D noise, carved by a height profile and eroded at the edges with
+//     finer noise, so the detail is generated and does not depend on the map's resolution;
+//   - each sample is lit by a short march towards the sun, with a cheap stand-in for light that has been
+//     scattered many times, plus skylight.
+//
+// Pass 0 "Coverage":  bakes the layer's coverage field into its map.
+// Pass 1 "March":     renders the layer into two low-resolution buffers:
+//                       buffer 0 = light scattered towards the camera (rgb), light let through (a)
+//                       buffer 1 = distance bookkeeping (r = weighted distance, g = weight), a as buffer 0
+//                     Layers are drawn far to near with blending, so the buffers end up holding all of them.
+// Pass 2 "Composite": puts the buffers on screen directly. Used only when no atmosphere pass follows;
+//                     normally the atmosphere pass reads the buffers and places the clouds inside the air.
+Shader "ReAtmo/Clouds/Volume"
+{
+    SubShader
+    {
+        Cull Off
+        ZWrite Off
+        ZTest Always
+
+        CGINCLUDE
+        #pragma target 3.5
+        #include "UnityCG.cginc"
+        #include "../Include/Fullscreen.hlsl"
+        #include "../Include/AtmosphereCommon.hlsl"
+        #include "../Include/PlanetRay.hlsl"
+        #include "../Include/Noise.hlsl"
+        #include "../Include/CloudCoverage.hlsl"
+        #include "../Include/VolumeCloudCommon.hlsl"
+
+        float4 _CameraDepthTexture_TexelSize;
+        float4x4 _RV_Previous;
+        float3 _RV_CameraDelta;
+        sampler2D _RV_LastLight, _RV_LastMoments;
+        float4 _RV_Upper;
+        sampler2D _RV_UpperCoverage;
+        float4x4 _RV_UpperFrame;
+
+        float UpperLight(float3 location)
+        {
+            if (_RV_Upper.z <= 0.0 || dot(location, location) > _RV_Upper.x * _RV_Upper.x) return 1.0;
+            float a, b;
+            if (!RaySphere(location, _RA_SunDir.xyz, _RV_Upper.x, a, b)) return 1.0;
+            float3 n = (location + _RA_SunDir.xyz * b) / _RV_Upper.x;
+            float2 uv = OctEncode(mul((float3x3)_RV_UpperFrame, n));
+            float cover = tex2Dlod(_RV_UpperCoverage, float4(uv,0,0)).r + _RV_Upper.y - 1.0;
+            float tau = _RV_Upper.w * smoothstep(-0.04, 0.51, cover) / max(dot(n, _RA_SunDir.xyz), 0.2);
+            return lerp(1.0, exp(-tau), _RV_Upper.z);
+        }
+
+        float2 NoiseVisibility(float sampleSpan)
+        {
+            // Average sub-step detail instead of aliasing it into noise along the ray.
+            return saturate(float2(1.8, 1.5) - sampleSpan * _RV_Noise.xy * float2(4.0, 2.7));
+        }
+
+        float HenyeyGreenstein(float cosTheta, float g)
+        {
+            float g2 = g * g;
+            return (1.0 - g2) / (4.0 * RA_PI * pow(max(1.0 + g2 - 2.0 * g * cosTheta, 1e-4), 1.5));
+        }
+
+        // Forward peak (the bright rim around the sun) plus a weak backward lobe.
+        float CloudPhase(float cosTheta, float spread)
+        {
+            return lerp(HenyeyGreenstein(cosTheta, 0.8 * spread), HenyeyGreenstein(cosTheta, -0.3 * spread), 0.3);
+        }
+        ENDCG
+
+        Pass
+        {
+            Name "Coverage"
+            CGPROGRAM
+            #pragma vertex FullscreenVert
+            #pragma fragment Frag
+
+            float4 Frag(FullscreenVaryings i) : SV_Target
+            {
+                float3 dir;
+                float pitch = 2.2 / _RV_CovSize.x;
+                if (_RV_CovSize.w < 0.5) dir = OctDecode(i.uv);
+                else if (_RV_Page.z > 0)
+                {
+                    // Wrap across all 16K sectors before evaluating the field.
+                    // Identical sphere coordinates on both sides avoid seams.
+                    float2 uv = _RV_Page.xy + (i.uv - 0.5) / _RV_Page.z;
+                    float2 angle = float2(frac(uv.x) - 0.5, uv.y) * (2 * RA_PI);
+                    float2 sn, cs;
+                    sincos(angle, sn, cs);
+                    dir = mul(float3(cs.x * cs.y, sn.y, sn.x * cs.y), (float3x3)_RV_TileFrame);
+                    pitch = rcp(_RV_Page.w);
+                }
+                else dir = normalize(mul(float3((i.uv-0.5)*0.275,1),(float3x3)_RV_TileFrame));
+                float2 weather = saturate(CloudWeather(dir, pitch));
+                if (_RV_CovSize.w > 0.5 && _RV_Page.z > 0)
+                {
+                    // Perturb an existing contour with zero mean. A one-sided
+                    // erosion here erases thin decks as the page comes into view.
+                    float edge = smoothstep(0.38,0.65,weather.x) * (1 - smoothstep(0.7,0.95,weather.x));
+                    float3 stream = dir * float3(570, 1450, 820) + _RC_Shape.z;
+                    weather.x += edge * 0.055 * PerlinFbm(stream, pitch * 1450, 3);
+                }
+                return float4(weather, 0, 1);
+            }
+            ENDCG
+        }
+
+        Pass
+        {
+            Name "March"
+            // Each layer goes in front of what is already in the buffers:
+            // new = this + transmittance_of_this * previous, for every channel of both buffers.
+            Blend One SrcAlpha, Zero SrcAlpha
+
+            CGPROGRAM
+            #pragma vertex FullscreenVert
+            #pragma fragment Frag
+
+            struct MarchOutput
+            {
+                float4 light : SV_Target0;
+                float4 distance : SV_Target1;
+            };
+
+            MarchOutput Frag(FullscreenVaryings i)
+            {
+                PlanetRay ray = BuildPlanetRay(i);
+                if (BehindBody(ray.dir)) discard;
+
+                // This buffer is coarser than the screen. March as far as the farthest thing its pixel
+                // covers; nearer things within the pixel are sorted out when the buffer is applied.
+                if (_RA_Flags.x > 0.5 && _RV_Light.z > 1.5)
+                {
+                    float2 uv = ScreenUV(i);
+                    float2 o = 0.5 * (_RV_Light.z - 1.0) * _CameraDepthTexture_TexelSize.xy;
+                    float d0 = SAMPLE_DEPTH_TEXTURE_LOD(_CameraDepthTexture, float4(uv + float2(-o.x, -o.y), 0.0, 0.0));
+                    float d1 = SAMPLE_DEPTH_TEXTURE_LOD(_CameraDepthTexture, float4(uv + float2(o.x, -o.y), 0.0, 0.0));
+                    float d2 = SAMPLE_DEPTH_TEXTURE_LOD(_CameraDepthTexture, float4(uv + float2(-o.x, o.y), 0.0, 0.0));
+                    float d3 = SAMPLE_DEPTH_TEXTURE_LOD(_CameraDepthTexture, float4(uv + float2(o.x, o.y), 0.0, 0.0));
+                #if defined(UNITY_REVERSED_Z)
+                    float farRaw = min(min(d0, d1), min(d2, d3));
+                #else
+                    float farRaw = max(max(d0, d1), max(d2, d3));
+                #endif
+                    float farEye = SceneEyeDepth(farRaw);
+                    float3 viewDir = ViewDirection(ScreenNdc(i));
+                    ray.geometry = farEye < 1e19;
+                    ray.sceneT = ray.geometry ? farEye / max(-viewDir.z, 1e-4) * _RA_Radii.w : 1e20;
+                    ray.surfaceT = min(ray.sceneT, ray.groundT);
+                    ray.hasSurface = ray.geometry || ray.hitGround;
+                }
+                if (!ray.geometry && _RA_Flags.y < 0.5) discard;
+
+                float rb = _RV_Shell.x, rt = _RV_Shell.y;
+                float thickness = rt - rb;
+
+                // The parts of the ray inside the layer: at most two stretches, one before the ray dips
+                // under the layer and one after it comes back up.
+                float t0, t1, b0, b1;
+                if (!RaySphere(ray.origin, ray.dir, rt, t0, t1) || t1 <= 0.0) discard;
+                bool inner = RaySphere(ray.origin, ray.dir, rb, b0, b1);
+
+                float startA = max(t0, 0.0), endA = t1;
+                float startB = 0.0, endB = -1.0;
+                if (inner && b1 > 0.0)
+                {
+                    if (b0 > 0.0)
+                    {
+                        endA = b0;
+                        startB = b1;
+                        endB = t1;
+                    }
+                    else startA = b1;
+                }
+                float limit = min(ray.surfaceT, _RV_March.w);
+                float lenA = max(min(endA, limit) - startA, 0.0);
+                float lenB = max(min(endB, limit) - startB, 0.0);
+                float span = lenA + lenB;
+                if (span <= 0.0) discard;
+
+                float3x3 toLayer = (float3x3)_RV_WorldToLayer;
+                float3 originL = mul(toLayer, ray.origin);
+                float3 dirL = mul(toLayer, ray.dir);
+                float3 sunL = mul(toLayer, _RA_SunDir.xyz);
+
+                float cosTheta = dot(ray.dir, _RA_SunDir.xyz);
+                float sigma = _RV_Shell.w;
+                int steps = (int)clamp(_RV_March.x, 8.0, 8192.0);
+                int lightSteps = (int)clamp(_RV_March.y, 1.0, 8.0);
+                bool detailed = _RV_March.z > 0.5;
+                // From orbit each sample already integrates many lobes.
+                // Spend the saved steps following sunlight to distant towers.
+                float orbit = _RV_Morphology>0 ? smoothstep(0.035,0.09,startA*_RA_March.z*_RV_Noise.x) : 0;
+                steps = (int)lerp(steps,min(steps,16),orbit);
+                lightSteps = (int)lerp(lightSteps,min(lightSteps,3),orbit);
+
+                // The phase only depends on the view and sun directions, so evaluate it once per ray.
+                float forward = CloudPhase(cosTheta, 1.0);
+                float3 phase = float3(forward / (1.0 + 1.55 * forward),
+                    0.43 * CloudPhase(cosTheta, 0.52), 0.16 * CloudPhase(cosTheta, 0.27));
+
+                // Step length follows distance: short beside the camera, longer
+                // farther along the ray. The player sets the near length, and the
+                // step count is the budget that keeps the whole shell covered.
+                float endT = lenB > 0.0 ? startB + lenB : startA + lenA;
+                float nearStep = max(_RV_Step.x, 0.0005);
+                float growKm = max(_RV_Step.y, 0.5);
+                float prevDensity = 0.0;
+                float clippedEndA = startA + lenA;
+                // Independent pixel phases break step contours without a regular
+                // dither grid. Rotate the phase only when history can reuse it.
+                float3 hash = frac(float3(i.positionCS.xyx) * 0.1031);
+                hash += dot(hash, hash.yzx + 33.33);
+                float phaseOffset = frac((hash.x + hash.y) * hash.z + _RV_Temporal.z);
+                float jitterAmount = _RV_Temporal.x > 0.5 ? 0.68 : 0.38;
+
+                float rayleighMax = max(max(_RA_Rayleigh.r, _RA_Rayleigh.g), max(_RA_Rayleigh.b, 1e-9));
+                float3 skyTint = lerp(float3(1.0, 1.0, 1.0), _RA_Rayleigh.rgb / rayleighMax, 0.6) * step(1e-8, rayleighMax);
+
+                float3 light = 0.0;
+                float through = 1.0;
+                float distSum = 0.0, distWeight = 0.0;
+                float cursor = startA;
+                float wakeBegin=1e20,wakeEnd=-1;
+                if(_RV_WakeCount>=2)
+                    RaySphere(-_RV_WakeBounds.xyz,ray.dir,_RV_WakeBounds.w,wakeBegin,wakeEnd);
+                int wakeRefinements=20;
+                // Add samples only for a long path through cloud. The remaining
+                // distance sets a coverage floor even on the last iteration.
+                int maxSteps = steps + (int)(steps * 0.5 * smoothstep(6.0, 24.0, span));
+                bool second = false;
+                UNITY_LOOP for (int s = 0; s < maxSteps; s++)
+                {
+                    if (cursor >= endT - 1e-5) break;
+                    if (!second && lenB > 0.0 && cursor >= clippedEndA - 1e-5)
+                    {
+                        cursor = startB;
+                        prevDensity = 0.0;
+                        second = true;
+                    }
+                    float segmentEnd = second ? endT : clippedEndA;
+                    float segmentLeft = segmentEnd - cursor;
+                    bool hasFarSegment = !second && lenB > 0.0;
+                    // Reserve one iteration for the far segment across the
+                    // inner-shell gap, then distribute the shared budget.
+                    float pathLeft = segmentLeft + (hasFarSegment ? lenB : 0.0);
+                    float remainingSteps = max(1.0, (float)(maxSteps - s) - (hasFarSegment ? 1.0 : 0.0));
+                    float nominal = nearStep * (1.0 + cursor / growKm);
+                    // Change stride continuously as extinction builds. Avoid
+                    // classifying the surface from a separate weather sample.
+                    float stride = lerp(1.22, 0.72, smoothstep(0.002, 0.045, prevDensity))
+                        + 0.52 * smoothstep(0.16, 0.42, prevDensity);
+                    float spacing = max(nominal * stride, pathLeft / remainingSteps);
+                    float lo = cursor;
+                    float hi = min(segmentEnd, cursor + spacing);
+                    cursor = hi;
+                    // Preserve the regular march outside the short trail.
+                    if(wakeRefinements>0 && hi>wakeBegin && lo<wakeEnd && hi-lo>0.041 && cursor==hi)
+                    {
+                        float split=max(lo,wakeBegin)+0.035;
+                        if(split<hi-0.01)
+                        {
+                            hi=cursor=split;
+                            s--;
+                            wakeRefinements--;
+                        }
+                    }
+                    float dt = hi - lo;
+                    if (dt <= 0.0) continue;
+                    float samplePhase = 0.5 + jitterAmount * (phaseOffset - 0.5);
+                    // A vessel wake needs representative samples along its short refinements.
+                    if (hi > wakeBegin && lo < wakeEnd) samplePhase = 0.5;
+                    float t = lerp(lo, hi, samplePhase);
+
+                    float3 p = originL + dirL * t;
+                    float r = length(p);
+                    float footprint = t * _RA_March.z;
+                    // A clipped final interval must not suddenly bring back
+                    // unresolved detail. Use the nominal spacing for filtering.
+                    if (hi<wakeEnd && lo>wakeBegin) spacing=dt;
+                    float2 fade = NoiseVisibility(max(footprint, spacing * 0.46));
+
+                    float3 relative = ray.dir * t;
+                    float2 wake=0;
+                    if(t>wakeBegin && t<wakeEnd && _RV_WakeCount>=2)
+                    {
+                        float3 shift;
+                        wake=WakeAt(relative,shift);
+                        p+=mul(toLayer,shift);
+                        r=length(p);
+                    }
+                    float density = Density(p, r, max(footprint, 0.44 * spacing), fade, detailed && fade.y > 0.0, max(footprint, spacing * 0.082), dt, dirL);
+                    if(wake.x+wake.y>0)
+                    {
+                        density *= (1-0.985*wake.x)*(1+0.81*wake.y);
+                        if(wake.y>0.015)
+                        {
+                            float height=saturate((r-rb)/thickness);
+                            float humidity=LayerCoverage(p/r,footprint/r);
+                            float mist=0.63*wake.y*(1-wake.x)*smoothstep(0.22,0.61,humidity);
+                            density+=mist*smoothstep(0.0,0.17,height)*(1-smoothstep(0.58,0.83,height));
+                        }
+                    }
+                    prevDensity = density;
+                    if (density <= 0.0) continue;
+                    if (_RV_East.w > 0 && _RV_TerrainShadows>0)
+                    {
+                        float2 uv = TerrainUV(relative);
+                        float4 ridge = tex2Dlod(_RV_Terrain, float4(uv,0,0));
+                        float blend = 1.0 - smoothstep(0.39,0.50,max(abs(uv.x-0.5),abs(uv.y-0.5)));
+                        density *= lerp(1.0, (1.0 - ridge.b) * smoothstep(0,0.18,r-_RA_Radii.x-ridge.r*16),blend);
+                    }
+                    // Towards the sun: how much cloud the light had to cross to get here.
+                    float depth = 0.0;
+                    // Resolve the first lobe, then grow the intervals to sample
+                    // the other billows and neighbouring cloud at low sun.
+                    float reach = clamp(0.074 / _RV_Noise.y, thickness * 0.012, thickness * 0.042);
+                    reach = lerp(reach,thickness*0.13,orbit);
+                    float sunExit=0;
+                    float along = 0.0;
+                    float horizon = dot(p,sunL)/r;
+                    float tauStep=density*sigma*dt;
+                    float w=through*(1-exp(-tauStep));
+                    if (w < 0.00001) continue;
+                    float sunlight = PlanetShadow(r, horizon);
+                    float occlusion = sunlight > 0.0
+                        ? UpperLight(ray.origin + relative) * TerrainLight(relative, r - _RA_Radii.x) : 0.0;
+                    float remaining=w*occlusion*sunlight;
+                    float facing=0;
+                    // Early out for night, terrain, opaque decks and negligible
+                    // contributions, even if the selected light budget is high.
+                    // We are inside the outer shell. Only its positive root
+                    // matters. Use the factored difference for thin layers.
+                    if(remaining>0.0004)
+                    {
+                        float projected = horizon*r;
+                        sunExit = sqrt(max(0.0, projected*projected+(rt-r)*(rt+r))) - projected;
+                    }
+                    // Distant grazing cloud is already filtered by footprint;
+                    // spending the full light budget there is not resolved.
+                    int lightBudget = min(lightSteps, 2);
+                    UNITY_LOOP for (int k = 0; k < lightBudget; k++)
+                    {
+                        // Stop by remaining radiance, taper the last interval
+                        // instead of changing shadow depth by a whole sample.
+                        float budget=remaining*exp(-depth*sigma*1.15);
+                        if (along >= sunExit || depth*sigma > 4.3 || budget<0.00025) break;
+                        float span = min(sunExit-along,reach);
+                        float3 q = p + sunL * (along + span*0.52);
+                        float lightSpan = max(span*0.46, _RV_Morphology > 0 ? footprint * 1.7 : 0);
+                        float qr = length(q);
+                        float blocker;
+                        UNITY_BRANCH if (k > 0 && _RV_Morphology > 0.5 && _RV_Morphology < 1.5)
+                            blocker = BroadSolarDensity(q, qr, lightSpan);
+                        else
+                        {
+                            float2 lightFade = NoiseVisibility(lightSpan);
+                            blocker = Density(q, qr, lightSpan, lightFade,
+                                detailed && k == 0 && lightFade.y > 0 && lightSpan*_RV_Noise.y < 0.085, 0.0);
+                        }
+                        // Estimate the sun-facing density gradient using the two
+                        // nearest shadow samples, without extra normal probes.
+                        float reliefWeight = _RV_Morphology > 0.5 && _RV_Morphology < 1.5
+                            ? (k == 0 ? 0.82 : 0.18) : (k == 0 ? 0.58 : 0.42);
+                        facing += (density - blocker) * reliefWeight;
+                        depth += blocker * span * smoothstep(0.00025,0.0012,budget);
+                        along += span;
+                        reach *= lightSteps<=4 ? 2.63 : 1.96;
+                    }
+                    // Distant cloud columns can shade this cloud even
+                    // beyond the short, fully detailed shadow march.
+                    if (remaining>0.0005 && depth*sigma<2.8 && sunExit>along+0.4)
+                    {
+                        // Limit the cone to nearby weather at grazing angles.
+                        // One midpoint all the way to the horizon skips neighbours.
+                        float tail=min(sunExit-along,thickness*3.5);
+                        float3 farPoint=p+sunL*(along+tail*0.31);
+                        float farR=length(farPoint);
+                        float farHeight=saturate((farR-rb)/thickness);
+                        float2 field=LayerWeather(farPoint/farR,tail*0.11/r);
+                        float coverage=field.x;
+                        float ceiling=_RV_Morphology>0 ? 0.28+0.43*smoothstep(0.14,0.87,field.y)+0.28*coverage
+                            : lerp(_RV_Noise.w,0.85,coverage);
+                        depth+=min(tail,thickness*1.8)*smoothstep(0.28,0.88,coverage)*
+                            smoothstep(0.03,0.19,farHeight)*(1-smoothstep(ceiling*0.55,ceiling,farHeight))*
+                            0.41*smoothstep(0.4,1.2,tail)*smoothstep(0.0005,0.004,remaining)*
+                            (1-smoothstep(1.55,2.8,depth*sigma));
+                    }
+                    depth *= sigma * 1.68;
+
+                    // Light scattered once, plus a few rounds standing in for light scattered many times:
+                    // each round sees a thinner cloud and scatters more evenly.
+                    float direct = dot(phase, exp(-depth * float3(1.14, 0.71, 0.36)));
+                    // Keep small density peaks from flashing as separate
+                    // highlights in low, forward-scattered sunlight.
+                    float relief = _RV_Morphology > 0 ? lerp(0.42, 0.78, smoothstep(0.02, 0.28, horizon)) : 1.18;
+                    direct *= clamp(0.94 + relief*facing,0.33,1.86);
+
+                    float h = saturate((r - rb) / thickness);
+                    float muSun = horizon;
+                    float3 sun = sunlight > 0.0 ? TransmittanceToTop(r, muSun) * sunlight : 0.0;
+                    float3 sky = skyTint * smoothstep(-0.2, 0.3, muSun) * CloudTwilight(r, muSun) * (0.35 + 0.65 * h);
+
+                    float fill=exp(-0.38*depth);
+                    float skylight=exp(-density*1.44*(1.17-h));
+                    float3 indirect=sky*(0.013*_RV_Light.y)*(0.28+0.82*skylight)*(0.56+0.56*fill);
+                    indirect+=sun*(0.0048*fill*occlusion)*(0.26+0.74*density);
+                    float3 source = sun * (direct * _RV_Light.x * occlusion) + indirect;
+                    float compressed=wake.y*(1-wake.x);
+                    source*=1+0.54*compressed;
+                    source+=compressed*(0.0036*sky+sun*(0.0028*occlusion));
+
+
+                    light += source * w;
+                    distSum += t * w;
+                    distWeight += w;
+                    through -= w;
+                    if (through < 0.006)
+                    {
+                        // Integrate the small opaque tail with local illumination.
+                        light+=through*source;
+                        distSum+=t*through;
+                        distWeight+=through;
+                        through = 0.0;
+                        break;
+                    }
+                }
+
+                if (distWeight <= 1e-5) discard;
+
+                MarchOutput o;
+                o.light = float4(light * _RV_Tint.rgb, through);
+                if (_RV_Temporal.x > 0.5)
+                {
+                    float3 rel = ray.dir * (distSum / distWeight);
+                    float4 clipPos = mul(_RV_Previous, float4(rel, 1));
+                    float2 prev = clipPos.xy / max(clipPos.w, 1e-5);
+                    if (clipPos.w > 0 && max(abs(prev.x),abs(prev.y)) < 0.998)
+                    {
+                        prev.y *= _ProjectionParams.x * _RA_Flip.x;
+                        #if UNITY_UV_STARTS_AT_TOP
+                            prev.y = -prev.y;
+                        #endif
+                        prev = prev * 0.5 + 0.5;
+                        float2 m = tex2Dlod(_RV_LastMoments,float4(prev,0,0)).rg;
+                        float expected = length(rel + _RV_CameraDelta);
+                        float error = abs(m.x / max(m.y, 1e-4) - expected);
+                        float4 old = tex2Dlod(_RV_LastLight,float4(prev,0,0));
+                        float trust = (1.0 - smoothstep(0.018,0.095,error / max(expected,0.6))) *
+                                      (1.0 - smoothstep(0.03,0.24,abs(old.a-through)));
+                        // A single mean depth is less representative when
+                        // multiple billows move across one another in parallax.
+                        float3 lateral = cross(_RV_CameraDelta,ray.dir);
+                        float travel = dot(lateral,lateral)/max(0.01,expected*expected);
+                        trust *= 1.0 - 0.78*smoothstep(0.000002,0.00014,travel);
+                        if(wakeEnd>0) trust*=0.18;
+                        float4 range = 0.28 * o.light + float4(0.005,0.005,0.005,0.1);
+                        o.light = lerp(o.light,clamp(old,o.light-range,o.light+range),_RV_Temporal.y*trust);
+                    }
+                }
+                o.distance = float4(distSum, distWeight, 0.0, through);
+                return o;
+            }
+            ENDCG
+        }
+
+        Pass
+        {
+            Name "Composite"
+            Blend One SrcAlpha, Zero One
+
+            CGPROGRAM
+            #pragma vertex FullscreenVert
+            #pragma fragment Frag
+
+            float4 Frag(FullscreenVaryings i) : SV_Target
+            {
+                PlanetRay ray = BuildPlanetRay(i);
+                if (BehindBody(ray.dir)) discard;
+                if (!ray.geometry && _RA_Flags.y < 0.5) discard;
+                float distance;
+                float4 c = SampleCloudBuffers(i.uv, ray.surfaceT, distance);
+                float shadow = VolumeGroundShadow(ray);
+                if (c.a > 0.999 && shadow > 0.999) discard;
+                float3 radiance = c.rgb * _RA_Sun.rgb;
+                float3 color = _RA_Flags.w > 0.5 ? radiance * _RA_Sun.a * 0.1 : Tonemap(radiance);
+                float keep = _RA_Flags.z > 0.5 ? pow(c.a * shadow, 1.0 / 2.2) : c.a * shadow;
+                return float4(LinearToTarget(color), keep);
+            }
+            ENDCG
+        }
+        Pass
+        {
+            Name "SolarTransmittance"
+            CGPROGRAM
+            #pragma vertex FullscreenVert
+            #pragma fragment Frag
+            float4 Frag(FullscreenVaryings i) : SV_Target
+            {
+                float3 right, up;
+                SolarAxes(right, up);
+                float3 p = _RA_CamPos.xyz + SolarSpan() * ((i.uv.x - 0.5) * right + (i.uv.y - 0.5) * up);
+                float a, entry, exit;
+                if (!RaySphere(p, _RA_SunDir.xyz, _RV_Shell.x, a, entry)) return 1.0;
+                if (!RaySphere(p, _RA_SunDir.xyz, _RV_Shell.y, a, exit)) return 1.0;
+                float3 start = mul((float3x3)_RV_WorldToLayer, p + entry * _RA_SunDir.xyz);
+                float3 sun = mul((float3x3)_RV_WorldToLayer, _RA_SunDir.xyz);
+                int taps = (int)clamp(ceil((exit - entry) * _RV_Noise.x * 32.0), 16.0, 40.0);
+                float dt = (exit - entry) / taps;
+                float depth = 0;
+                UNITY_LOOP for (int k = 0; k < taps; k++)
+                {
+                    float3 q = start + sun * ((k + 0.5) * dt);
+                    depth += Density(q, length(q), SolarSpan() / 400.0, float2(1, 0), false, 0.0) * dt;
+                    if (depth * _RV_Shell.w > 6.0) break;
+                }
+                return exp(-depth * _RV_Shell.w);
+            }
+            ENDCG
+        }
+        Pass
+        {
+            Name "SunOcclusion"
+            // Same contract as the flat-cloud pass: multiply the star's remaining light.
+            Blend Zero SrcColor, Zero One
+            CGPROGRAM
+            #pragma vertex FullscreenVert
+            #pragma fragment FragOcclusion
+
+            float4 _RS_Dir;
+
+            float4 FragOcclusion(FullscreenVaryings i) : SV_Target
+            {
+                float3 o = _RA_CamPos.xyz;
+                float ro = length(o);
+                float minR = _RA_Radii.x + 0.0005;
+                if (ro < minR)
+                {
+                    o = ro > 1e-6 ? o * (minR / ro) : float3(0.0, minR, 0.0);
+                    ro = minR;
+                }
+
+                float3 sd = normalize(mul((float3x3)_RA_AtmosphereFrame, _RS_Dir.xyz));
+                float3 right = normalize(cross(sd, abs(sd.y) < 0.99 ? float3(0.0, 1.0, 0.0) : float3(1.0, 0.0, 0.0)));
+                float3 up = cross(right, sd);
+                float2 j = (i.positionCS.xy * 0.5 - 0.5) * 2.4;
+                float3 dir = normalize(sd + (right * j.x + up * j.y) * _RS_Dir.w);
+                if (BehindBody(dir)) return 0.0;
+
+                float rb = _RV_Shell.x, rt = _RV_Shell.y;
+                float t0, t1, b0, b1;
+                if (!RaySphere(o, dir, rt, t0, t1) || t1 <= 0.0) return 1.0;
+                float startA = max(t0, 0.0), endA = t1;
+                float startB = 0.0, endB = -1.0;
+                if (RaySphere(o, dir, rb, b0, b1) && b1 > 0.0)
+                {
+                    if (b0 > 0.0) { endA = b0; startB = b1; endB = t1; }
+                    else startA = b1;
+                }
+                float g0, g1;
+                if (RaySphere(o, dir, _RA_Radii.x, g0, g1) && g0 > 0.0)
+                {
+                    endA = min(endA, g0);
+                    endB = min(endB, g0);
+                }
+                float span = max(endA - startA, 0.0) + max(endB - startB, 0.0);
+                if (span <= 0.0) return 1.0;
+
+                float3x3 toLayer = (float3x3)_RV_WorldToLayer;
+                float3 originL = mul(toLayer, o);
+                float3 dirL = mul(toLayer, dir);
+                int taps = (int)clamp(ceil(span * _RV_Noise.x * 18.0), 12.0, 36.0);
+                float dt = span / taps;
+                float depth = 0.0;
+                UNITY_LOOP for (int k = 0; k < taps; k++)
+                {
+                    float along = (k + 0.5) * dt;
+                    float t = along < endA - startA ? startA + along : startB + (along - (endA - startA));
+                    float3 q = originL + dirL * t;
+                    float footprint = t * max(_RS_Dir.w, _RA_March.z);
+                    depth += Density(q, length(q), footprint, float2(1, 0), false, footprint) * dt;
+                    if (depth * _RV_Shell.w > 6.0) break;
+                }
+                float through = exp(-depth * _RV_Shell.w);
+                return float4(through, through, through, 1.0);
+            }
+            ENDCG
+        }
+    }
+    Fallback Off
+}

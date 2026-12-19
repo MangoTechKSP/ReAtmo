@@ -1,0 +1,43 @@
+# Local authoring data and resources (not part of the public source repository)
+/GameData/
+/Resources/
+
+# Open-source tool state and local backups
+/OpenSourceTool/.state/
+/OpenSourceTool/Backups/
+
+# Build outputs and local review artifacts
+/build/out/
+/build/logs/
+/build/render-test/
+/build/import-test/
+/build/local-clouds/
+/build/gh-tool/
+/build/review/
+/build/backup/
+/build/retired-local-*/
+/UnityProject/Library/
+/UnityProject/Temp/
+/UnityProject/Logs/
+/UnityProject/obj/
+/UnityProject/Build/
+**/bin/
+**/obj/
+
+# Packaged releases and binaries
+/*.zip
+/*.7z
+/*.rar
+*.dll
+*.pdb
+*.exe
+*.bundle
+*.log
+
+# Local editor and OS files
+.vs/
+*.user
+*.suo
+.DS_Store
+Thumbs.db
+desktop.ini

@@ -1,0 +1,206 @@
+using System.Collections.Generic;
+using ReAtmo.Atmosphere;
+using ReAtmo.RenderCore;
+using ReAtmo.Rendering;
+using ReAtmo.Settings;
+using UnityEngine;
+using UnityEngine.Rendering;
+
+namespace ReAtmo.Clouds
+{
+    public sealed class VolumeCloudFeature : RenderFeature
+    {
+        public override string Id { get { return "clouds.volume"; } }
+        public override int Order { get { return 150; } }
+
+        private BoolSetting efficient, temporal, autoSteps;
+        private readonly CloudHistory history = new CloudHistory();
+        private readonly CloudFrameBudget budget = new CloudFrameBudget();
+        private static readonly int[] targets = { 0, 30, 45, 60, 90, 120 };
+        private ChoiceSetting targetFps;
+        private int historyFrame = -100;
+        private int inactiveSince=-1, lastDivisor, lastSteps, lastLight;
+        private float averageMs;
+        internal void Describe(System.Text.StringBuilder sb)
+        {
+            long coverageBytes=0;
+            foreach (var a in PlanetAssetCache.All)
+                foreach (var cloud in a.VolumeLayers)
+                    if (cloud.CoverageReady)
+                    {
+                        var map=cloud.Coverage;
+                        int bytes = map.format == RenderTextureFormat.R8 ? 1 : map.format == RenderTextureFormat.RG16 ? 2 : 4;
+                        if(cloud.LocalTile!=null) coverageBytes+=2048L*2048*bytes*4/3;
+                        coverageBytes+=(long)map.width*map.height*bytes*4/3;
+                    }
+            sb.AppendLine("localVolume=" + (Time.frameCount-historyFrame<=1) + " economy=" + efficient.Value
+                + " lastDivisor=" + lastDivisor + " lastSteps=" + lastSteps + "/" + lastLight
+                + " historyBytes=" + history.Bytes + " lastReused=" + history.Reused
+                + " requestedMap=" + (512<<coverageSize.Value) + " coverageBytesApprox=" + coverageBytes + " wholeFrameEMAms=" + averageMs.ToString("F2")
+                + " targetFps=" + targets[targetFps.Value] + " budgetLevel=" + budget.Level);
+        }
+
+        public void Trim()
+        {
+            float delta=Time.unscaledDeltaTime*1000;
+            averageMs=averageMs==0 ? delta : Mathf.Lerp(averageMs,delta,0.035f);
+            bool inactive=!IsRunning || !ReAtmoScene.LocalPassActive || !ReAtmoScene.Active;
+            bool adapt = (efficient != null && efficient.Value) || (autoSteps != null && autoSteps.Value);
+            if (inactive || !adapt || Time.frameCount - historyFrame > 2) budget.Reset();
+            else if (Application.isFocused && Time.timeScale > 0)
+                budget.Observe(Time.unscaledDeltaTime, targets[targetFps.Value]);
+            if (history.Bytes > 0 && (inactive || !temporal.Value || Time.frameCount - historyFrame > 2)) history.Release();
+            // Avoid a new coverage bake on short excursions into map view.
+            if (!inactive) inactiveSince=-1;
+            else if (inactiveSince<0) inactiveSince=Time.frameCount;
+            else if (inactiveSince!=int.MaxValue && (!IsRunning || !ReAtmoScene.Active || Time.frameCount-inactiveSince>=180))
+            {
+                foreach (var a in PlanetAssetCache.All)
+                    foreach (var cloud in a.VolumeLayers) cloud.Release();
+                CloudNoise.Release();
+                inactiveSince=int.MaxValue;
+            }
+        }
+        private IntSetting downscale;
+        private IntSetting steps;
+        private FloatSetting stepLength;
+        private IntSetting lightSteps;
+        private BoolSetting detail;
+        private BoolSetting nearDetail;
+        private BoolSetting groundShadow;
+        private ChoiceSetting coverageSize, weatherResolution;
+        private Material volumeMaterial;
+        private Material noiseMaterial;
+
+        public bool CanDraw { get { return IsRunning && volumeMaterial != null && CloudNoise.IsValid; } }
+
+        public override void DeclareSettings(SettingsBuilder settings)
+        {
+            temporal = settings.Bool("temporal", true);
+            efficient = settings.Bool("efficient", false);
+            autoSteps = settings.Bool("autoSteps", true);
+            targetFps = settings.Choice("targetFps", new[] { "opt_fps_off", "opt_fps_30", "opt_fps_45", "opt_fps_60", "opt_fps_90", "opt_fps_120" }, 3);
+            downscale = settings.Int("downscale", 2, 1, 4, 4, 3, 2, 1);
+            steps = settings.Int("steps", 64, 16, 8192, 32, 48, 64, 96);
+            stepLength = settings.Float("stepLength", 12f, 0.5f, 800f, 32f, 20f, 12f, 8f);
+            lightSteps = settings.Int("lightSteps", 6, 1, 8, 2, 4, 6, 8);
+            detail = settings.Bool("detail", true, false, true, true, true);
+            nearDetail = settings.Bool("nearDetail", true, false, true, true, true);
+            groundShadow = settings.Bool("groundShadow", true, false, true, true, true);
+            coverageSize = settings.Choice("coverageSize", new[] { "opt_coverage_512", "opt_coverage_1024", "opt_coverage_2048", "opt_coverage_4096", "opt_coverage_8192", "opt_coverage_16384" }, 5, 0, 1, 3, 5);
+            weatherResolution = settings.Choice("weatherResolution", new[] { "opt_weather_16", "opt_weather_32", "opt_weather_64" }, 2, 0, 0, 1, 2);
+        }
+
+        public override void Create()
+        {
+            if (!PlatformCaps.Textures3D || !SystemInfo.supports3DRenderTextures || !PlatformCaps.FloatRenderTargets || SystemInfo.supportedRenderTargetCount < 2)
+                return;
+
+            volumeMaterial = ShaderLibrary.CreateMaterial(VolumeCloudPass.ShaderName);
+            noiseMaterial = ShaderLibrary.CreateMaterial(CloudNoise.ShaderName);
+            if ((volumeMaterial != null && !volumeMaterial.shader.isSupported)
+                || (noiseMaterial != null && !noiseMaterial.shader.isSupported))
+            {
+                Destroy();
+            }
+        }
+
+        public override void OnShadersReloaded()
+        {
+            Destroy();
+            foreach (PlanetAssets assets in PlanetAssetCache.All)
+                foreach (VolumeCloudLayer layer in assets.VolumeLayers)
+                    layer.Release();
+            Create();
+        }
+
+        public override void Destroy()
+        {
+            inactiveSince=-1; averageMs=0; historyFrame=-100;
+            budget.Reset();
+            history.Release();
+            CloudNoise.Release();
+            if (volumeMaterial != null) Object.Destroy(volumeMaterial);
+            if (noiseMaterial != null) Object.Destroy(noiseMaterial);
+            volumeMaterial = null;
+            noiseMaterial = null;
+        }
+
+        public override void FrameUpdate()
+        {
+            if (volumeMaterial == null || noiseMaterial == null) return;
+
+            double time = Planetarium.fetch != null ? Planetarium.GetUniversalTime() : 0.0;
+            int size = Mathf.Min(coverageSize.Value==5 ? 4096 : 512 << coverageSize.Value, PlatformCaps.MaxTextureSize);
+            if (efficient.Value) size = Mathf.Min(size, 4096);
+            if (efficient.Value && !SystemInfo.SupportsRenderTextureFormat(RenderTextureFormat.R8))
+                size=Mathf.Min(size,2048);
+            foreach (PlanetAssets assets in PlanetAssetCache.All)
+            {
+                if (assets.VolumeLayers.Count == 0) continue;
+                int perLayer=size;
+                if (efficient.Value)
+                    while (perLayer>512 && (long)perLayer*perLayer*assets.VolumeLayers.Count>4096L*4096)
+                        perLayer/=2;
+                // Scaled planets use their shell directly. Keep the large
+                // octahedral weather map only for the local camera's body.
+                if (Time.frameCount - assets.LastVolumeRequest > 3)
+                {
+                    foreach (var old in assets.VolumeLayers)
+                        if (old.CoverageReady) old.Release();
+                    continue;
+                }
+                if (!CloudNoise.IsValid) CloudNoise.Build(noiseMaterial);
+                if (!CloudNoise.IsValid) return;
+
+                foreach (VolumeCloudLayer layer in assets.VolumeLayers)
+                    VolumeCloudPass.EnsureCoverage(volumeMaterial, layer, time, perLayer);
+            }
+        }
+
+        public override bool AcceptsCamera(CameraKind kind)
+        {
+            return kind == CameraKind.Local || kind == CameraKind.LocalFar;
+        }
+
+        public override void Render(RenderContext rc)
+        {
+            if (!CanDraw) return;
+            List<PlanetView> views = PlanetCollector.For(rc);
+            AtmosphereFeature air = FeatureRegistry.Get<AtmosphereFeature>();
+            PassSettings settings = air.BuildSettings(rc.Camera);
+            var volume = new VolumeSettings
+            {
+                CoverageSize=512 << coverageSize.Value,
+                WeatherSize=16384 << weatherResolution.Value,
+                Downscale = downscale.Value,
+                Steps = steps.Value,
+                StepLength = stepLength.Value,
+                LightSteps = lightSteps.Value,
+                Detail = detail.Value,
+                NearDetail = nearDetail.Value,
+                GroundShadow = groundShadow.Value
+            };
+
+            foreach (PlanetView view in views)
+            {
+                if (view.Volumes.Count == 0) continue;
+                var current = volume;
+                CloudStepPlan.Configure(ref current, view, rc.Camera, efficient.Value, autoSteps.Value,
+                    targets[targetFps.Value] > 0, budget);
+                current.History = temporal.Value && rc.Kind == CameraKind.Local ? history : null;
+                if (view.UseDepth) rc.RequireDepth();
+                CommandBuffer cb = rc.Buffer(InjectionPoint.AfterOpaque);
+                PlanetPasses.SetCamera(cb, rc.Camera, settings);
+
+                if (!VolumeCloudPass.Draw(cb, volumeMaterial, view, rc.Camera, settings, current)) continue;
+                lastDivisor = current.Downscale;
+                lastSteps = current.Steps;
+                lastLight = current.LightSteps;
+                historyFrame = Time.frameCount;
+                if (!air.CanDraw(view))
+                    VolumeCloudPass.Composite(cb, volumeMaterial, view, rc.Camera, settings);
+            }
+        }
+    }
+}

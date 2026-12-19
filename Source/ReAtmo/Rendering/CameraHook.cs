@@ -1,0 +1,141 @@
+using System.Collections.Generic;
+using UnityEngine;
+using UnityEngine.Rendering;
+
+namespace ReAtmo.Rendering
+{
+    /// <summary>
+    /// Sits on one of the game's cameras. Each frame, just before the camera culls, it clears its command
+    /// buffers and lets every active feature refill them. Removing the component restores the camera.
+    /// </summary>
+    public sealed class CameraHook : MonoBehaviour
+    {
+        public Camera Cam;
+        public CameraKind Kind;
+
+        /// <summary>The camera's depth texture mode before any feature asked for depth.</summary>
+        public DepthTextureMode OriginalDepthMode;
+
+        private readonly Dictionary<InjectionPoint, CommandBuffer> buffers = new Dictionary<InjectionPoint, CommandBuffer>();
+        private readonly Dictionary<InjectionPoint, CameraEvent> attachedAt = new Dictionary<InjectionPoint, CameraEvent>();
+        private readonly FrameContext frame = new FrameContext();
+        private bool depthRequested;
+
+        public FrameContext Frame { get { return frame; } }
+
+        public static CameraHook Attach(Camera cam, CameraKind kind)
+        {
+            CameraHook hook = cam.gameObject.GetComponent<CameraHook>();
+            if (hook == null) hook = cam.gameObject.AddComponent<CameraHook>();
+            hook.Cam = cam;
+            hook.Kind = kind;
+            hook.OriginalDepthMode = cam.depthTextureMode;
+            return hook;
+        }
+
+        /// <summary>Where a logical injection point lands in Unity's built-in pipeline.</summary>
+        public static CameraEvent MapEvent(InjectionPoint point)
+        {
+            switch (point)
+            {
+                case InjectionPoint.AfterDepth: return CameraEvent.AfterDepthTexture;
+                // Just before transparent objects rather than right after opaque ones: this point exists in both the
+                // forward and the deferred path, and comes after everything opaque including the ocean.
+                case InjectionPoint.AfterOpaque: return CameraEvent.BeforeForwardAlpha;
+                case InjectionPoint.AfterTransparent: return CameraEvent.AfterForwardAlpha;
+                default: return CameraEvent.BeforeImageEffects;
+            }
+        }
+
+        public CommandBuffer GetBuffer(InjectionPoint point)
+        {
+            CommandBuffer cb;
+            if (buffers.TryGetValue(point, out cb)) return cb;
+
+            cb = new CommandBuffer { name = "ReAtmo " + point };
+            CameraEvent evt = MapEvent(point);
+            Cam.AddCommandBuffer(evt, cb);
+            buffers[point] = cb;
+            attachedAt[point] = evt;
+            return cb;
+        }
+
+        public void RequireDepth()
+        {
+            if (depthRequested) return;
+            depthRequested = true;
+            Cam.depthTextureMode |= DepthTextureMode.Depth;
+        }
+
+        // Omit only the stock water layer during this camera's cull. Keep
+        // PQS, buoyancy, other cameras and the terrain depth pass intact.
+        static readonly int waterLayer=LayerMask.NameToLayer("Water");
+        int hiddenWater;
+        Behaviour stockFog;
+        bool restoreFog, checkedFog;
+        public void ExposeSeabed(float altitude)
+        {
+            int water=waterLayer;
+            if(water<0 || Cam==null) return;
+            hiddenWater=Cam.cullingMask & (1<<water);
+            Cam.cullingMask &= ~hiddenWater;
+            if(altitude>5) return;
+            if(!checkedFog) { stockFog=Cam.GetComponent<UnderwaterFog>(); checkedFog=true; }
+            if(stockFog!=null && stockFog.enabled)
+            {
+                restoreFog=true;
+                stockFog.enabled=false;
+            }
+        }
+
+        void RestoreOcean()
+        {
+            if(hiddenWater!=0 && Cam!=null) Cam.cullingMask |= hiddenWater;
+            hiddenWater=0;
+            if(restoreFog && stockFog!=null) stockFog.enabled=true;
+            restoreFog=false;
+        }
+        private void OnPostRender() { RestoreOcean(); }
+        private void OnDisable() { RestoreOcean(); }
+
+        private void OnPreCull()
+        {
+            RestoreOcean();
+            if (Cam == null) return;
+
+            foreach (CommandBuffer cb in buffers.Values) cb.Clear();
+            if (!ReAtmoScene.Active || failed) return;
+            ReAtmo.Atmosphere.StockSuppressor.BeforeCamera();
+
+            try
+            {
+                frame.Update(Cam, Kind);
+                FeatureRegistry.Render(new RenderContext(this, frame));
+            }
+            catch (System.Exception e)
+            {
+                // This runs every frame; one report is enough, then the hook stays quiet until the next scene.
+                RestoreOcean();
+                failed = true;
+                foreach (CommandBuffer cb in buffers.Values) cb.Clear();
+                Log.Exception("camera hook on '" + Cam.name + "' failed and is off until the next scene", e);
+            }
+        }
+
+        private bool failed;
+
+        private void OnDestroy()
+        {
+            RestoreOcean();
+            if (Cam != null)
+            {
+                foreach (KeyValuePair<InjectionPoint, CommandBuffer> kv in buffers)
+                    Cam.RemoveCommandBuffer(attachedAt[kv.Key], kv.Value);
+                if (depthRequested) Cam.depthTextureMode = OriginalDepthMode;
+            }
+            foreach (CommandBuffer cb in buffers.Values) cb.Release();
+            buffers.Clear();
+            attachedAt.Clear();
+        }
+    }
+}

@@ -1,0 +1,394 @@
+using UnityEngine;
+using UnityEngine.Rendering;
+
+namespace ReAtmo.RenderCore
+{
+    /// <summary>Per-frame options of the planet passes.</summary>
+    public struct PassSettings
+    {
+        /// <summary>Samples per pixel along the view ray.</summary>
+        public int Steps;
+        /// <summary>0 = regular sample spacing, 1 = fully dithered.</summary>
+        public float Jitter;
+        public float Exposure;
+        public float AuroraGain;
+        /// <summary>The camera target stores gamma-encoded colour.</summary>
+        public bool GammaTarget;
+        public bool HdrTarget;
+        /// <summary>Combine through a copy of the scene (accurate) rather than fixed-function blending.</summary>
+        public bool ExactComposite;
+        public bool FlipRays;
+        public bool FlipCopy;
+        /// <summary>Clouds darken the surface underneath.</summary>
+        public bool CloudShadows;
+        /// <summary>Generate small-scale billows on cloud edges (the costlier part of the cloud pass).</summary>
+        public bool CloudDetail;
+    }
+
+    /// <summary>
+    /// Appends the planet passes to a command buffer: 2D cloud shells, then atmospheric scattering.
+    /// Both are fullscreen passes that intersect view rays with the planet analytically.
+    /// </summary>
+    public static class PlanetPasses
+    {
+        public const string AtmosphereShader = "ReAtmo/Atmosphere/Composite";
+        public const string FlatCloudShader = "ReAtmo/Clouds/Flat";
+
+        // One block reused by every draw; a command buffer copies its contents when the draw is added.
+        internal static readonly MaterialPropertyBlock block = new MaterialPropertyBlock();
+
+        /// <summary>Camera-wide values. Call once per command buffer before any draw.</summary>
+        public static void SetCamera(CommandBuffer cb, Camera cam, PassSettings s)
+        {
+            cb.SetGlobalMatrix(ShaderIds.InvProj, cam.projectionMatrix.inverse);
+            cb.SetGlobalMatrix(ShaderIds.CamToWorld, cam.cameraToWorldMatrix);
+            cb.SetGlobalVector(ShaderIds.Flip, new Vector4(s.FlipRays ? -1f : 1f, s.FlipCopy ? 1f : 0f, 0f, 0f));
+        }
+
+        /// <summary>Angular size of one pixel, radians.</summary>
+        public static float PixelAngle(Camera cam)
+        {
+            return 2f * Mathf.Tan(cam.fieldOfView * 0.5f * Mathf.Deg2Rad) / Mathf.Max(1, cam.pixelHeight);
+        }
+
+        /// <summary>Whether any part of the planet (with its atmosphere and clouds) can be on screen and is big enough to matter.</summary>
+        public static bool IsVisible(PlanetView pv, Camera cam)
+        {
+            float outer = pv.OuterRadiusKm;
+            float dist = pv.CameraPosKm.magnitude;
+            if (dist <= outer) return true;
+
+            float angular = Mathf.Asin(Mathf.Clamp01(outer / dist));
+            if (angular < 0.5f * PixelAngle(cam)) return false;
+
+            float tanV = Mathf.Tan(cam.fieldOfView * 0.5f * Mathf.Deg2Rad);
+            float halfDiagonal = Mathf.Atan(tanV * Mathf.Sqrt(1f + cam.aspect * cam.aspect));
+            Vector3 toPlanet = -pv.CameraPosKm / dist;
+            float off = Mathf.Acos(Mathf.Clamp(Vector3.Dot(toPlanet, cam.transform.forward), -1f, 1f));
+            return off - angular < halfDiagonal;
+        }
+
+        internal static void FillCommon(PlanetView pv, Camera cam, PassSettings s)
+        {
+            block.Clear();
+            if(pv.Terrain!=null)
+            {
+                block.SetTexture("_RV_Terrain",pv.Terrain);
+                block.SetVector("_RV_East",pv.TerrainEast);
+                block.SetVector("_RV_North",pv.TerrainNorth);
+                block.SetFloat("_RV_TerrainShadows",pv.TerrainShadows?1:0);
+            }
+
+            AtmosphereMedium medium = pv.Medium ?? AtmosphereMedium.Vacuum(pv.RadiusKm);
+            medium.Apply(block, pv.UnitsToKm);
+            if (pv.HasAtmosphere) pv.Luts.Apply(block);
+            else AtmosphereLuts.ApplyVacuum(block);
+
+            block.SetInt("_RA_MaskCount",pv.ForegroundCount);
+            if (pv.ForegroundCount>0) block.SetVectorArray("_RA_Masks",pv.Foreground);
+            block.SetMatrix("_RA_AtmosphereFrame", pv.AtmosphereFrame);
+            block.SetVector("_RA_SkyExposure", new Vector4(medium.SkyGain, medium.HdrSkyGain, 0f, 0f));
+            block.SetVector(ShaderIds.CamPos, pv.AtmosphereFrame.MultiplyVector(pv.CameraPosKm));
+            block.SetVector(ShaderIds.SunDir, pv.AtmosphereFrame.MultiplyVector(pv.SunDir).normalized);
+            block.SetVector(ShaderIds.Sun, new Vector4(pv.SunColor.r, pv.SunColor.g, pv.SunColor.b, s.Exposure));
+            block.SetVector(ShaderIds.Flags, new Vector4(
+                pv.UseDepth ? 1f : 0f,
+                pv.ApplyBackground ? 1f : 0f,
+                s.GammaTarget ? 1f : 0f,
+                s.HdrTarget ? 1f : 0f));
+            block.SetVector(ShaderIds.March, new Vector4(Mathf.Clamp(s.Steps, 4, 96), Mathf.Clamp01(s.Jitter), PixelAngle(cam), 0f));
+        }
+
+        /// <summary>Draws every 2D cloud layer of the planet, furthest from the camera first.</summary>
+        public static void DrawClouds(CommandBuffer cb, Material material, PlanetView pv, Camera cam, PassSettings s)
+        {
+            if (material == null || pv.Clouds.Count == 0) return;
+
+            SortLayers(pv, pv.CameraPosKm.magnitude - pv.RadiusKm);
+            for (int n = 0; n < scratch.Count; n++)
+            {
+                FillCommon(pv, cam, s);
+                FillLayer(pv, scratch[n], s);
+                cb.DrawProcedural(Matrix4x4.identity, material, 0, MeshTopology.Triangles, 3, 1, block);
+            }
+        }
+
+        /// <summary>
+        /// Multiplies into the current (tiny) render target how much of a star each cloud layer of the planet
+        /// lets through, as seen from the camera. See the SunOcclusion pass of the cloud shader.
+        /// </summary>
+        public static void DrawCloudOcclusion(CommandBuffer cb, Material material, PlanetView pv, Camera cam, PassSettings s,
+            Vector3 starDirection, float starAngularRadius)
+        {
+            DrawCloudOcclusion(cb, material, null, pv, cam, s, starDirection, starAngularRadius);
+        }
+
+        public static void DrawCloudOcclusion(CommandBuffer cb, Material material, Material volume, PlanetView pv, Camera cam, PassSettings s,
+            Vector3 starDirection, float starAngularRadius)
+        {
+            // The flare must be blocked by the same volumetric deck the camera sees,
+            // not by the thin shell that stands in for it at long range.
+            if (volume != null && pv.Volumes.Count > 0)
+            {
+                var vs = new VolumeSettings { Steps = 24, LightSteps = 1, Detail = false, Downscale = 2, CoverageSize = 2048 };
+                for (int n = 0; n < pv.Volumes.Count; n++)
+                {
+                    VolumeCloudLayer layer = pv.Volumes[n];
+                    if (!layer.CoverageReady || layer.Coverage == null) continue;
+                    FillCommon(pv, cam, s);
+                    VolumeCloudPass.FillLayer(block, pv, layer, vs);
+                    block.SetVector(ShaderIds.StarDir, new Vector4(starDirection.x, starDirection.y, starDirection.z, starAngularRadius));
+                    cb.DrawProcedural(Matrix4x4.identity, volume, 4, MeshTopology.Triangles, 3, 1, block);
+                }
+                return;
+            }
+            if (material == null) return;
+            for (int n = 0; n < pv.SunOccluders.Count; n++)
+            {
+                FillCommon(pv, cam, s);
+                FillLayer(pv, pv.SunOccluders[n], s);
+                block.SetVector(ShaderIds.StarDir, new Vector4(starDirection.x, starDirection.y, starDirection.z, starAngularRadius));
+                cb.DrawProcedural(Matrix4x4.identity, material, 1, MeshTopology.Triangles, 3, 1, block);
+            }
+        }
+
+        /// <summary>Rotation from world orientation into the layer's own frame: the body's frame, turned by the wind.</summary>
+        internal static Matrix4x4 LayerMatrix(PlanetView pv, FlatCloudLayer layer)
+        {
+            // Annual weather is advected by the geographic wind map. A second
+            // global rotation here would drag the storm tracks across land.
+            if (layer.AnnualWeather) return pv.WorldToBody;
+            float shell = pv.RadiusKm + layer.AltitudeKm;
+            return WindField.Rotation(pv.Time, shell * 1000f, layer.WindSpeed) * pv.WorldToBody;
+        }
+
+        /// <summary>The values that define a layer's large-scale coverage field, independent of any camera.</summary>
+        internal static void FillField(MaterialPropertyBlock target, FlatCloudLayer layer, double phase, double time)
+        {
+            target.SetFloat("_RC_Jets", layer.Jets);
+            target.SetVector(ShaderIds.CloudNoise, new Vector4(layer.BaseFrequency, layer.DetailFrequency, layer.Warp, layer.Seed));
+            target.SetVector(ShaderIds.CloudShape, new Vector4(layer.Bands, layer.Erosion, (float)phase, 0f));
+
+            bool hasMap = layer.CoverageMap != null;
+            bool surface = layer.SurfaceClimate && layer.SurfaceColor != null && !hasMap;
+            target.SetVector("_RC_Climate", new Vector4(layer.WeatherTypes ? 1 : 0, layer.Cirrus ? 1 : 0,
+                surface ? layer.SurfaceColor.width : 0, layer.AnnualWeather ? 1 : 0));
+            if (surface)
+            {
+                target.SetVector("_RC_SurfaceUV", layer.SurfaceUV);
+                target.SetMatrix("_RC_ToBody", WindField.Rotation(time, layer.ShellRadiusM, layer.WindSpeed).transpose);
+            }
+            if (layer.AnnualWeather) EarthWeather.Bind(target, time);
+            target.SetVector(ShaderIds.CloudMap, new Vector4(hasMap ? 1f : 0f, hasMap ? layer.CoverageMap.width : 1f, layer.MapLongitudeOffset, layer.MapGain));
+            target.SetVector(ShaderIds.CloudMapChannel, layer.MapChannel);
+            target.SetTexture(ShaderIds.CloudCoverageMap, hasMap ? layer.CoverageMap : surface ? layer.SurfaceColor : Texture2D.blackTexture);
+        }
+
+        private static void FillLayer(PlanetView pv, FlatCloudLayer layer, PassSettings s)
+        {
+            float shell = pv.RadiusKm + layer.AltitudeKm;
+            // Wind turns the layer about the spin axis; evolution slides the generating field.
+            double phase = VolumeCloudPass.Phase(layer, pv.Time);
+
+            FillField(block, layer, phase, pv.Time);
+            block.SetVector(ShaderIds.CloudShell, new Vector4(shell, Mathf.Max(layer.ThicknessKm, 0.01f), Mathf.Clamp01(layer.Coverage), Mathf.Clamp01(layer.Opacity)));
+            block.SetVector(ShaderIds.CloudShape, new Vector4(layer.Bands, s.CloudDetail ? layer.Erosion : 0f, (float)phase, s.CloudShadows ? Mathf.Clamp01(layer.ShadowStrength) : 0f));
+            block.SetVector(ShaderIds.CloudColor, layer.Tint);
+            block.SetMatrix(ShaderIds.CloudWorldToLayer, LayerMatrix(pv, layer));
+        }
+
+        private static readonly System.Collections.Generic.List<FlatCloudLayer> scratch = new System.Collections.Generic.List<FlatCloudLayer>();
+
+        /// <summary>
+        /// Far-to-near order for the camera's height: layers overhead from the highest down, then layers
+        /// underneath from the lowest up.
+        /// </summary>
+        private static void SortLayers(PlanetView pv, float cameraAltitudeKm)
+        {
+            scratch.Clear();
+            scratch.AddRange(pv.Clouds);
+            sortAltitude = cameraAltitudeKm;
+            scratch.Sort(FarToNear);
+        }
+
+        private static float sortAltitude;
+        private static readonly System.Comparison<FlatCloudLayer> FarToNear = (a, b) =>
+        {
+            bool aAbove = a.AltitudeKm > sortAltitude, bAbove = b.AltitudeKm > sortAltitude;
+            if (aAbove != bAbove) return aAbove ? -1 : 1;
+            return aAbove ? b.AltitudeKm.CompareTo(a.AltitudeKm) : a.AltitudeKm.CompareTo(b.AltitudeKm);
+        };
+
+        /// <summary>Applies the planet's atmosphere over what is on screen.</summary>
+        static readonly int mirrorMap=Shader.PropertyToID("_RE_Mirror");
+        static readonly int skyMap=Shader.PropertyToID("_RE_Sky");
+        static RenderTexture waveMap;
+        static readonly OceanSpectrum oceanSpectrum = new OceanSpectrum();
+        public static void SetOceanSpectrum(ComputeShader program) => oceanSpectrum.Configure(program);
+        public static void ReleaseWater()
+        {
+            CloudNoise.DestroyTexture(waveMap);
+            waveMap=null;
+            oceanSpectrum.Release();
+        }
+
+        public static void DrawAtmosphere(CommandBuffer cb, Material material, PlanetView pv, Camera cam, PassSettings s)
+        {
+            if (material == null) return;
+            if (!pv.HasAtmosphere)
+            {
+                // RSS giants may be handled by the stock atmosphere. Leave
+                // that atmosphere alone and add only the magnetic emission.
+                if (pv.Aurora.Top>0 && s.AuroraGain>0)
+                {
+                    FillCommon(pv,cam,s);
+                    pv.Aurora.Draw(cb,material,pv,cam,s);
+                }
+                return;
+            }
+
+            FillCommon(pv, cam, s);
+
+            // Volumetric clouds rendered earlier in this frame are placed inside the air by this pass.
+            VolumeCloudPass.FillComposite(pv);
+
+            if (s.ExactComposite)
+            {
+                pv.Storm?.Bake(cb,material,pv);
+                block.SetVector("_RW_Parameters",pv.RainMap!=null
+                    ? new Vector4(1,pv.PrecipitationCeilingKm,pv.FreezeFraction,pv.Moisture) : Vector4.zero);
+                if(pv.RainMap!=null)
+                {
+                    block.SetTexture("_RW_Map",pv.RainMap);
+                    block.SetVector("_RW_East",pv.RainEast);
+                    block.SetVector("_RW_North",pv.RainNorth);
+                }
+                block.SetVector("_RE_Air",pv.AirOptics);
+                block.SetFloat("_RE_RadiationFog",pv.RadiationFog);
+                block.SetVector("_RE_Snow",pv.SnowSurface);
+                block.SetVector("_RE_SnowExclusion",pv.SnowExclusion);
+                block.SetVector("_RE_Climate",pv.AirOpticsClimate);
+                block.SetVector("_RE_Shock",pv.Shock);
+                block.SetVector("_RE_ShockAxis",pv.ShockAxis);
+                block.SetVector("_RE_Weather",pv.Weather);
+                block.SetVector("_RE_Season",pv.Season);
+                block.SetVector("_RE_Surface",pv.Surface);
+                block.SetVector("_RE_CamMotion",pv.CamMotion);
+                block.SetVector("_RE_SurfaceFlow",pv.SurfaceFlow);
+                block.SetVector("_RE_Lens",pv.Lens);
+                block.SetVector("_RE_Anchor",pv.SurfaceAnchor);
+                block.SetVector("_RE_TrailOrigin",pv.WaterTrail!=null ? pv.TrailOrigin : Vector4.zero);
+                if(pv.WaterTrail!=null)
+                {
+                    block.SetTexture("_RE_WaterTrail",pv.WaterTrail);
+                    block.SetVector("_RE_TrailEast",pv.TrailEast);
+                    block.SetVector("_RE_TrailNorth",pv.TrailNorth);
+                }
+                if (pv.Surface != Vector4.zero || pv.Weather != Vector4.zero || pv.WashCount>0 ||
+                    pv.RainMap!=null || pv.AirOptics!=Vector4.zero || pv.Shock.w>0 || pv.Season.y>0 ||
+                    pv.Lens.x>0.5f)
+                {
+                    Matrix4x4 rot=cam.worldToCameraMatrix;
+                    rot.m03=rot.m13=rot.m23=0;
+                    block.SetMatrix("_RE_Clip",cam.projectionMatrix*rot);
+                    block.SetMatrix("_RE_Body",pv.WorldToBody);
+                    block.SetVector("_RE_Anchor",pv.SurfaceAnchor);
+                    block.SetVector("_RE_CamMotion",pv.CamMotion);
+                    block.SetVector("_RE_Origin",pv.OceanOrigin);
+                    block.SetVector("_RE_Strike",pv.Strike);
+                    block.SetVector("_RE_East",pv.WaterEast);
+                    block.SetVector("_RE_Wind",pv.WaterAxis);
+                    block.SetVector("_RE_Patch",pv.WaterOrigin);
+                    if (pv.Ripples!=null)
+                    {
+                        block.SetVector("_RE_East",pv.WaterEast);
+                        block.SetTexture("_RE_Ripples",pv.Ripples);
+                    }
+                }
+                int copy = ShaderIds.SceneCopy;
+                cb.GetTemporaryRT(copy, -1, -1, 0, FilterMode.Point,
+                    s.HdrTarget ? RenderTextureFormat.DefaultHDR : RenderTextureFormat.Default);
+                cb.Blit(BuiltinRenderTextureType.CurrentActive, copy);
+                bool reflect=pv.Surface.x>0 || pv.Surface.y>0.01f || pv.RainMap!=null;
+                bool nearWater=pv.Surface.x>0 && pv.OceanOrigin.z> -3 && pv.CameraPosKm.magnitude-pv.RadiusKm<0.205f;
+                if (reflect)
+                {
+                    if(pv.Surface.x>0)
+                    {
+                        if(waveMap==null)
+                            waveMap=new RenderTexture(512,512,0,RenderTextureFormat.ARGB32,RenderTextureReadWrite.Linear)
+                            {name="ReAtmo wave slopes",useMipMap=true,autoGenerateMips=true,wrapMode=TextureWrapMode.Repeat,
+                             filterMode=FilterMode.Trilinear,hideFlags=HideFlags.HideAndDontSave};
+                        if(!waveMap.IsCreated() && waveMap.Create())
+                        {
+                            cb.SetRenderTarget(waveMap);
+                            cb.DrawProcedural(Matrix4x4.identity,material,4,MeshTopology.Triangles,3,1,block);
+                        }
+                        block.SetTexture("_RE_Waves",waveMap);
+                        RenderTexture spectrum = oceanSpectrum.Update(cb, pv.SeaState, pv.Time, pv.SeaGravity);
+                        block.SetFloat("_RE_SpectralOcean", spectrum != null ? 1f : 0f);
+                        if (spectrum != null) block.SetTexture("_RE_OceanSpectrum", spectrum);
+                        block.SetVector("_RE_Sea",pv.SeaState);
+                        block.SetVector("_RE_Drift",pv.WaveOffset);
+                        block.SetVectorArray("_RE_Swell",pv.Swell);
+                        if(nearWater)
+                        {
+                            cb.GetTemporaryRT(mirrorMap,Mathf.Clamp(cam.pixelWidth/2,16,800),Mathf.Clamp(cam.pixelHeight/2,16,450),
+                                0,FilterMode.Bilinear,RenderTextureFormat.ARGB32,RenderTextureReadWrite.Linear);
+                            cb.SetRenderTarget(mirrorMap);
+                            cb.DrawProcedural(Matrix4x4.identity,material,5,MeshTopology.Triangles,3,1,block);
+                            cb.SetGlobalTexture(mirrorMap,mirrorMap);
+                        }
+                        else block.SetTexture("_RE_Mirror",Texture2D.blackTexture);
+                    }
+                    cb.GetTemporaryRT(skyMap,384,96,0,FilterMode.Bilinear,RenderTextureFormat.ARGB32,RenderTextureReadWrite.Linear);
+                    cb.SetRenderTarget(skyMap);
+                    cb.DrawProcedural(Matrix4x4.identity,material,3,MeshTopology.Triangles,3,1,block);
+                    cb.SetGlobalTexture(skyMap,skyMap);
+                }
+                cb.SetRenderTarget(BuiltinRenderTextureType.CameraTarget);
+                cb.DrawProcedural(Matrix4x4.identity, material, 0, MeshTopology.Triangles, 3, 1, block);
+                if(nearWater) cb.ReleaseTemporaryRT(mirrorMap);
+                if(reflect) cb.ReleaseTemporaryRT(skyMap);
+                cb.ReleaseTemporaryRT(copy);
+                if(pv.BelowWater)
+                {
+                    if(pv.CloudBuffer) VolumeCloudPass.ReleaseBuffers(cb,pv);
+                    return;
+                }
+                if(pv.WashCount>0 && pv.UseDepth && pv.ApplyBackground)
+                {
+                    block.SetVectorArray("_RE_Wash",pv.WashCenter);
+                    block.SetVectorArray("_RE_SprayVelocity",pv.SprayVelocity);
+                    block.SetFloat("_RE_WashTime",(float)(pv.Time%4096));
+                    // Each emitter has 48 mist billboards and 48 small ballistic drops.
+                    cb.DrawProcedural(Matrix4x4.identity,material,6,MeshTopology.Triangles,pv.WashCount*96*6,1,block);
+                }
+                float precipitation=pv.Weather.x+pv.Weather.y;
+                float eyeAlt=pv.CameraPosKm.magnitude-pv.RadiusKm;
+                // Individual flakes are smaller than a pixel a few kilometres up.
+                // The cloud-linked veil carries the same storm from there to orbit.
+                if(eyeAlt<5.5f && pv.UseDepth && pv.ApplyBackground && (precipitation>0.015f || pv.RainMap!=null &&
+                    (pv.Storm==null || pv.Storm.DropDrawRequired(pv.WorldToBody.MultiplyVector(pv.CameraPosKm)))))
+                {
+                    block.SetInt("_RE_JetCount",pv.JetCount);
+                    if(pv.JetCount>0)
+                    {
+                        block.SetVectorArray("_RE_JetStart",pv.JetStart);
+                        block.SetVectorArray("_RE_JetVector",pv.JetVector);
+                    }
+                    int drops=pv.RainMap!=null ? 12400 : Mathf.CeilToInt(13500*precipitation);
+                    drops+=Mathf.RoundToInt(6400*Mathf.Clamp01(pv.RainMap!=null ? pv.FreezeFraction : pv.Weather.y));
+                    cb.DrawProcedural(Matrix4x4.identity,material,2,MeshTopology.Triangles,drops*6,1,block);
+                }
+            }
+            else
+            {
+                cb.DrawProcedural(Matrix4x4.identity, material, 1, MeshTopology.Triangles, 3, 1, block);
+            }
+
+            pv.Aurora.Draw(cb,material,pv,cam,s);
+            if (pv.CloudBuffer) VolumeCloudPass.ReleaseBuffers(cb, pv);
+        }
+    }
+}

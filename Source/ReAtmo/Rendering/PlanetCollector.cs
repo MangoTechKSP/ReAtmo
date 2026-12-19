@@ -1,0 +1,232 @@
+using System.Collections.Generic;
+using ReAtmo.Clouds;
+using ReAtmo.RenderCore;
+using UnityEngine;
+
+namespace ReAtmo.Rendering
+{
+    /// <summary>
+    /// Works out which planets a camera should draw this frame and describes each one relative to that camera.
+    ///
+    /// The body the camera is at is drawn by the local camera whenever that camera is rendering, so its
+    /// atmosphere and clouds cover local terrain and the scaled-space planet in one pass with no seam.
+    /// All other bodies are drawn by the scaled-space camera. The main menu has its own backdrop planets.
+    /// </summary>
+    public static class PlanetCollector
+    {
+        private sealed class Entry
+        {
+            public int Frame = -1;
+            public readonly List<PlanetView> Views = new List<PlanetView>();
+            public readonly Dictionary<string, PlanetView> Pool = new Dictionary<string, PlanetView>();
+        }
+
+        private static readonly Dictionary<Camera, Entry> entries = new Dictionary<Camera, Entry>();
+
+        /// <summary>Speeds cloud drift up at the main menu, where nothing else shows the passage of time.</summary>
+        private const double MenuTimeScale = 120.0;
+
+        public static void Clear() { entries.Clear(); }
+
+        /// <summary>Planets for this camera, furthest first. Computed once per camera per frame and shared by all features.</summary>
+        public static List<PlanetView> For(RenderContext rc)
+        {
+            Entry e;
+            if (!entries.TryGetValue(rc.Camera, out e)) entries[rc.Camera] = e = new Entry();
+            if (e.Frame == rc.Frame.FrameIndex) return e.Views;
+            e.Frame = rc.Frame.FrameIndex;
+            e.Views.Clear();
+
+            switch (rc.Kind)
+            {
+                case CameraKind.Menu: CollectMenu(rc, e); break;
+                case CameraKind.Scaled: CollectScaled(rc, e); break;
+                case CameraKind.Local:
+                case CameraKind.LocalFar: CollectLocal(rc, e); break;
+            }
+
+            if (e.Views.Count > 1)
+                e.Views.Sort((a, b) => b.CameraPosKm.sqrMagnitude.CompareTo(a.CameraPosKm.sqrMagnitude));
+            return e.Views;
+        }
+
+        // Read only the views already selected by the render hook, without collecting a new frame.
+        internal static void Describe(Camera camera, System.Text.StringBuilder report)
+        {
+            Entry entry;
+            if (!entries.TryGetValue(camera, out entry)) return;
+            report.AppendLine("  collected frame=" + entry.Frame + " localActive=" + ReAtmoScene.LocalPassActive);
+            foreach (PlanetView view in entry.Views)
+                report.AppendLine("    " + view.Name + " atmosphere=" + view.HasAtmosphere
+                    + " shells=" + view.Clouds.Count + " volumes=" + view.Volumes.Count
+                    + " distanceKm=" + view.CameraPosKm.magnitude);
+        }
+
+        private static PlanetView Rent(Entry e, PlanetAssets a)
+        {
+            PlanetView pv;
+            if (!e.Pool.TryGetValue(a.Body, out pv)) e.Pool[a.Body] = pv = new PlanetView { Name = a.Body };
+            pv.ForegroundCount=0;
+            pv.Terrain = pv.Ripples = pv.WaterTrail = null;
+            if (pv.WashCount>0) System.Array.Clear(pv.SprayVelocity,0,pv.SprayVelocity.Length);
+            pv.WakeCount=pv.JetCount=pv.WashCount=0;
+            pv.Weather = pv.Surface = pv.WaterOrigin = pv.OceanOrigin = Vector4.zero;
+            pv.Storm=null; pv.StormLayer=null; pv.RainMap=null;
+            pv.AirOptics=pv.AirOpticsClimate=pv.Shock=pv.ShockAxis=Vector4.zero;
+            pv.RadiationFog=0;
+            pv.SnowSurface=pv.SnowExclusion=Vector4.zero;
+            pv.RadiusKm = (float)(a.RadiusM / 1000.0);
+            pv.Aurora = a.AtmosphereHeightM>0 || a.HasAtmosphere ? Aurora.For(a.Body) : default(Aurora);
+            pv.Medium = a.Medium;
+            pv.Luts = a.LutsReady ? a.Luts : null;
+            pv.SunColor = Color.white;
+            pv.AtmosphereFrame = Matrix4x4.identity;
+            pv.Clouds.Clear();
+            pv.Volumes.Clear();
+            pv.SunOccluders.Clear();
+            pv.CloudBuffer = false;
+            pv.ShadowLayer = null;
+            pv.ShadowSettings = default(VolumeSettings);
+            return pv;
+        }
+
+        private static void CollectMenu(RenderContext rc, Entry e)
+        {
+            Camera cam = rc.Camera;
+            foreach (MenuPlanet mp in MenuScene.Planets)
+            {
+                if (mp.Renderer == null) continue;
+                PlanetAssets a = PlanetAssetCache.Get(mp.BodyName, mp.RadiusM, mp.AtmosphereHeightM);
+                if (a == null) continue;
+                a.BindSurface(mp.Renderer);
+
+                float radiusUnits = mp.RadiusUnits;
+                if (radiusUnits <= 0f) continue;
+
+                PlanetView pv = Rent(e, a);
+                pv.UnitsToKm = pv.RadiusKm / radiusUnits;
+                pv.AtmosphereFrame = mp.AtmosphereFrame;
+                pv.CameraPosKm = (cam.transform.position - mp.Renderer.bounds.center) * pv.UnitsToKm;
+                pv.SunDir = MenuScene.SunLight != null ? -MenuScene.SunLight.transform.forward : cam.transform.up;
+                pv.WorldToBody = Matrix4x4.Rotate(Quaternion.Inverse(mp.Renderer.transform.rotation));
+                pv.UseDepth = true;
+                pv.ApplyBackground = true;
+                pv.Time = Time.time * MenuTimeScale;
+                AddFlatLayers(pv, a.MenuLayers);
+
+                if (PlanetPasses.IsVisible(pv, cam)) e.Views.Add(pv);
+            }
+        }
+
+        private static void CollectScaled(RenderContext rc, Entry e)
+        {
+            if (ScaledSpace.Instance == null) return;
+            Camera cam = rc.Camera;
+            Vector3d camLocal = ScaledSpace.ScaledToLocalSpace(cam.transform.position);
+            bool localDrawsMain = ReAtmoScene.LocalPassActive;
+
+            IList<BodyBinding> bodies = BodyRegistry.All;
+            for (int i = 0; i < bodies.Count; i++)
+            {
+                BodyBinding b = bodies[i];
+                if ((b.Config == null && b.AuroraOnly == null) || b.Body == null) continue;
+                if (localDrawsMain && b.Body == rc.Frame.MainBody) continue;
+
+                PlanetAssets a = b.AuroraOnly ?? PlanetAssetCache.Get(b.Name, b.Radius, b.AtmosphereHeight);
+                if (a == null) continue;
+
+                PlanetView pv = Rent(e, a);
+                FillFromBody(pv, a, b, camLocal, rc.Frame.UniversalTime);
+                pv.UnitsToKm = (float)(ScaledSpace.ScaleFactor / 1000.0);
+                pv.UseDepth = false;
+                pv.ApplyBackground = true;
+                var scaledEnv = FeatureRegistry.Get<EnvironmentFeature>();
+                if (scaledEnv != null && scaledEnv.IsRunning && b.AuroraOnly == null)
+                {
+                    try { scaledEnv.Populate(pv, b.Body, a, (Vector3)camLocal); }
+                    catch (System.Exception ex) { scaledEnv.Faulted=true; Log.Exception("environment",ex); }
+                }
+                AddFlatLayers(pv, a.MenuLayers);
+
+                if (!PlanetPasses.IsVisible(pv, cam)) continue;
+                for(int j=0;j<bodies.Count;j++)
+                {
+                    var other=bodies[j];
+                    if (i==j || other.Body==null || other.ScaledTransform==null || !other.ScaledTransform.gameObject.activeInHierarchy) continue;
+                    pv.AddOccluder((Vector3)((other.Body.position-camLocal)*0.001),(float)(other.Radius*0.001));
+                }
+                e.Views.Add(pv);
+            }
+        }
+
+        private static void CollectLocal(RenderContext rc, Entry e)
+        {
+            if (!ReAtmoScene.LocalPassActive) return;
+            BodyBinding b = rc.Frame.MainBinding;
+            if (b == null || (b.Config == null && b.AuroraOnly == null) || b.Body == null) return;
+
+            PlanetAssets a = b.AuroraOnly ?? PlanetAssetCache.Get(b.Name, b.Radius, b.AtmosphereHeight);
+            if (a == null) return;
+
+            PlanetView pv = Rent(e, a);
+            FillFromBody(pv, a, b, rc.Camera.transform.position, rc.Frame.UniversalTime);
+            pv.UnitsToKm = 0.001f;
+            pv.UseDepth = true;
+            var env = FeatureRegistry.Get<EnvironmentFeature>();
+            if (env != null && env.IsRunning && b.AuroraOnly == null)
+            {
+                try { env.Populate(pv, b.Body, a, rc.Camera.transform.position); }
+                catch (System.Exception ex) { env.Faulted=true; Log.Exception("environment",ex); }
+            }
+            // When the local scene is split across two cameras, the far one handles the sky and everything
+            // without local geometry; the near one only treats what it drew itself.
+            pv.ApplyBackground = rc.Kind == CameraKind.LocalFar || !ReAtmoScene.FarCameraActive;
+            // Select one representation for the whole body, including flare occlusion.
+            var volume = FeatureRegistry.Get<VolumeCloudFeature>();
+            double heightM = a.Medium != null ? a.Medium.Height * 1000.0 : a.AtmosphereHeightM;
+            // Request before testing CanDraw: building the first noise volume
+            // and coverage texture is what makes the feature ready.
+            if (volume != null && volume.IsRunning && (heightM <= 0 || rc.Frame.CameraAltitude < 6.0 * heightM))
+                a.LastVolumeRequest = Time.frameCount;
+            if (volume != null && volume.CanDraw)
+            {
+                foreach (VolumeCloudLayer layer in a.VolumeLayers)
+                {
+                    double limit = heightM > 0.0 ? 6.0 * heightM : 6000.0 * (layer.BottomKm + layer.ThicknessKm);
+                    if (rc.Frame.CameraAltitude >= limit || !layer.CoverageReady) continue;
+                    pv.Volumes.Add(layer);
+                    pv.SunOccluders.Add(layer.Flat);
+                }
+            }
+            if (pv.Volumes.Count == 0) AddFlatLayers(pv, a.MenuLayers);
+            e.Views.Add(pv);
+        }
+
+        private static void AddFlatLayers(PlanetView pv, List<FlatCloudLayer> layers)
+        {
+            if (!FeatureRegistry.Get<FlatCloudFeature>().CanDraw) return;
+            pv.Clouds.AddRange(layers);
+            pv.SunOccluders.AddRange(layers);
+        }
+
+        /// <param name="camLocal">Camera position in the local (unscaled) world, metres.</param>
+        private static void FillFromBody(PlanetView pv, PlanetAssets a, BodyBinding b, Vector3d camLocal, double time)
+        {
+            Vector3d rel = camLocal - b.Body.position;
+            pv.CameraPosKm = new Vector3((float)(rel.x / 1000.0), (float)(rel.y / 1000.0), (float)(rel.z / 1000.0));
+
+            Sun sun = Sun.Instance;
+            if (sun != null && sun.sun != null && sun.sun != b.Body)
+            {
+                Vector3d toSun = (sun.sun.position - b.Body.position).normalized;
+                pv.SunDir = new Vector3((float)toSun.x, (float)toSun.y, (float)toSun.z);
+            }
+            else pv.SunDir = Vector3.up;
+
+            pv.WorldToBody = b.ScaledTransform != null
+                ? Matrix4x4.Rotate(Quaternion.Inverse(b.ScaledTransform.rotation))
+                : Matrix4x4.identity;
+            pv.Time = time;
+        }
+    }
+}

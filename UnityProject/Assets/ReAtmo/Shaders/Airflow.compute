@@ -1,0 +1,90 @@
+#pragma kernel Initialise
+#pragma kernel Advance
+#pragma kernel SampleFlow
+
+// D2Q9, direction-major buffers for coalesced access. Each outgoing link
+// has exactly one writer, including bounce-back links at moving boundaries.
+#define W 80
+#define H 40
+#define N (W*H)
+static const int2 D[9] = {int2(0,0),int2(1,0),int2(0,1),int2(-1,0),int2(0,-1),
+    int2(1,1),int2(-1,1),int2(-1,-1),int2(1,-1)};
+static const int Opp[9] = {0,3,4,1,2,7,8,5,6};
+StructuredBuffer<int> Mask;
+StructuredBuffer<float> Source;
+RWStructuredBuffer<float> Target;
+RWStructuredBuffer<float4> Field;
+StructuredBuffer<float2> Points;
+RWStructuredBuffer<float4> Results;
+int Count, Paint;
+float Inlet;
+
+float Eq(int k,float rho,float2 u)
+{
+    float e=dot(D[k],u);
+    float w=(k==0 ? 16.0 : k<=4 ? 4.0 : 1.0)/36.0;
+    return rho*w*(1.0+3.0*e+4.5*e*e-1.5*dot(u,u));
+}
+
+[numthreads(8,8,1)]
+void Initialise(uint3 tid:SV_DispatchThreadID)
+{
+    int i=tid.x+tid.y*W;
+    [unroll] for(int k=0;k<9;k++) Target[i+k*N]=Eq(k,1,float2(Inlet,0));
+}
+
+[numthreads(8,8,1)]
+void Advance(uint3 tid:SV_DispatchThreadID)
+{
+    int2 p=tid.xy;
+    int i=p.x+p.y*W;
+    if(Mask[i]) { Field[i]=0; return; }
+    float q[9], rho=0;
+    float2 u=0;
+    [unroll] for(int k=0;k<9;k++)
+    {
+        q[k]=Source[i+k*N];
+        rho+=q[k]; u+=q[k]*D[k];
+    }
+    if(!(rho>0.65 && rho<1.4) || p.x==0 || p.y==0 || p.y==H-1)
+    { rho=1; u=float2(Inlet,0); }
+    else u=clamp(u/rho,-0.18,0.18);
+    Field[i]=float4(u/Inlet,(rho-1)*(2.0/3.0)/(Inlet*Inlet),1);
+    [unroll] for(int j=0;j<9;j++)
+    {
+        int2 to=p+D[j];
+        int dest=to.x+W*to.y;
+        float eq=Eq(j,rho,u);
+        float post=eq+0.20*(eq-q[j]);
+        if(to.x<0 || to.y<0 || to.y>=H) Target[i+Opp[j]*N]=Eq(Opp[j],1,float2(Inlet,0));
+        else if(to.x>=W) Target[i+Opp[j]*N]=Eq(Opp[j],1,u);
+        else if(Mask[dest]) Target[i+Opp[j]*N]=post;
+        else Target[dest+j*N]=post;
+    }
+}
+
+float3 Kernel(float d)
+{
+    return float3(0.5*(0.5-d)*(0.5-d),0.75-d*d,0.5*(0.5+d)*(0.5+d));
+}
+
+[numthreads(64,1,1)]
+void SampleFlow(uint3 tid:SV_DispatchThreadID)
+{
+    int i=tid.x;
+    if(i>=Count)
+    {
+        if(Paint && i<Count+N) Results[i]=Field[i-Count];
+        return;
+    }
+    float2 p=clamp(Points[i],1,float2(W-2,H-2));
+    int2 c=round(p);
+    float3 wx=Kernel(p.x-c.x),wy=Kernel(p.y-c.y);
+    float4 v=0;
+    [unroll] for(int y=0;y<3;y++)
+    [unroll] for(int x=0;x<3;x++)
+        v+=wx[x]*wy[y]*Field[(c.y+y-1)*W+c.x+x-1];
+    v.xyz=v.w<0.01 ? float3(0.35,0,0) : v.xyz/v.w;
+    v.z=clamp(v.z,-1,1.5);
+    Results[i]=v;
+}

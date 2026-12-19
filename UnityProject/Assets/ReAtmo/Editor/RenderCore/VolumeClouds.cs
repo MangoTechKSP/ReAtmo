@@ -1,0 +1,563 @@
+using System.Collections.Generic;
+using UnityEngine;
+using UnityEngine.Rendering;
+
+namespace ReAtmo.RenderCore
+{
+    /// <summary>A volumetric cloud layer: everything between two altitudes, filled with generated cloud.</summary>
+    public sealed class VolumeCloudLayer
+    {
+        public string Name;
+
+        /// <summary>
+        /// The same layer as a thin shell. It supplies the large-scale coverage field, wind and tint, and is
+        /// what gets drawn where marching is pointless or unavailable (main menu, other planets, from far away).
+        /// </summary>
+        public FlatCloudLayer Flat;
+        public Vector4 Regime;
+
+        public float BottomKm = 1.5f;
+        public float ThicknessKm = 3.5f;
+
+        /// <summary>Extinction per kilometre where the cloud is fully dense.</summary>
+        public float Density = 9f;
+        /// <summary>Distance after which the large billows and the fine edge detail repeat, kilometres.</summary>
+        public float ShapeSizeKm = 9f;
+        public float DetailSizeKm = 1.8f;
+        public float Erosion = 0.35f;
+        /// <summary>How high the shallowest clouds reach, as a fraction of the layer; the heaviest reach the top.</summary>
+        public float MinTop = 0.35f;
+
+        public float Shafts = 0.8f;
+        public float Wisps = 0.68f;
+        public float Waves = 0f;
+        public float Brightness = 1f;
+        public float Ambient = 1f;
+        public float ShadowStrength = 0.7f;
+
+        internal RenderTexture Coverage, LocalTile;
+        internal Matrix4x4 TileFrame;
+        internal Vector4 WeatherPage;
+        internal Vector3 PageCenter;
+        internal double TilePhase=double.NaN;
+        internal void DropTile()
+        {
+            CloudNoise.DestroyTexture(LocalTile);
+            LocalTile=null; TilePhase=double.NaN;
+        }
+        internal double BakedPhase = double.NaN;
+        internal double BakedTime;
+        internal bool BakedWind;
+        internal float BakedAt = -1000f;
+
+        public bool CoverageReady { get { return Coverage != null && Coverage.IsCreated() && !double.IsNaN(BakedPhase); } }
+
+        public void Release()
+        {
+            DropTile();
+            CloudNoise.DestroyTexture(Coverage);
+            Coverage = null;
+            BakedPhase = double.NaN;
+        }
+    }
+
+    /// <summary>Per-frame options of the volumetric cloud pass.</summary>
+    public struct VolumeSettings
+    {
+        /// <summary>The clouds are rendered at 1 / Downscale of the screen resolution.</summary>
+        public CloudHistory History;
+        public int Downscale;
+        public int Steps;
+        /// <summary>Near-camera march step, metres. Farther samples lengthen from this value.</summary>
+        public float StepLength;
+        public int LightSteps;
+        public bool Detail;
+        /// <summary>Hair-scale density filaments once the camera is close to the deck.</summary>
+        public bool NearDetail;
+        public bool GroundShadow;
+        /// <summary>Side of the square coverage map in texels.</summary>
+        public int CoverageSize;
+        // Longitude resolution for typed weather; 1, 2 or 4 sectors of 16K.
+        public int WeatherSize;
+    }
+
+    /// <summary>The two repeating 3D noise textures all volumetric layers share.</summary>
+    public static class CloudNoise
+    {
+        public const string ShaderName = "ReAtmo/Clouds/NoiseBake";
+        public const int ShapeSize = 128;
+        public const int DetailSize = 64;
+
+        public static RenderTexture Shape { get; private set; }
+        public static RenderTexture Detail { get; private set; }
+
+        public static bool IsValid
+        {
+            get { return Shape != null && Shape.IsCreated() && Detail != null && Detail.IsCreated(); }
+        }
+
+        /// <summary>Renders both textures, slice by slice. Takes a few tens of milliseconds, once.</summary>
+        public static void Build(Material bake)
+        {
+            if (bake == null) return;
+            if (Shape == null) Shape = Create(ShapeSize, "ReAtmo cloud shape noise");
+            if (Detail == null) Detail = Create(DetailSize, "ReAtmo cloud detail noise", true);
+            if (!Shape.IsCreated()) Shape.Create();
+            if (!Detail.IsCreated()) Detail.Create();
+
+            RenderTexture previous = RenderTexture.active;
+            var cb = new CommandBuffer { name = "ReAtmo cloud noise" };
+            try
+            {
+                var block = new MaterialPropertyBlock();
+                Fill(cb, bake, block, Shape, ShapeSize, 0);
+                Fill(cb, bake, block, Detail, DetailSize, 1);
+                cb.GenerateMips(Shape);
+                cb.GenerateMips(Detail);
+                Graphics.ExecuteCommandBuffer(cb);
+            }
+            finally
+            {
+                cb.Release();
+                RenderTexture.active = previous;
+            }
+        }
+
+        private static void Fill(CommandBuffer cb, Material bake, MaterialPropertyBlock block, RenderTexture target, int size, int pass)
+        {
+            for (int z = 0; z < size; z++)
+            {
+                block.SetVector(ShaderIds.VolSlice, new Vector4((z + 0.5f) / size, 0f, 0f, 0f));
+                cb.SetRenderTarget(target, 0, CubemapFace.Unknown, z);
+                cb.DrawProcedural(Matrix4x4.identity, bake, pass, MeshTopology.Triangles, 3, 1, block);
+            }
+        }
+
+        private static RenderTexture Create(int size, string name, bool packed = false)
+        {
+            // R8 stores only 256 levels. A steep density edge turns those
+            // levels into contour terraces across the lit face. Half float
+            // keeps the same lookup cost class without the stacked sheets.
+            var precision = packed ? RenderTextureFormat.ARGBHalf : RenderTextureFormat.RHalf;
+            var format = SystemInfo.SupportsRenderTextureFormat(precision) ? precision : RenderTextureFormat.ARGB32;
+            var rt = new RenderTexture(size, size, 0, format, RenderTextureReadWrite.Linear)
+            {
+                name = name,
+                dimension = TextureDimension.Tex3D,
+                volumeDepth = size,
+                wrapMode = TextureWrapMode.Repeat,
+                filterMode = FilterMode.Trilinear,
+                useMipMap = true,
+                autoGenerateMips = false,
+                hideFlags = HideFlags.HideAndDontSave
+            };
+            rt.Create();
+            return rt;
+        }
+
+        public static void Release()
+        {
+            DestroyTexture(Shape);
+            DestroyTexture(Detail);
+            Shape = null;
+            Detail = null;
+        }
+
+        internal static void DestroyTexture(RenderTexture rt)
+        {
+            if (rt == null) return;
+            rt.Release();
+            if (Application.isPlaying) Object.Destroy(rt);
+            else Object.DestroyImmediate(rt);
+        }
+    }
+
+    /// <summary>Bakes coverage maps and appends the volumetric cloud passes to a command buffer.</summary>
+    public static class VolumeCloudPass
+    {
+        public const string ShaderName = "ReAtmo/Clouds/Volume";
+
+        /// <summary>How far the layer's pattern may evolve before its coverage map is redrawn.</summary>
+        private const double PhaseTolerance = 0.0018;
+        /// <summary>At most this often, in real seconds, so fast time warp does not redraw the map every frame.</summary>
+        private const float MinBakeInterval = 2f;
+
+        private static readonly MaterialPropertyBlock bakeBlock = new MaterialPropertyBlock();
+        private static readonly List<VolumeCloudLayer> scratch = new List<VolumeCloudLayer>();
+        private static float sortAltitude;
+
+        private static readonly System.Comparison<VolumeCloudLayer> FarToNear = (a, b) =>
+        {
+            bool aAbove = a.BottomKm > sortAltitude, bAbove = b.BottomKm > sortAltitude;
+            if (aAbove != bAbove) return aAbove ? -1 : 1;
+            return aAbove ? b.BottomKm.CompareTo(a.BottomKm) : a.BottomKm.CompareTo(b.BottomKm);
+        };
+
+        public static double Phase(FlatCloudLayer layer, double time)
+        {
+            if (layer.AnnualWeather)
+                return 2.0 * System.Math.Sin(time % EarthWeather.Year / EarthWeather.Year * (2 * System.Math.PI * 37));
+            return (time * layer.Evolution * 2e-5) % 4096.0;
+        }
+
+        static RenderTextureFormat WeatherFormat(FlatCloudLayer layer)
+        {
+            var format = layer.WeatherTypes ? RenderTextureFormat.RG16 : RenderTextureFormat.R8;
+            return SystemInfo.SupportsRenderTextureFormat(format) ? format : RenderTextureFormat.ARGB32;
+        }
+
+        /// <summary>
+        /// Draws the layer's coverage map if it does not exist yet or the pattern has moved on. Runs
+        /// immediately; call it outside camera rendering.
+        /// </summary>
+        public static void EnsureCoverage(Material material, VolumeCloudLayer layer, double time, int size)
+        {
+            if (material == null || layer.Flat == null) return;
+            size = Mathf.Clamp(Mathf.ClosestPowerOfTwo(size), 256, Mathf.Min(8192, SystemInfo.maxTextureSize));
+            double phase = layer.Flat.CoverageMap != null && !layer.Flat.AnnualWeather ? 0.0 : Phase(layer.Flat, time);
+
+            bool exists = layer.Coverage != null && layer.Coverage.IsCreated() && layer.Coverage.width == size;
+            if (exists && !double.IsNaN(layer.BakedPhase))
+            {
+                bool geographic = layer.Flat.AnnualWeather || layer.Flat.SurfaceClimate;
+                bool fresh = layer.Flat.AnnualWeather ? System.Math.Abs(time - layer.BakedTime) < 120 :
+                    System.Math.Abs(phase - layer.BakedPhase) < PhaseTolerance &&
+                    (!geographic || System.Math.Abs(time - layer.BakedTime) < 150);
+                if (fresh && (!geographic || layer.BakedWind == WindField.Enabled)) return;
+                if (Application.isPlaying && Time.realtimeSinceStartup - layer.BakedAt < MinBakeInterval) return;
+            }
+
+            if (!exists)
+            {
+                CloudNoise.DestroyTexture(layer.Coverage);
+                RenderTextureFormat format = WeatherFormat(layer.Flat);
+                layer.Coverage = new RenderTexture(size, size, 0, format, RenderTextureReadWrite.Linear)
+                {
+                    name = "ReAtmo cloud coverage " + layer.Name,
+                    wrapMode = TextureWrapMode.Clamp,
+                    filterMode = FilterMode.Trilinear,
+                    useMipMap = true,
+                    autoGenerateMips = true,
+                    hideFlags = HideFlags.HideAndDontSave
+                };
+                layer.Coverage.Create();
+            }
+
+            RenderTexture previous = RenderTexture.active;
+            var cb = new CommandBuffer { name = "ReAtmo cloud coverage" };
+            try
+            {
+                bakeBlock.Clear();
+                PlanetPasses.FillField(bakeBlock, layer.Flat, phase, time);
+                bakeBlock.SetVector(ShaderIds.VolCovSize, new Vector4(size, 4f, 0f, 0f));
+                cb.SetRenderTarget(layer.Coverage);
+                cb.DrawProcedural(Matrix4x4.identity, material, 0, MeshTopology.Triangles, 3, 1, bakeBlock);
+                Graphics.ExecuteCommandBuffer(cb);
+            }
+            finally
+            {
+                cb.Release();
+                RenderTexture.active = previous;
+            }
+            layer.BakedPhase = phase;
+            layer.BakedTime = time;
+            layer.BakedWind = WindField.Enabled;
+            layer.TilePhase = double.NaN;
+            layer.BakedAt = Time.realtimeSinceStartup;
+        }
+
+        // One sliding page of the virtual weather atlas. Legacy layers keep
+        // their original tangent projection. No allocation scales with 64K.
+        private static void PrepareTile(CommandBuffer cb,Material mat,PlanetView pv,VolumeCloudLayer layer,int requested)
+        {
+            if(requested<16384 || pv.CameraPosKm.magnitude>pv.RadiusKm*1.5f ||
+               !SystemInfo.SupportsRenderTextureFormat(RenderTextureFormat.R8))
+            {
+                if(layer.LocalTile!=null) layer.DropTile();
+                return;
+            }
+            Vector3 center=PlanetPasses.LayerMatrix(pv,layer.Flat).MultiplyVector(pv.CameraPosKm.normalized);
+            const int n=2048;
+            bool weather = layer.Flat.WeatherTypes;
+            float pages = weather ? requested / (float)n : 0;
+            if(layer.LocalTile!=null && layer.LocalTile.IsCreated() && layer.TilePhase==layer.BakedPhase &&
+                layer.WeatherPage.z == pages && Vector3.Dot(layer.PageCenter,center) > (weather ? 0.99972f : 0.9994f)) return;
+            if(layer.LocalTile==null)
+                layer.LocalTile=new RenderTexture(n,n,0,WeatherFormat(layer.Flat),RenderTextureReadWrite.Linear)
+                {name="ReAtmo local coverage page",useMipMap=true,autoGenerateMips=true,
+                 wrapMode=TextureWrapMode.Clamp,filterMode=FilterMode.Trilinear,hideFlags=HideFlags.HideAndDontSave};
+            if(!layer.LocalTile.IsCreated() && !layer.LocalTile.Create()) { layer.DropTile();return; }
+            layer.PageCenter = center;
+            if (weather)
+            {
+                // Rotate the chart near a pole. The weather itself remains in
+                // body space. A page may overlap two sectors or the dateline.
+                layer.TileFrame = Mathf.Abs(center.y) > 0.76f ?
+                    Matrix4x4.Rotate(Quaternion.AngleAxis(90, Vector3.forward)) : Matrix4x4.identity;
+                Vector3 q = layer.TileFrame.MultiplyVector(center);
+                float pitch = requested / (2 * Mathf.PI);
+                float longitude = Mathf.Repeat(Mathf.Atan2(q.z,q.x) * pitch + requested * 0.5f, requested);
+                float column = Mathf.Round(longitude);
+                float row = Mathf.Round(Mathf.Asin(Mathf.Clamp(q.y,-1,1)) * pitch);
+                layer.WeatherPage = new Vector4(column / requested, row / requested, pages, pitch);
+            }
+            else
+            {
+                Vector3 right=Vector3.Cross(Mathf.Abs(center.y)<0.98f?Vector3.up:Vector3.right,center).normalized;
+                layer.TileFrame=Matrix4x4.identity;
+                layer.TileFrame.SetRow(0,right); layer.TileFrame.SetRow(1,Vector3.Cross(center,right)); layer.TileFrame.SetRow(2,center);
+            }
+            layer.TilePhase=layer.BakedPhase;
+            bakeBlock.Clear();
+            PlanetPasses.FillField(bakeBlock,layer.Flat,layer.BakedPhase,layer.BakedTime);
+            bakeBlock.SetMatrix("_RV_TileFrame",layer.TileFrame);
+            bakeBlock.SetVector("_RV_Page",layer.WeatherPage);
+            bakeBlock.SetVector(ShaderIds.VolCovSize,new Vector4(requested,4,0,1));
+            cb.SetRenderTarget(layer.LocalTile);
+            cb.DrawProcedural(Matrix4x4.identity,mat,0,MeshTopology.Triangles,3,1,bakeBlock);
+        }
+
+        /// <summary>Layer values used by both the cloud pass and the atmosphere pass (for the ground shadow).</summary>
+        internal static void FillLayer(MaterialPropertyBlock block, PlanetView pv, VolumeCloudLayer layer, VolumeSettings vs)
+        {
+            float bottom = pv.RadiusKm + layer.BottomKm;
+            float top = bottom + Mathf.Max(layer.ThicknessKm, 0.05f);
+            FlatCloudLayer flat = layer.Flat;
+
+            // The fine noise drifts slowly through the pattern so individual clouds keep changing shape.
+            // Closed path keeps oblique and non-integer noise scales continuous through the wrap.
+            double phase = flat.AnnualWeather
+                ? pv.Time % EarthWeather.Year / EarthWeather.Year * (2 * System.Math.PI * System.Math.Round(flat.Evolution * 502))
+                : (pv.Time * flat.Evolution * 0.0001) % (2.0 * System.Math.PI);
+            float drift = (float)System.Math.Sin(phase);
+            float cross = (float)(1.0 - System.Math.Cos(phase));
+
+            block.SetFloat("_RV_TileActive",layer.LocalTile!=null?1:0);
+            block.SetFloat("_RV_Morphology", flat.Cirrus ? 2 : flat.WeatherTypes ? 1 : 0);
+            // Keep imported and synthetic decks on the same wind field as
+            // the main deck, without changing the giant-planet presets.
+            bool terrestrial = pv.Name=="Kerbin" || pv.Name=="Earth" || flat.AnnualWeather;
+            float flow = WindField.Enabled ? Mathf.Clamp(flat.WindSpeed/14f,-1,1) : 0;
+            block.SetVector("_RV_Stream",new Vector4(terrestrial?1:0,flow,flat.AnnualWeather?1:0,0));
+            block.SetVector("_RV_Regime",layer.Regime);
+            if(layer.LocalTile!=null)
+            {
+                block.SetMatrix("_RV_TileFrame",layer.TileFrame);
+                block.SetVector("_RV_Page",layer.WeatherPage);
+                block.SetTexture("_RV_Tile",layer.LocalTile);
+            }
+
+            block.SetInt("_RV_WakeCount",pv.WakeCount);
+            if(pv.WakeCount>=2)
+            {
+                block.SetVector("_RV_WakeBounds",pv.WakeBounds);
+                block.SetVectorArray("_RV_WakeNodes",pv.WakeNodes);
+                block.SetVectorArray("_RV_WakeMotion",pv.WakeMotion);
+            }
+            block.SetVector(ShaderIds.VolShell, new Vector4(bottom, top, Mathf.Clamp01(flat.Coverage), Mathf.Max(layer.Density, 0.01f)));
+            float shapeKm = Mathf.Max(layer.ShapeSizeKm, 0.05f);
+            float detailKm = Mathf.Max(layer.DetailSizeKm, 0.02f);
+            block.SetVector(ShaderIds.VolNoise, new Vector4(1f / shapeKm, 1f / detailKm,
+                Mathf.Clamp01(layer.Erosion), Mathf.Clamp01(layer.MinTop)));
+            // Thin ice needs neither the liquid deck's shadow march nor
+            // the same vertical sampling density. Keep grazing rays continuous.
+            int steps = flat.Cirrus ? Mathf.Min(vs.Steps, 24) : vs.Steps;
+            int lights = flat.Cirrus ? 1 : vs.LightSteps;
+            block.SetVector(ShaderIds.VolMarch, new Vector4(steps, lights, vs.Detail ? 1f : 0f, MaxDistance(pv, layer)));
+            float stepM = vs.StepLength >= 0.5f ? vs.StepLength : 12f;
+            if (flat.Cirrus) stepM *= 1.6f;
+            block.SetVector("_RV_Step", new Vector4(stepM * 0.001f, 2.8f, 0f, 0f));
+            block.SetVector(ShaderIds.VolLight, new Vector4(2.4f * layer.Brightness, layer.Ambient, Mathf.Clamp(vs.Downscale, 1, 8), Mathf.Clamp01(layer.ShadowStrength)));
+            block.SetVector(ShaderIds.VolOffset, new Vector4(drift, drift * 0.37f + cross * 0.8f, drift * 0.21f - cross * 0.62f, 0f));
+            block.SetVector(ShaderIds.VolTint, flat.Tint);
+            block.SetVector(ShaderIds.VolCovSize, new Vector4(layer.Coverage.width, 4f, layer.Wisps, layer.Waves));
+            block.SetMatrix(ShaderIds.VolWorldToLayer, PlanetPasses.LayerMatrix(pv, flat));
+            block.SetTexture(ShaderIds.VolCoverageMap, layer.Coverage);
+            block.SetTexture(ShaderIds.VolShapeTex, CloudNoise.Shape);
+            block.SetTexture(ShaderIds.VolDetailTex, CloudNoise.Detail);
+        }
+
+        /// <summary>Nothing of the layer can be seen beyond the point where a ray from the camera leaves it over the horizon.</summary>
+        private static float MaxDistance(PlanetView pv, VolumeCloudLayer layer)
+        {
+            float rg = pv.RadiusKm;
+            float top = rg + layer.BottomKm + layer.ThicknessKm;
+            float r = Mathf.Max(pv.CameraPosKm.magnitude, rg);
+            float horizon = Mathf.Sqrt(Mathf.Max(r * r - rg * rg, 0f)) + Mathf.Sqrt(Mathf.Max(top * top - rg * rg, 0f));
+            return horizon * 1.05f + 1f;
+        }
+
+        /// <summary>
+        /// Renders every volumetric layer of the planet into the two cloud buffers and leaves the camera
+        /// target bound again. Returns false when there was nothing to draw.
+        /// </summary>
+        public static bool Draw(CommandBuffer cb, Material material, PlanetView pv, Camera cam, PassSettings s, VolumeSettings vs)
+        {
+            pv.CloudBuffer = false;
+            if (material == null || pv.Volumes.Count == 0 || !CloudNoise.IsValid) return false;
+
+            scratch.Clear();
+            for (int i = 0; i < pv.Volumes.Count; i++)
+                if (pv.Volumes[i].CoverageReady) scratch.Add(pv.Volumes[i]);
+            if (scratch.Count == 0) return false;
+            sortAltitude = pv.CameraPosKm.magnitude - pv.RadiusKm;
+            scratch.Sort(FarToNear);
+            foreach(var l in scratch)
+                PrepareTile(cb,material,pv,l,l.Flat.WeatherTypes ?
+                    (vs.WeatherSize == 16384 || vs.WeatherSize == 32768 ? vs.WeatherSize : 65536) : vs.CoverageSize);
+
+            int scale = Mathf.Clamp(vs.Downscale, 1, 8);
+            int width = Mathf.Max(8, cam.pixelWidth / scale), height = Mathf.Max(8, cam.pixelHeight / scale);
+            MaterialPropertyBlock block = PlanetPasses.block;
+            PlanetPasses.FillCommon(pv, cam, s);
+            pv.PersistentCloudBuffer = vs.History != null && scratch.Count == 1 && scale >= 2
+                && vs.History.Begin(pv,cam,scratch[0],width,height,block);
+            if (pv.PersistentCloudBuffer)
+            {
+                targets[0]=vs.History.Light;
+                targets[1]=vs.History.Moments;
+            }
+            else
+            {
+                if (vs.History != null && vs.History.Bytes > 0) vs.History.Release();
+                cb.GetTemporaryRT(ShaderIds.VolBuffer0, width, height, 0, FilterMode.Bilinear, RenderTextureFormat.ARGBHalf, RenderTextureReadWrite.Linear);
+                cb.GetTemporaryRT(ShaderIds.VolBuffer1, width, height, 0, FilterMode.Bilinear, RenderTextureFormat.ARGBHalf, RenderTextureReadWrite.Linear);
+                targets[0] = ShaderIds.VolBuffer0;
+                targets[1] = ShaderIds.VolBuffer1;
+            }
+            cb.SetRenderTarget(targets, targets[0]);
+            cb.ClearRenderTarget(false, true, new Color(0f, 0f, 0f, 1f));
+            for (int i = 0; i < scratch.Count; i++)
+            {
+                if (i > 0) PlanetPasses.FillCommon(pv, cam, s);
+                // FillCommon clears the block, so the near-hair flag has to
+                // be written again for every layer.
+                block.SetVector(ShaderIds.VolEnable, new Vector4(0f, 0f, 0f, vs.NearDetail ? 1f : 0f));
+                // The buffers are coarser than the screen, so one of their pixels spans a wider angle.
+                block.SetVector(ShaderIds.March, new Vector4(s.Steps, Mathf.Clamp01(s.Jitter), PlanetPasses.PixelAngle(cam) * scale, 0f));
+                FillLayer(block, pv, scratch[i], vs);
+                // One lookup through the nearest overlying deck. Independent
+                // of camera sort order (also works above both layers).
+                VolumeCloudLayer upper = null;
+                foreach (var other in scratch)
+                    if (other.BottomKm > scratch[i].BottomKm && other.ShadowStrength > 0 &&
+                        (upper == null || other.BottomKm < upper.BottomKm)) upper = other;
+                block.SetVector("_RV_Upper", upper == null ? Vector4.zero :
+                    new Vector4(pv.RadiusKm + upper.Flat.AltitudeKm, upper.Flat.Coverage,
+                    upper.ShadowStrength, upper.Density * upper.ThicknessKm));
+                if (upper != null)
+                {
+                    block.SetMatrix("_RV_UpperFrame", PlanetPasses.LayerMatrix(pv, upper.Flat));
+                    block.SetTexture("_RV_UpperCoverage", upper.Coverage);
+                }
+                cb.DrawProcedural(Matrix4x4.identity, material, 1, MeshTopology.Triangles, 3, 1, block);
+            }
+
+            pv.ShadowLayer = vs.GroundShadow ? HeaviestLayer() : null;
+            pv.ShaftStrength = 0f;
+            var caster = pv.ShadowLayer;
+            if (caster != null && caster.Shafts > 0f && pv.HasAtmosphere)
+            {
+                float altitude = pv.CameraPosKm.magnitude - pv.RadiusKm;
+                float daylight = Vector3.Dot(pv.CameraPosKm.normalized, pv.SunDir.normalized);
+                float ceiling = caster.BottomKm + caster.ThicknessKm;
+                pv.ShaftStrength = caster.Shafts * Mathf.InverseLerp(0.015f, 0.12f, daylight)
+                    * Mathf.InverseLerp(ceiling + 12f, ceiling, altitude);
+                if (pv.ShaftStrength > 0f)
+                {
+                    int res = scale < 3 && vs.Steps >= 52 ? 512 : 256;
+                    var fmt = SystemInfo.SupportsRenderTextureFormat(RenderTextureFormat.R8)
+                        ? RenderTextureFormat.R8 : RenderTextureFormat.ARGB32;
+                    cb.GetTemporaryRT(ShaftMap, res, res, 0, FilterMode.Bilinear, fmt, RenderTextureReadWrite.Linear);
+                    cb.SetRenderTarget(ShaftMap);
+                    PlanetPasses.FillCommon(pv, cam, s);
+                    FillLayer(block, pv, caster, vs);
+                    cb.DrawProcedural(Matrix4x4.identity, material, 3, MeshTopology.Triangles, 3, 1, block);
+                    cb.SetGlobalTexture(ShaftMap, ShaftMap);
+                }
+            }
+            cb.SetRenderTarget(BuiltinRenderTextureType.CameraTarget);
+            cb.SetGlobalVector("_RV_CloudBufferSize",
+                new Vector4(1f / width, 1f / height, scale, 0f));
+            cb.SetGlobalTexture(ShaderIds.VolBuffer0, targets[0]);
+            cb.SetGlobalTexture(ShaderIds.VolBuffer1, targets[1]);
+
+            pv.CloudBuffer = true;
+            pv.ShadowSettings = vs;
+            return true;
+        }
+
+        private static readonly int ShaftMap = Shader.PropertyToID("_RV_ShaftMap");
+        private static readonly RenderTargetIdentifier[] targets = new RenderTargetIdentifier[2];
+
+        /// <summary>The ground shadow is drawn for one layer: the one that blocks the most light.</summary>
+        private static VolumeCloudLayer HeaviestLayer()
+        {
+            VolumeCloudLayer best = null;
+            float bestWeight = 0f;
+            for (int i = 0; i < scratch.Count; i++)
+            {
+                VolumeCloudLayer l = scratch[i];
+                float weight = l.Flat.Coverage * l.Density * l.ThicknessKm * l.ShadowStrength;
+                if (weight > bestWeight)
+                {
+                    bestWeight = weight;
+                    best = l;
+                }
+            }
+            return best;
+        }
+
+        /// <summary>Puts the cloud buffers on screen without an atmosphere pass (airless bodies, atmosphere switched off).</summary>
+        public static void Composite(CommandBuffer cb, Material material, PlanetView pv, Camera cam, PassSettings s)
+        {
+            if (material == null || !pv.CloudBuffer) return;
+            PlanetPasses.FillCommon(pv, cam, s);
+            FillComposite(pv);
+            cb.DrawProcedural(Matrix4x4.identity, material, 2, MeshTopology.Triangles, 3, 1, PlanetPasses.block);
+            ReleaseBuffers(cb, pv);
+        }
+
+        internal static void FillComposite(PlanetView pv)
+        {
+            var block = PlanetPasses.block;
+            // A thin upper deck on Kerbin shares the weather texture. Earth
+            // has its own measured ice map and an independent volume instead.
+            bool climate = pv.CloudBuffer && pv.HasAtmosphere && pv.Volumes.Count > 0 &&
+                pv.Volumes[0].CoverageReady && pv.Volumes[0].Flat.WeatherTypes;
+            if (climate)
+            {
+                var main = pv.Volumes[0];
+                block.SetMatrix("_RV_SkyFrame", PlanetPasses.LayerMatrix(pv, main.Flat));
+                block.SetVector("_RV_SkyIce", new Vector4(main.Flat.SurfaceClimate && !main.Flat.Cirrus &&
+                    main.Regime.w == 0 ? 1 : 0, 1, pv.RadiusKm + 8.8f, pv.RadiusKm + Mathf.Min(83, pv.Medium.Height * 0.86f)));
+                block.SetTexture(ShaderIds.VolShapeTex, CloudNoise.Shape);
+                block.SetTexture(ShaderIds.VolDetailTex, CloudNoise.Detail);
+                block.SetTexture(ShaderIds.VolCoverageMap, main.Coverage);
+            }
+            else block.SetVector("_RV_SkyIce", Vector4.zero);
+            bool shadow = pv.CloudBuffer && pv.ShadowLayer != null && pv.ShadowLayer.CoverageReady;
+            block.SetVector(ShaderIds.VolEnable, new Vector4(pv.CloudBuffer ? 1f : 0f, shadow ? 1f : 0f, shadow ? pv.ShaftStrength : 0f, 0f));
+            if (shadow) FillLayer(block, pv, pv.ShadowLayer, pv.ShadowSettings);
+            else if (!climate) block.SetTexture(ShaderIds.VolCoverageMap, Texture2D.blackTexture);
+            // Orbital snowfall reads the same coverage the deck was built from,
+            // even when the camera is too high to march the volume itself.
+            if (!climate && pv.StormLayer != null && pv.StormLayer.CoverageReady)
+            {
+                FillLayer(block, pv, pv.StormLayer, new VolumeSettings { Downscale=2, Steps=8 });
+                block.SetTexture(ShaderIds.VolCoverageMap, pv.StormLayer.Coverage);
+            }
+        }
+
+        internal static void ReleaseBuffers(CommandBuffer cb, PlanetView pv)
+        {
+            if (pv.ShaftStrength > 0f) cb.ReleaseTemporaryRT(ShaftMap);
+            if (!pv.PersistentCloudBuffer)
+            {
+                cb.ReleaseTemporaryRT(ShaderIds.VolBuffer0);
+                cb.ReleaseTemporaryRT(ShaderIds.VolBuffer1);
+            }
+            pv.CloudBuffer = false;
+        }
+    }
+}

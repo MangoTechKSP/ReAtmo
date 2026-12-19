@@ -1,0 +1,71 @@
+float4 _RE_Season;
+float4x4 _RW_ToLayer;
+float4 _RW_HeightX, _RW_HeightY, _RW_Thermal;
+float4 _RW_Centre, _RW_Bake, _RW_BakeEast, _RW_BakeNorth, _RW_PreviousEast, _RW_PreviousNorth;
+sampler2D _RW_Previous;
+
+float4 BakeStorm(FullscreenVaryings i):SV_Target
+{
+    float3 plane=(i.uv.x-0.5)*_RW_BakeEast.xyz+(i.uv.y-0.5)*_RW_BakeNorth.xyz;
+    float3 dir=normalize(mul((float3x3)_RW_ToLayer,_RW_Centre.xyz+plane));
+    float2 weather=LayerWeather(dir,0.55/_RW_Centre.w);
+    float cover=weather.x;
+    float optical=0;
+    if(cover>0.30)
+    {
+        float depth=_RV_Shell.y-_RV_Shell.x;
+        float r=_RV_Shell.x+depth*0.24;
+        optical+=Density(dir*r,r,0.30,float2(0.85,0),false,0)*0.34;
+        r+=depth*0.22;
+        optical+=Density(dir*r,r,0.35,float2(0.85,0),false,0)*0.39;
+        r+=depth*0.20;
+        optical+=Density(dir*r,r,0.45,float2(0.85,0),false,0)*0.57;
+    }
+    float cloudDepth=optical*_RV_Shell.w*_RW_Bake.w;
+    float rain=smoothstep(0.40,1.35,cloudDepth)*smoothstep(0.33,0.61,cover)*
+        smoothstep(1.15,3.3,_RW_Bake.w);
+    if (_RV_Morphology > 0)
+    {
+        float convective = smoothstep(0.38,0.81,weather.y);
+        float rainSheet = (1-smoothstep(0.08,0.32,weather.y))*smoothstep(0.63,0.92,cover);
+        rain *= _RV_Morphology > 1.5 ? 0 : max(convective, rainSheet*0.46);
+    }
+    float2 accumulated=0;
+    if(_RW_Bake.z>0)
+    {
+        float2 uv=float2(dot(plane,_RW_PreviousEast.xyz)+_RW_PreviousEast.w,
+                        dot(plane,_RW_PreviousNorth.xyz)+_RW_PreviousNorth.w);
+        if(all(uv>0) && all(uv<1)) accumulated=tex2Dlod(_RW_Previous,float4(uv,0,0)).gb;
+    }
+    float kelvin=_RW_Thermal.z>0 ? _RW_Thermal.z : 275-6*_RW_Bake.y;
+    if (_RE_Season.y>0.5)
+    {
+        // Winter follows the hemisphere tilted away from the sun. The same
+        // field is what an orbital camera reads, so the snow line moves with the year.
+        float lat=normalize(_RW_Centre.xyz+plane).y;
+        float seasonal=286-34*lat*lat+18*lat*_RE_Season.x;
+        kelvin=lerp(kelvin,seasonal,0.72);
+    }
+    if (_RW_Thermal.x>0)
+    {
+        float2 uv=float2(dot(plane,_RW_HeightX.xyz)+_RW_HeightX.w,dot(plane,_RW_HeightY.xyz)+_RW_HeightY.w);
+        float edge=max(abs(uv.x-0.5),abs(uv.y-0.5));
+        float terrain=tex2Dlod(_RV_Terrain,float4(saturate(uv),0,0)).r*16;
+        float local=1-smoothstep(0.37,0.49,edge);
+        kelvin-=(terrain-_RW_Thermal.y)*6.5*local;
+        float top=_RV_Shell.y-_RW_Centre.w;
+        rain*=1-local*smoothstep(top-0.45,top,terrain);
+    }
+    float snow=rain*saturate((275-kelvin)/6);
+    float liquid=rain-snow;
+    float sun=_RW_Thermal.w;
+    float melt=min(accumulated.y,_RW_Bake.x*(0.002+0.007*sun+0.006*liquid)
+        *smoothstep(272.4,277.4,kelvin));
+    // Melt becomes surface water. Rain wets the ground; snow leaves a thin
+    // damp film. After precipitation stops, warm sun evaporates that water.
+    float falling=liquid+snow;
+    float dry=(1-smoothstep(0.015,0.10,falling))*(0.0035+0.016*sun)*smoothstep(273.2,291,kelvin);
+    accumulated.x=saturate(accumulated.x+melt+_RW_Bake.x*(liquid*0.034+snow*0.003-dry));
+    accumulated.y=saturate(accumulated.y+_RW_Bake.x*snow*0.012-melt);
+    return float4(rain,accumulated,saturate(cloudDepth*0.38));
+}

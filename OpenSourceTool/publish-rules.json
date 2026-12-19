@@ -1,0 +1,107 @@
+{
+  "_说明": "开源白名单。source 是本地项目相对路径，target 是 GitHub 仓库相对路径；文件按原路径直接上传并覆盖仓库现有文件。GameData、Resources 以及压缩包、二进制、缓存、.state、Backups 由脚本硬性排除，不能通过修改本文件放行。",
+  "repositoryUrl": "https://github.com/MangoTechKSP/ReAtmo.git",
+  "branch": "main",
+  "authorName": "MangoTech",
+  "authorEmail": "msfs40@outlook.com",
+  "protectedPaths": [
+    "GameData",
+    "Resources"
+  ],
+  "stateDirectory": ".state",
+  "backupDirectory": "Backups",
+  "includes": [
+    {
+      "source": "Source/ReAtmo",
+      "target": "Source/ReAtmo"
+    },
+    {
+      "source": "Tools/ImportTest",
+      "target": "Tools/ImportTest"
+    },
+    {
+      "source": "UnityProject/Assets/ReAtmo",
+      "target": "UnityProject/Assets/ReAtmo"
+    },
+    {
+      "source": "UnityProject/Assets/ReAtmo.meta",
+      "target": "UnityProject/Assets/ReAtmo.meta"
+    },
+    {
+      "source": "UnityProject/Packages",
+      "target": "UnityProject/Packages"
+    },
+    {
+      "source": "UnityProject/ProjectSettings",
+      "target": "UnityProject/ProjectSettings"
+    },
+    {
+      "source": "build/build-shaders.ps1",
+      "target": "build/build-shaders.ps1"
+    },
+    {
+      "source": "build/deploy.ps1",
+      "target": "build/deploy.ps1"
+    },
+    {
+      "source": "build/package.ps1",
+      "target": "build/package.ps1"
+    },
+    {
+      "source": "build/prepare-earth-clouds.py",
+      "target": "build/prepare-earth-clouds.py"
+    },
+    {
+      "source": "build/test-render.ps1",
+      "target": "build/test-render.ps1"
+    },
+    {
+      "source": "build/vectorize-earth.py",
+      "target": "build/vectorize-earth.py"
+    },
+    {
+      "source": "build/visual-weather.md",
+      "target": "build/visual-weather.md"
+    },
+    {
+      "source": "build/tools",
+      "target": "build/tools"
+    },
+    {
+      "source": "LICENSE",
+      "target": "LICENSE"
+    },
+    {
+      "source": "Directory.Build.props",
+      "target": "Directory.Build.props"
+    },
+    {
+      "source": "OpenSourceTool",
+      "target": "OpenSourceTool",
+      "exclude": [
+        "README.md",
+        "THIRD_PARTY_NOTICES.md",
+        "LICENSES/**",
+        "templates/**",
+        "Backups/**",
+        ".state/**"
+      ]
+    },
+    {
+      "source": "OpenSourceTool/README.md",
+      "target": "README.md"
+    },
+    {
+      "source": "OpenSourceTool/THIRD_PARTY_NOTICES.md",
+      "target": "THIRD_PARTY_NOTICES.md"
+    },
+    {
+      "source": "OpenSourceTool/LICENSES",
+      "target": "LICENSES"
+    },
+    {
+      "source": "OpenSourceTool/templates/gitignore",
+      "target": ".gitignore"
+    }
+  ]
+}
