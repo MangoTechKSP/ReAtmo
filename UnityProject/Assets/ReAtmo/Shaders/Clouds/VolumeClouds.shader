@@ -126,6 +126,8 @@ Shader "ReAtmo/Clouds/Volume"
                 float4 distance : SV_Target1;
             };
 
+            float _RV_LayerSide;
+
             MarchOutput Frag(FullscreenVaryings i)
             {
                 PlanetRay ray = BuildPlanetRay(i);
@@ -177,6 +179,17 @@ Shader "ReAtmo/Clouds/Volume"
                     else startA = b1;
                 }
                 float limit = min(ray.surfaceT, _RV_March.w);
+                // Across the limb, near and far halves of nested shells have opposite draw orders.
+                if (_RV_LayerSide != 0)
+                {
+                    float tangent = max(0, -dot(ray.origin, ray.dir));
+                    if (_RV_LayerSide > 0) limit = min(limit, tangent);
+                    else
+                    {
+                        startA = max(startA, tangent);
+                        startB = max(startB, tangent);
+                    }
+                }
                 float lenA = max(min(endA, limit) - startA, 0.0);
                 float lenB = max(min(endB, limit) - startB, 0.0);
                 float span = lenA + lenB;

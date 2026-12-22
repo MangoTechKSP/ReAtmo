@@ -9,35 +9,46 @@ namespace ReAtmo.RenderCore
         public const int Side=48;
         public const double Tick=1.0/20;
         public int Quality { get; }
+        public int Range { get; }
+        public int Response { get; }
         public int Size => N;
-        public float Span => Side;
+        public float Span => Side * (1 << Range);
         public float Cell { get; }
         public double StepSeconds { get; }
         readonly int N;
         readonly float drag;
+        readonly float responseGain;
         readonly float[] sponge;
         Vector3[] state, scratch;
 
-        public ShallowWater(int quality=0)
+        public ShallowWater(int quality=0,int range=0,int response=0)
         {
-            Quality=Mathf.Clamp(quality,0,2);
-            N=Side+24*Quality;
+            Quality=Mathf.Clamp(quality,0,4);
+            Range=Mathf.Clamp(range,0,2);
+            Response=Mathf.Clamp(response,0,2);
+            responseGain=ResponseGain(Response);
+            int grid=Quality==0 ? Side : 72+24*Quality;
+            // Larger domains retain denser grids at each quality while bounding CPU work.
+            N=ExpandedGrid(grid,Range);
             Cell=Span/N;
-            StepSeconds=Tick*Side/N;
+            StepSeconds=Tick*Mathf.Min(1f,Cell);
             state=new Vector3[N*N];
             scratch=new Vector3[N*N];
-            // The simulation spans the same 48 m at 20/30/40 Hz. Scale
-            // dissipation with time so finer grids don't kill the wake.
-            drag=Mathf.Pow(0.9915f,Cell);
+            // Scale dissipation with time so finer grids don't kill the wake.
+            float stepScale=(float)(StepSeconds/Tick);
+            drag=Mathf.Pow(0.9915f,stepScale);
             sponge=new float[N*N];
             for(int j=1;j<N-1;j++)
             for(int i=1;i<N-1;i++)
             {
                 float edge=Cell*Mathf.Min(Mathf.Min(i,N-1-i),Mathf.Min(j,N-1-j));
                 float band=Mathf.Max(0,6-edge);
-                sponge[j*N+i]=Mathf.Pow(0.997f-0.011f*band*band,Cell);
+                sponge[j*N+i]=Mathf.Pow(0.997f-0.011f*band*band,stepScale);
             }
         }
+
+        internal static int ExpandedGrid(int grid,int range) => grid*(2+range)/2;
+        public static float ResponseGain(int response) => response<=0 ? 1f : response==1 ? 1.40f : 1.82f;
 
         public float Height(int x,int y) => state[y*N+x].x;
 
@@ -72,7 +83,7 @@ namespace ReAtmo.RenderCore
         public void Footprint(Vector2 centre,Vector2 forward,float radius,float aspect,float depth)
         {
             if(depth<=0 || radius<=0 || aspect<1) return;
-            depth=Mathf.Min(depth,0.54f);
+            depth=Mathf.Min(depth*responseGain,0.54f);
             forward=forward.sqrMagnitude>0.0001f ? forward.normalized : Vector2.up;
             float cells=radius/Cell;
             float length=cells*aspect;

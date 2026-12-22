@@ -100,13 +100,17 @@ Shader "ReAtmo/Atmosphere/Composite"
             if (skyPass)
             {
                 float3 up=normalize(ray.origin);
+                float eyeAltitude = ray.originRadius - _RA_Radii.x;
+                ray.originRadius = _RA_Radii.x + clamp(eyeAltitude,0.001,0.12);
+                ray.origin = up * ray.originRadius;
                 float az=(i.uv.x-0.5)*2*RA_PI, h=i.uv.y*i.uv.y;
                 ray.dir=up*h+(_RE_East.xyz*sin(az)+cross(up,_RE_East.xyz)*cos(az))*sqrt(saturate(1-h*h));
                 ray.surfaceT=1e20;
                 ray.hasSurface=false;
                 float4 xy=mul(_RE_Clip,float4(ray.dir,0));
                 float2 n=xy.xy/max(xy.w,0.001);
-                cloudVisibility=step(0.001,xy.w)*saturate((1-max(abs(n.x),abs(n.y)))*9);
+                cloudVisibility=step(0.001,xy.w)*saturate((1-max(abs(n.x),abs(n.y)))*9)
+                    *(1-smoothstep(0.12,1.2,eyeAltitude));
                 n.y*=_ProjectionParams.x*_RA_Flip.x;
                 #if UNITY_UV_STARTS_AT_TOP
                     n.y=-n.y;
@@ -157,14 +161,7 @@ Shader "ReAtmo/Atmosphere/Composite"
             bool cloudPending = cloud.a < 0.999;
             // Atmosphere jitter is independent of cloud reprojection.
             if (_RV_Enable.x > 0.5) jitter = lerp(0.5, jitter, 0.12);
-            float cloudDepth = 0.0;
-            shadow = VolumeGroundShadow(ray, cloudDepth);
-            // From orbit the air fills a surface shadow back in. Dim that
-            // column by the cloud optical depth, so a thin sheet only greys
-            // the ground and a thick deck stays dark. The cloud itself is
-            // added separately and keeps its own brightness.
-            float orbitalShade = _RV_Enable.y>0 && ray.hasSurface
-                ? cloudDepth*smoothstep(10,42,ray.originRadius-rg) : 0;
+            shadow = VolumeGroundShadow(ray);
             if (_RV_East.w > 0 && ray.hasSurface && ray.surfaceT < 24.0)
                 shadow *= 1-0.43*smoothstep(0.0,0.065,dot(normalize(ray.origin),_RA_SunDir.xyz))*
                     (1-TerrainLight(ray.dir * ray.surfaceT,hB));
@@ -245,13 +242,27 @@ Shader "ReAtmo/Atmosphere/Composite"
                 cloudLum += trans * cloud.rgb;
                 trans *= cloud.a;
             }
-            // Only the air seen past the cloud is shaded. A covered pixel
-            // keeps the cloud, and the haze in front of it, unchanged.
-            if (orbitalShade>0) lum *= 1.0-min(0.86,2.05*orbitalShade*saturate(cloud.a));
             // Apply the camera calibration to air alone. The cloud buffer
             // retains its own illumination and the underlying scene keeps its
             // exposure. Reflections use the display-referred calibration.
             lum *= _RA_SkyExposure.x * (!skyPass && _RA_Flags.w > 0.5 ? _RA_SkyExposure.y : 1.0);
+            if (_RA_SkyExposure.z > 0.5)
+            {
+                // Suppress the bright grazing ring along the menu model's silhouette.
+                float impact = length(tangentPoint);
+                lum *= lerp(0.32,1.0,smoothstep(0.001,0.046,abs(impact/rg-1.0)));
+            }
+            else
+            {
+                // Ozone absorbs green along grazing limb paths, which can turn
+                // the band between blue sky and the warm horizon violet. Keep
+                // green at least a fixed share of the strongest channel; the
+                // floor only triggers where green is actually depleted.
+                float highAir = smoothstep(0.7, 5.0, hMin) * smoothstep(-0.21, 0.04,
+                    dot(ray.origin / ray.originRadius, _RA_SunDir.xyz));
+                float gFloor = max(0.97 * min(lum.r, lum.b), 0.58 * max(lum.r, lum.b));
+                lum.g = lerp(lum.g, max(lum.g, gFloor), highAir);
+            }
             lum += cloudLum;
 
             // Long oblique light paths preferentially lose short wavelengths.

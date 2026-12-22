@@ -149,7 +149,8 @@ namespace ReAtmo.Rendering
                 pv.UseMeshSurface = UsesMirageScaledSurface(b.ScaledRenderer, cam);
                 pv.UseDepth = pv.UseMeshSurface;
                 var scaledEnv = FeatureRegistry.Get<EnvironmentFeature>();
-                if (scaledEnv != null && scaledEnv.IsRunning && b.AuroraOnly == null)
+                if (!localDrawsMain && b.Body == rc.Frame.MainBody &&
+                    scaledEnv != null && scaledEnv.IsRunning && b.AuroraOnly == null)
                 {
                     try { scaledEnv.Populate(pv, b.Body, a, (Vector3)camLocal); }
                     catch (System.Exception ex) { scaledEnv.Faulted=true; Log.Exception("environment",ex); }

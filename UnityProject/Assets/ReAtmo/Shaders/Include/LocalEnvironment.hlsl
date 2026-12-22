@@ -392,7 +392,7 @@ void ApplyEnvironment(FullscreenVaryings i,inout float3 scene,inout float3 lum,i
     float waterT=eye<0 ? (b>0 ? -c/(b+root) : root-b) :
         (disc>=0 && b<0 ? c/max(-b+root,1e-7) : 1e20);
     bool submerged=exposed && eye<0;
-    UNITY_BRANCH if(exposed && abs(eye)<0.19)
+    UNITY_BRANCH if(exposed && abs(eye)<0.045)
         waterT=IntersectSea(ray,up,east,north,eye,waterT,submerged);
     UNITY_BRANCH if(submerged)
     {
@@ -430,13 +430,14 @@ void ApplyEnvironment(FullscreenVaryings i,inout float3 scene,inout float3 lum,i
     float3 sky=lerp(float3(0.44,0.61,0.79),float3(0.34,0.38,0.43),storm)*(sun*0.83+0.07);
     float clock=_RE_Surface.w;
     ApplyAirOptics(i,ray,up,sun,surfaceAltitude,precipDepth,scene,lum,trans);
-    if(ray.hasSurface && (waveHit || (ray.surfaceT < 22 && ray.surfaceT > 0.0004)))
+    if(ray.hasSurface && (waveHit || (_RE_Surface.x>0.0 && waterT < 1e19) ||
+                          (ray.surfaceT < 22 && ray.surfaceT > 0.0004)))
     {
         float slope=abs(dot(normal,up));
-        float alt=length(ray.origin+off)-_RA_Radii.x;
+        float alt=ray.geometry ? length(ray.origin+ray.dir*ray.sceneT)-_RA_Radii.x : 1e6;
         float sea = exposed ? (waveHit ? 1 : 0) :
-            _RE_Surface.x * (1-smoothstep(0.00045,0.0018,abs(alt)))
-            * (1-smoothstep(6,22,ray.surfaceT)) * smoothstep(-0.006,-0.002,ray.sceneT-waterT);
+            _RE_Surface.x * (1-smoothstep(0.0009,0.0045,abs(alt)))
+            * smoothstep(-0.006,-0.002,ray.sceneT-waterT);
         float4 localFluid=PatchAt(off,east,north);
         float ripple=localFluid.x;
         float2 wakeSlope=localFluid.yz;
@@ -449,6 +450,7 @@ void ApplyEnvironment(FullscreenVaryings i,inout float3 scene,inout float3 lum,i
         float fresnel=0.022+0.978*pow(grazing,5);
         UNITY_BRANCH if(sea>0.001)
         {
+            off=ray.dir*ray.surfaceT;
             float incidence=max(0.012,abs(dot(ray.dir,up)));
             float2 wavesAt=OceanPlane(off,east,north);
             float2 planarDir=float2(dot(ray.dir,east),dot(ray.dir,north));
@@ -479,6 +481,7 @@ void ApplyEnvironment(FullscreenVaryings i,inout float3 scene,inout float3 lum,i
             float projectedFootprint = footprint * rsqrt(incidence);
             float unresolved = smoothstep(0.22, 3.5, projectedFootprint);
             float4 spectrum = 0;
+            plane=_RE_Origin.xy+OceanPlane(off,east,north);
             float2 grad = WindSlope(plane, projectedFootprint, rain) - slopeSea;
             UNITY_BRANCH if (_RE_SpectralOcean > 0.5)
             {
@@ -490,7 +493,8 @@ void ApplyEnvironment(FullscreenVaryings i,inout float3 scene,inout float3 lum,i
             float4 trail=SampleWaterTrail(off);
             float3 trailNormal=_RE_TrailEast*trail.y+_RE_TrailNorth*trail.z;
             grad-=float2(dot(trailNormal,east),dot(trailNormal,north));
-            float3 n=normalize(up+east*grad.x+north*grad.y);
+            float3 hitUp=normalize(ray.origin+off);
+            float3 n=normalize(hitUp+east*grad.x+north*grad.y);
             float3 r=reflect(ray.dir,n);
             float grazingWave=1-saturate(-dot(n,ray.dir));
             float F=0.021+0.979*pow(grazingWave,5);
@@ -498,7 +502,7 @@ void ApplyEnvironment(FullscreenVaryings i,inout float3 scene,inout float3 lum,i
             float openSky = smoothstep(-0.075,0.055,dot(r,up));
             F *= lerp(0.82,1.0,openSky);
             float3 refl=ReflectedSky(r,up,east,north);
-            float3 soft=ReflectedSky(reflect(ray.dir,up),up,east,north);
+            float3 soft=ReflectedSky(reflect(ray.dir,hitUp),up,east,north);
             // Both views already contain atmospheric reddening. Keep the
             // reflected hue, including at sunset and under a passing cloud.
             float3 skyLight=TargetToLinear(soft);
@@ -520,7 +524,6 @@ void ApplyEnvironment(FullscreenVaryings i,inout float3 scene,inout float3 lum,i
                 refl=refl*(1-mirror.a*edge)+mirror.rgb*edge;
             }
             float micro=unresolved;
-            float3 hitUp=normalize(ray.origin+off);
             float solar=dot(hitUp,_RA_SunDir.xyz);
             float directSun=smoothstep(0.0,0.020,solar)*TerrainLight(off,0.003);
             float windRoughness=saturate(length(_RE_Sea.zw)/18.0);
@@ -529,10 +532,12 @@ void ApplyEnvironment(FullscreenVaryings i,inout float3 scene,inout float3 lum,i
             float3 tint=skyLight/max(0.035,max(skyLight.r,max(skyLight.g,skyLight.b)));
             float3 warm=lerp(1.0,tint,0.10+0.82*dusk);
             float3 halfVector = normalize(_RA_SunDir.xyz-ray.dir);
-            float3 glintNormal = normalize(lerp(n,up,0.75*unresolved));
+            float3 glintNormal = normalize(lerp(n,hitUp,0.75*unresolved));
             float glint = pow(saturate(dot(glintNormal,halfVector)),lerp(1300,72,micro));
-            float glitter = pow(saturate(dot(up,halfVector)),39);
-            float shapedLight = glint*lerp(1.85,0.46,micro)+glitter*lerp(0.041,0.137,micro);
+            float glitter = pow(saturate(dot(hitUp,halfVector)),39);
+            float broadGlint = lerp(0.82,1.18,tex2Dlod(_RE_Waves,
+                float4((plane-_RE_Drift.xy)/2048.0,0,max(2,log2(max(1,footprint*0.25))))).z);
+            float shapedLight = glint*lerp(1.85,0.46,micro)+glitter*lerp(0.041,0.137,micro)*broadGlint;
             float facetLight = WaterSpecular(n,-ray.dir,_RA_SunDir.xyz,roughness);
             float3 sunSpec = (1.0-storm)*directSun*warm*lerp(shapedLight,facetLight,0.23);
             float crest=saturate(0.38+dot(n-up,_RA_SunDir.xyz)*1.7+0.7*grad.y);
@@ -549,10 +554,10 @@ void ApplyEnvironment(FullscreenVaryings i,inout float3 scene,inout float3 lum,i
                         bottom=lerp(encoded*encoded*310.0,150.0,smoothstep(0.36,0.48,mapEdge));
                 }
             }
-            if(ray.geometry && ray.sceneT>waterT+0.003 && ray.sceneT<waterT+0.45)
+            if(ray.geometry && waterT<1.5 && ray.sceneT>waterT+0.003 && ray.sceneT<waterT+0.45)
             {
                 float visibleDepth=max(0,_RA_Radii.x-length(ray.origin+ray.dir*ray.sceneT))*1000;
-                if(visibleDepth>0.2) bottom=min(bottom,visibleDepth);
+                if(visibleDepth>0.2) bottom=lerp(min(bottom,visibleDepth),bottom,smoothstep(0.5,1.5,waterT));
             }
             // The colour of the bed is visible through short paths. Red is
             // extinguished before blue/green; the deep-water term takes over

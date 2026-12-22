@@ -7,12 +7,13 @@ namespace ReAtmo.RenderCore
     public sealed class WaterTrail
     {
         const int Capacity=80;
-        const float Span=256;
+        public float Span => 256 * (1 << Range);
         int Side;
         float Cell;
         public int Quality { get; private set; }
+        public int Range { get; private set; }
         public int Size => Side;
-        public int RefreshHz => 12+6*Quality;
+        public int RefreshHz => Quality==0 ? 12 : 20+4*Quality;
         struct Knot
         {
             public Vector3 Point, Forward, Drift;
@@ -35,12 +36,14 @@ namespace ReAtmo.RenderCore
 
         public WaterTrail(int quality=0) { Configure(quality); }
 
-        public void Configure(int quality)
+        public void Configure(int quality,int range=0)
         {
-            quality=Mathf.Clamp(quality,0,2);
-            if(Side!=0 && Quality==quality) return;
+            quality=Mathf.Clamp(quality,0,4);
+            range=Mathf.Clamp(range,0,2);
+            if(Side!=0 && Quality==quality && Range==range) return;
             Quality=quality;
-            Side=128+64*quality;
+            Range=range;
+            Side=ShallowWater.ExpandedGrid(quality==0 ? 128 : 224+32*quality,Range);
             Cell=Span/Side;
             // Keep the body-space packets alive across a quality change.
             ReleaseMap();

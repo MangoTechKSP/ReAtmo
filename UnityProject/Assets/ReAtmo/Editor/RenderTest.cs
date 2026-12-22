@@ -450,6 +450,9 @@ namespace ReAtmo.EditorTools
             ground.transform.position=Vector3.down*20;
             Ground("plan-sea-waves-grazing-a",only,cam,sun,115,-7,12,9,57,true,false);
             Ground("plan-sea-waves-grazing-b",only,cam,sun,115,-7,12,9,57,true,false);
+            ground.SetActive(false);
+            Ground("plan-sea-waves-high",only,cam,sun,30000,-22,0,22,60,true,false);
+            ground.SetActive(true);
             post.SetActive(false);
             Ground("plan-air-wash",only,cam,sun,9,-13,11,36,58,true,true);
             Ground("plan-ship-foam",only,cam,sun,17,-15,11,36,58,true,true);
@@ -521,7 +524,7 @@ namespace ReAtmo.EditorTools
                 postMaterial.SetColor("_EmissionColor",new Color(0.66f,0.045f,0.013f));
                 post.transform.position=new Vector3(0,-2,12);
                 post.transform.localScale=new Vector3(2,11,2);
-                for(int q=0;q<3;q++)
+                for(int q=0;q<5;q++)
                 {
                     var tank=new ShallowWater(q);
                     int n=tank.Size, mid=n/2;
@@ -536,6 +539,21 @@ namespace ReAtmo.EditorTools
                     }
                     if(float.IsNaN(peak) || peak<0.005f || peak>0.6f) throw new Exception("Water propagation "+peak);
                     Debug.Log("[ReAtmoTest] water grid "+n+" @ "+Math.Round(1/tank.StepSeconds)+" Hz: 7 m peak="+peak);
+                }
+                float previousResponse=0;
+                var trail=new WaterTrail(1);
+                for(int range=0;range<3;range++)
+                {
+                    var tank=new ShallowWater(1,range,range);
+                    trail.Configure(1,range);
+                    float span=1<<range;
+                    if(tank.Span!=48*span || trail.Span!=256*span)
+                        throw new Exception("Unexpected water area");
+                    int mid=tank.Size/2;
+                    tank.Footprint(new Vector2(mid,mid),Vector2.up,4,1,0.21f);
+                    float response=-tank.Height(mid,mid);
+                    if(response<=previousResponse) throw new Exception("Water response did not increase");
+                    previousResponse=response;
                 }
                 var fluid=new ShallowWater();
                 fluid.Downwash(new Vector2(24,24),Vector2.up,5,1);

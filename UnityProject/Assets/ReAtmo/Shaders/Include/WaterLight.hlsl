@@ -1,5 +1,5 @@
 // Absorption + out-scattering per metre in clear coastal water (linear RGB).
-static const float3 waterLoss=float3(0.172,0.049,0.024);
+static const float3 waterLoss=float3(0.086,0.028,0.017);
 
 float3 WaterTransmission(float3 source, float3 deep, float metres, float turbidity)
 {
@@ -112,8 +112,9 @@ float3 ThroughWater(PlanetRay ray,float3 off,float3 up,float3 transmitted,float3
                     float3 deep,float3 bed,float bedPath,float3 east,float3 north,float sun,float turbidity)
 {
     float direct=(ray.sceneT-ray.surfaceT)*1000;
-    float3 endpoint=ray.dir*min(ray.sceneT,0.5);
-    bool hasBed=ray.geometry && direct>0.035 && direct<155 &&
+    float3 endpoint=ray.dir*min(ray.sceneT,ray.surfaceT+0.155);
+    float visibility=(1-smoothstep(0.16,0.55,ray.surfaceT))*(1-smoothstep(55,155,direct));
+    bool hasBed=visibility>0 && ray.geometry && direct>0.035 && direct<155 &&
         SeaAltitude(endpoint,up,_RA_Radii.x,_RE_Origin.z*0.001)<-0.05;
     if (!hasBed) return WaterTransmission(bed,deep,bedPath,turbidity);
 
@@ -151,5 +152,6 @@ float3 ThroughWater(PlanetRay ray,float3 off,float3 up,float3 transmitted,float3
         float focus=FocusedLight(_RE_Origin.xy+OceanPlane(intercept,east,north));
         source*=1+(focus-1)*sun*smoothstep(0,0.5,depth)*(1-smoothstep(12,32,path));
     }
-    return WaterTransmission(source,deep,path,turbidity);
+    return lerp(WaterTransmission(bed,deep,bedPath,turbidity),
+        WaterTransmission(source,deep,path,turbidity),visibility);
 }

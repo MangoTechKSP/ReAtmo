@@ -647,7 +647,8 @@ float VolumeGroundShadow(PlanetRay ray, out float graded)
     float muSun = dot(surface, _RA_SunDir.xyz) / radius;
     if (radius >= _RV_Shell.y || muSun <= 0.02) return 1.0;
 
-    float strength=_RV_Light.w*smoothstep(0.02,0.2,muSun);
+    float strength=_RV_Light.w*smoothstep(0.02,0.2,muSun) *
+        lerp(1.0,0.55,smoothstep(12,110,ray.surfaceT));
     float cached=0, blend=0;
     if (_RV_Enable.z > 0.01 && radius < _RV_Shell.x)
     {

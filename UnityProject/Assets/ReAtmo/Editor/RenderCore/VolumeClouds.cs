@@ -192,6 +192,8 @@ namespace ReAtmo.RenderCore
             if (aAbove != bAbove) return aAbove ? -1 : 1;
             return aAbove ? b.BottomKm.CompareTo(a.BottomKm) : a.BottomKm.CompareTo(b.BottomKm);
         };
+        private static readonly System.Comparison<VolumeCloudLayer> ByBase =
+            (a, b) => a.BottomKm.CompareTo(b.BottomKm);
 
         public static double Phase(FlatCloudLayer layer, double time)
         {
@@ -401,7 +403,11 @@ namespace ReAtmo.RenderCore
                 if (pv.Volumes[i].CoverageReady) scratch.Add(pv.Volumes[i]);
             if (scratch.Count == 0) return false;
             sortAltitude = pv.CameraPosKm.magnitude - pv.RadiusKm;
-            scratch.Sort(FarToNear);
+            scratch.Sort(ByBase);
+            bool splitShells = scratch.Count > 1;
+            for (int i = 1; i < scratch.Count && splitShells; i++)
+                splitShells = scratch[i-1].BottomKm + scratch[i-1].ThicknessKm <= scratch[i].BottomKm;
+            if (!splitShells) scratch.Sort(FarToNear);
             foreach(var l in scratch)
                 PrepareTile(cb,material,pv,l,l.Flat.WeatherTypes ?
                     (vs.WeatherSize == 16384 || vs.WeatherSize == 32768 ? vs.WeatherSize : 65536) : vs.CoverageSize);
@@ -427,20 +433,25 @@ namespace ReAtmo.RenderCore
             }
             cb.SetRenderTarget(targets, targets[0]);
             cb.ClearRenderTarget(false, true, new Color(0f, 0f, 0f, 1f));
-            for (int i = 0; i < scratch.Count; i++)
+            int count = scratch.Count;
+            for (int i = 0; i < (splitShells ? 2*count : count); i++)
             {
+                bool back = i < count;
+                var layer = scratch[!splitShells ? i : back ? count-1-i : i-count];
+                if (splitShells && !back && sortAltitude < layer.BottomKm) continue;
                 if (i > 0) PlanetPasses.FillCommon(pv, cam, s);
                 // FillCommon clears the block, so the near-hair flag has to
                 // be written again for every layer.
                 block.SetVector(ShaderIds.VolEnable, new Vector4(0f, 0f, 0f, vs.NearDetail ? 1f : 0f));
                 // The buffers are coarser than the screen, so one of their pixels spans a wider angle.
                 block.SetVector(ShaderIds.March, new Vector4(s.Steps, Mathf.Clamp01(s.Jitter), PlanetPasses.PixelAngle(cam) * scale, 0f));
-                FillLayer(block, pv, scratch[i], vs);
+                FillLayer(block, pv, layer, vs);
+                block.SetFloat("_RV_LayerSide", splitShells ? (back ? -1f : 1f) : 0f);
                 // One lookup through the nearest overlying deck. Independent
                 // of camera sort order (also works above both layers).
                 VolumeCloudLayer upper = null;
                 foreach (var other in scratch)
-                    if (other.BottomKm > scratch[i].BottomKm && other.ShadowStrength > 0 &&
+                    if (other.BottomKm > layer.BottomKm && other.ShadowStrength > 0 &&
                         (upper == null || other.BottomKm < upper.BottomKm)) upper = other;
                 block.SetVector("_RV_Upper", upper == null ? Vector4.zero :
                     new Vector4(pv.RadiusKm + upper.Flat.AltitudeKm, upper.Flat.Coverage,

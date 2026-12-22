@@ -19,10 +19,12 @@ namespace ReAtmo
             if(map!=null) Object.Destroy(map);
             map=null;fluid=null;colors=null;vessel=null;
         }
-        public void Update(PlanetView pv,Vessel craft,Vector3 offset,Vector3 up,EngineWind engines,Vector4 pressure,int quality)
+        public void Update(PlanetView pv,Vessel craft,Vector3 offset,Vector3 up,EngineWind engines,Vector4 pressure,
+            int quality,int range,int response)
         {
             Vector3 x=pv.WaterEast,y=Vector3.Cross(up,x);
-            if(vessel!=craft || (fluid!=null && fluid.Quality!=quality)) Clear();
+            if(vessel!=craft || (fluid!=null &&
+                (fluid.Quality!=quality || fluid.Range!=range || fluid.Response!=response))) Clear();
             Vector3 v=craft.srf_velocity;
             if(pressure.w>0 || engines!=null || v.sqrMagnitude>0.0025f) lastActive=pv.Time;
             else if(map==null || pv.Time<lastActive || pv.Time-lastActive>5)
@@ -33,7 +35,7 @@ namespace ReAtmo
             bool fresh=map==null;
             if(fresh)
             {
-                fluid=new ShallowWater(quality);
+                fluid=new ShallowWater(quality,range,response);
                 map=new Texture2D(fluid.Size,fluid.Size,TextureFormat.RGBA32,false,true)
                 {
                     name="ReAtmo shallow water",wrapMode=TextureWrapMode.Clamp,
@@ -49,13 +51,13 @@ namespace ReAtmo
             if(fresh || dt+1e-6>=tick || dt<0)
             {
                 // Bound work on a hitch or warp. Never stretch the solver dt.
-                if(dt>=6*tick || dt<0)
+                if(dt>=0.25 || dt<0)
                 {
                     fluid.Shift(fluid.Size,fluid.Size);
                     dt=0; lastStep=pv.Time;
                     travel=Vector2.zero;
                 }
-                int steps=Mathf.Min(5,(int)((dt+1e-6)/tick));
+                int steps=Mathf.Min(8,(int)((dt+1e-6)/tick));
                 lastStep=System.Math.Min(pv.Time,lastStep+steps*tick);
                 float g=(float)(craft.mainBody.gravParameter/(craft.mainBody.Radius*craft.mainBody.Radius));
                 var along=velocity.normalized;

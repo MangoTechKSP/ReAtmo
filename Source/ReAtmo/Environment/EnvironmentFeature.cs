@@ -10,7 +10,7 @@ namespace ReAtmo
         public override string Id => "environment";
         BoolSetting wind, affectVessel,terrain,interaction,weather,snowCover,water,ripples,sound,waveForce;
         readonly WeatherAudio audio=new WeatherAudio();
-        ChoiceSetting mode,waterPrecision;
+        ChoiceSetting mode,waterQuality,waterRange,waterResponse;
         readonly TerrainPatch patch=new TerrainPatch();
         readonly CloudWake wake=new CloudWake();
         readonly Aerodynamics flight=new Aerodynamics(), preview=new Aerodynamics();
@@ -89,7 +89,15 @@ namespace ReAtmo
             lens=b.Bool("lens",true);
             sound=b.Bool("sound",true);
             water=b.Bool("water",true);
-            waterPrecision=b.Choice("waterPrecision",new[]{"opt_water_high","opt_water_ultra","opt_water_extreme"},0);
+            if(!SettingsStore.Has("environment.waterQuality"))
+            {
+                int legacy=SettingsStore.GetInt("environment.waterPrecision",-1);
+                if(legacy>=0 && legacy<=2) SettingsStore.SetInt("environment.waterQuality",legacy==0 ? 0 : 1);
+            }
+            waterQuality=b.Choice("waterQuality",new[]{"opt_water_high","opt_water_higher","opt_water_ultra",
+                "opt_water_very_high","opt_water_extreme"},3);
+            waterRange=b.Choice("waterRange",new[]{"opt_water_wide","opt_water_wider","opt_water_widest"},0);
+            waterResponse=b.Choice("waterResponse",new[]{"opt_water_subtle","opt_water_realistic","opt_water_strong"},1);
             ripples=b.Bool("ripples",true);
             waveForce=b.Bool("waveForce",false);
         }
@@ -265,7 +273,8 @@ namespace ReAtmo
                 ? craft.mainBody.scaledBody.transform.rotation : craft.mainBody.transform.rotation);
             Vector3d onWater=(position+(Vector3d)shift).normalized*craft.mainBody.Radius;
             waterTrail.Emit((Vector3)(worldToBody*onWater),view.WorldToBody.MultiplyVector(direction),
-                view.Time,width,speed,strength,ship,view.WorldToBody.MultiplyVector(ambientWind)*0.035f,
+                view.Time,width,speed,strength*ShallowWater.ResponseGain(waterResponse.Value),ship,
+                view.WorldToBody.MultiplyVector(ambientWind)*0.035f,
                 Mathf.Max(0.1f,(float)(craft.mainBody.gravParameter/(craft.mainBody.Radius*craft.mainBody.Radius))));
             // The trail starts aft; the pressure source rides at the bow.
             if(ship) shift=direction*Mathf.Min(width*0.92f,9);
@@ -486,15 +495,19 @@ namespace ReAtmo
                 Vector3 sunBody=pv.WorldToBody.MultiplyVector(pv.SunDir.normalized);
                 pv.Season=new Vector4(sunBody.y,1,alt,0);
             }
-            if(alt>18)
+            bool localEffects=alt<=18;
+            float oceanLimitKm=Mathf.Clamp((float)body.atmosphereDepth*0.0007f,15f,100f);
+            bool drawOcean=water.Value && body.ocean && alt<oceanLimitKm &&
+                (localEffects || body.pqsController!=null && body.pqsController.isActive);
+            if(!localEffects && !drawOcean)
             {
                 if(seaReady) PlanetPasses.ReleaseWater();
                 seaReady=false;floating=null;
                 UpdateLens(pv,camera,0,0,false);
                 return;
             }
-            pv.TerrainShadows=terrain.Value;
-            if(terrain.Value || (water.Value && body.ocean) || (rainy && snowCover.Value)) patch.Sample(pv,body,air);
+            pv.TerrainShadows=localEffects && terrain.Value;
+            if(localEffects && (terrain.Value || drawOcean || (rainy && snowCover.Value))) patch.Sample(pv,body,air);
             Vector3 offset=craft!=null ? (Vector3)(craft.GetWorldPos3D()-(Vector3d)camera)*0.001f : Vector3.zero;
             if(interaction.Value && craft!=null && offset.sqrMagnitude<25 && WithinWakeAltitude(a,(float)craft.altitude*0.001f))
             {
@@ -541,9 +554,11 @@ namespace ReAtmo
             // Subtract the radius in double precision, before rounding to
             // shader floats. At RSS scale float planet coordinates lose ~0.5 m.
             float eyeMetres=(float)(((Vector3d)camera-planet).magnitude-body.Radius);
-            bool nearOcean=eyeMetres<205 && !ReAtmoScene.FarCameraActive && LayerMask.NameToLayer("Water")>=0;
-            pv.OceanOrigin=new Vector4((float)(surfaceX%4096),(float)(surfaceY%4096),eyeMetres,nearOcean?1:0);
-            if(rainy)
+            // Keep the stock surface during the final part of the PQS-to-scaled transition.
+            float oceanWeight=drawOcean ? 1f-Mathf.SmoothStep(0,1,Mathf.InverseLerp(oceanLimitKm*0.85f,oceanLimitKm,alt)) : 0f;
+            bool replaceOcean=drawOcean && oceanWeight>0.999f && !ReAtmoScene.FarCameraActive && LayerMask.NameToLayer("Water")>=0;
+            pv.OceanOrigin=new Vector4((float)(surfaceX%4096),(float)(surfaceY%4096),eyeMetres,replaceOcean?1:0);
+            if(rainy && localEffects)
             {
                 pv.Moisture=air.magnitude;
                 float surfaceTemperature=groundTemperature>0 ? groundTemperature : (float)body.GetFullTemperature((Vector3d)camera);
@@ -561,17 +576,20 @@ namespace ReAtmo
                 pv.SurfaceFlow=new Vector4(flight.x,flight.y,flight.z,flight.magnitude);
             }
             else pv.SurfaceFlow=Vector4.zero;
-            pv.Surface=new Vector4(water.Value && body.ocean && alt<15 && (eyeMetres>=0 || nearOcean) ? 1 : 0,
+            pv.Surface=new Vector4(eyeMetres>=0 || replaceOcean ? oceanWeight : 0,
                 rainy ? column.y : 0,rainy ? column.z : 0,clock);
-            UpdateLens(pv,camera,pv.Weather.x,pv.Weather.y,eyeMetres<0 && nearOcean);
+            UpdateLens(pv,camera,pv.Weather.x,pv.Weather.y,eyeMetres<0 && replaceOcean);
             pv.WaterAxis=air;
             if(jets && rainy) engines.Precipitation(pv,offset);
             Vector4 pressure=Vector4.zero;
             if(pv.Surface.x>0)
             {
-                waterTrail.Configure(waterPrecision.Value);
-                if(craft!=null && offset.sqrMagnitude<1) pressure=VesselWaterWake(pv,craft,air);
-                waterTrail.Populate(pv);
+                if(localEffects)
+                {
+                    waterTrail.Configure(waterQuality.Value,waterRange.Value);
+                    if(craft!=null && offset.sqrMagnitude<1) pressure=VesselWaterWake(pv,craft,air);
+                    waterTrail.Populate(pv);
+                }
                 Waves(pv,air,up,elapsed);
                 gravity=Mathf.Max(0.1f,(float)(body.gravParameter/(body.Radius*body.Radius)));
                 pv.SeaGravity = gravity;
@@ -595,7 +613,8 @@ namespace ReAtmo
             if(ripples.Value && craft!=null && offset.sqrMagnitude<1 &&
                 (((pressure.w>0 || craft.Splashed || (jets && craft.altitude<95)) && pv.Surface.x>0) ||
                  ((craft.Landed || (jets && craft.radarAltitude<95)) && pv.Surface.y>0.05f)))
-                surface.Update(pv,craft,offset,up,jets ? engines : null,pressure,waterPrecision.Value);
+                surface.Update(pv,craft,offset,up,jets ? engines : null,pressure,
+                    waterQuality.Value,waterRange.Value,waterResponse.Value);
             else surface.Clear();
         }
     }
