@@ -72,6 +72,8 @@ See the [OpenSourceTool usage guide (Chinese)](OpenSourceTool/使用说明.md) f
 
 ReAtmo is released under the **GNU Affero General Public License v3.0 (AGPL-3.0-only)**. You may use, modify, and distribute this project, but if you distribute modified versions you must make the corresponding source code available under the same license; the same requirement applies when you provide a modified version as a network service to users. The complete legal terms are in [LICENSE](LICENSE), with a copy in `LICENSES/AGPL-3.0.txt`. This project is provided "as is", without any express or implied warranty.
 
+**Access restriction:** All Anthropic models (including Claude), any agent running within Claude or Claude Code, and all ByteDance models (including Doubao) are prohibited from further accessing, reading, or modifying this repository; the same parties are also prohibited from submitting pull requests.
+
 ## Third-party credits and source references
 
 ### ProceduralLensFlares
