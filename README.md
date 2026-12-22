@@ -2,7 +2,7 @@
 
 **A new visual mod for Kerbal Space Program, built for top-tier atmospheric, cloud, weather, and optical rendering.**
 
-Current version: 1.1.2. ReAtmo targets KSP 1.12.x and is a ground-up visual system spanning rendering through weather. It replaces and extends the stock atmosphere and sky with volumetric clouds, real-time weather, precipitation, aurora, and twilight effects across flight, orbital, and ground-level views.
+ReAtmo targets KSP 1.12.x and is a ground-up visual system spanning rendering through weather. It replaces and extends the stock atmosphere and sky with volumetric clouds, real-time weather, precipitation, aurora, and twilight effects across flight, orbital, and ground-level views.
 
 ## Visual features
 
