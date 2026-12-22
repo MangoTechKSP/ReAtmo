@@ -327,6 +327,13 @@ namespace ReAtmo.EditorTools
             {
                 pv.UseDepth = true;
                 pv.AtmosphereFrame = Matrix4x4.Scale(new Vector3(1f, 1f / 0.86f, 1f));
+                pv.RestoreMenuDaylight = name == "sol-scatter-menu-hdr";
+            }
+            if (name.StartsWith("sol-scatter-mesh-"))
+            {
+                cam.depthTextureMode |= DepthTextureMode.Depth;
+                pv.UseDepth = true;
+                pv.UseMeshSurface = name == "sol-scatter-mesh-depth";
             }
             if(name=="orbit-mask")
             {
@@ -441,6 +448,8 @@ namespace ReAtmo.EditorTools
             Ground("plan-sea-waves",only,cam,sun,2,-4,22,4,57,true,true);
             Ground("plan-sea-waves-aerial",only,cam,sun,64,-39,-23,35,65,true,false);
             ground.transform.position=Vector3.down*20;
+            Ground("plan-sea-waves-grazing-a",only,cam,sun,115,-7,12,9,57,true,false);
+            Ground("plan-sea-waves-grazing-b",only,cam,sun,115,-7,12,9,57,true,false);
             post.SetActive(false);
             Ground("plan-air-wash",only,cam,sun,9,-13,11,36,58,true,true);
             Ground("plan-ship-foam",only,cam,sun,17,-15,11,36,58,true,true);
@@ -1013,7 +1022,8 @@ namespace ReAtmo.EditorTools
                 luts.Release();
                 luts = new AtmosphereLuts();
                 luts.Build(lutMaterial, medium);
-                SetupWeather(name);
+                if (!only.StartsWith("sol-scatter", StringComparison.OrdinalIgnoreCase))
+                    SetupWeather(name);
                 mat.color = surface;
                 planet.SetActive(true);
                 planet.transform.localScale = Vector3.one * radius / 3f;
@@ -1028,19 +1038,35 @@ namespace ReAtmo.EditorTools
                         Vector3 originalScale = planet.transform.localScale;
                         planet.transform.localScale = Vector3.Scale(originalScale, new Vector3(1, 0.86f, 1));
                         float sky = medium.SkyGain, hdr = medium.HdrSkyGain;
+                        Orbit("sol-scatter-menu-control-hdr", only, cam, light, planet, 6f,
+                            1.63f, 9f, 52f, 17f, Vector3.zero, 68f, true, true);
+                        Orbit("sol-scatter-menu-hdr", only, cam, light, planet, 6f,
+                            1.63f, 9f, 52f, 17f, Vector3.zero, 68f, true, true);
                         Orbit("sol-scatter-menu-ldr", only, cam, light, planet, 6f,
                             1.63f, 9f, 52f, 17f, Vector3.zero, 68f, true, true);
                         medium.SkyGain = 1;
                         Orbit("sol-scatter-menu-before-ldr", only, cam, light, planet, 6f,
                             1.63f, 9f, 52f, 17f, Vector3.zero, 68f, true, true);
+                        medium.SkyGain = sky;
+                        planet.transform.localScale = originalScale * 0.998f;
+                        Orbit("sol-scatter-mesh-sphere", only, cam, light, planet, 6f,
+                            1.63f, 9f, 52f, 17f, Vector3.zero, 68f, true, false);
+                        Orbit("sol-scatter-mesh-depth", only, cam, light, planet, 6f,
+                            1.63f, 9f, 52f, 17f, Vector3.zero, 68f, true, false);
                         planet.transform.localScale = originalScale;
                         planet.SetActive(false);
+                        medium.SkyGain = 1;
                         medium.HdrSkyGain = 1;
                         Ground("sol-scatter-flight-before-hdr", only, cam, light, 4300, 7, 41, 15, 64, true, false);
                         medium.SkyGain = sky;
                         medium.HdrSkyGain = hdr;
                         Ground("sol-scatter-flight-hdr", only, cam, light, 4300, 7, 41, 15, 64, true, false);
                         Ground("sol-scatter-flight-ldr", only, cam, light, 4300, 7, 41, 15, 64, true, false);
+                        volumetric = true;
+                        Ground("sol-scatter-flight-cloud-legacy-hdr", only, cam, light, 6200, -19, 58, 23, 64, true, true);
+                        Ground("sol-scatter-flight-cloud-hdr", only, cam, light, 6200, -19, 58, 23, 64, true, true);
+                        Ground("sol-scatter-flight-night-cloud-hdr", only, cam, light, 6200, -19, 58, -22, 64, true, true);
+                        volumetric = false;
                         planet.SetActive(true);
                     }
                     drawFlare = false;
@@ -1292,12 +1318,20 @@ namespace ReAtmo.EditorTools
                     pv.Ripples=testFluid;
                     pv.WaterOrigin=new Vector4(0,0,0.010f,1000f/ShallowWater.Side);
                 }
-                if(name.StartsWith("fix-water-") || name=="rimcheck-coast" || name=="plan-sea-waves-aerial" || waterTrail!=null) pv.OceanOrigin=new Vector4(0,0,altitude,1);
+                if(name.StartsWith("fix-water-") || name=="rimcheck-coast" ||
+                   name.StartsWith("plan-sea-waves-") || waterTrail!=null)
+                    pv.OceanOrigin=new Vector4(0,0,altitude,1);
                 pv.Surface=new Vector4(1,0,0,61);
                 pv.SeaState=name=="local-calm" ? Vector4.zero : name.StartsWith("plan-sea-waves") ?
                     new Vector4(13,7,14,6) : new Vector4(6,3,7,2);
                 pv.WaveOffset=new Vector4(12,54,82,94);
                 WindSwell.Advance(pv.Swell,pv.SeaState,9.81f,Vector2.zero,1);
+                if (name == "plan-sea-waves-grazing-b")
+                {
+                    pv.Time += 1.0 / 30.0;
+                    WindSwell.Advance(pv.Swell,pv.SeaState,9.81f,Vector2.zero,1f/30f);
+                    pv.WaveOffset += new Vector4(13,7,14,6) * (1f/30f);
+                }
                 if(name=="local-calm" && pv.Swell[0]!=Vector4.zero) throw new Exception("Windless swell");
                 if(name=="local-blue" && !(Mathf.Abs(WindSwell.VerticalAcceleration(pv.Swell,Vector2.zero,9.81f))>0.01f))
                     throw new Exception("Inactive swell");
@@ -1366,6 +1400,8 @@ namespace ReAtmo.EditorTools
             // tile bake which should not be repeated for every measured frame.
             if(bench && !warmup && pv.Volumes.Count>0) Render(name,cam,pv,true);
             bool hdrCapture = name.EndsWith("-hdr",StringComparison.Ordinal);
+            RenderingPath hdrPath = name.StartsWith("sol-scatter-menu-", StringComparison.Ordinal)
+                ? RenderingPath.Forward : RenderingPath.DeferredShading;
             bool savedHdr = cam.allowHDR;
             RenderingPath savedPath = cam.renderingPath;
             var rt = new RenderTexture(perf?1920:Width, runtimeCloud ? 1200 : perf ? 1080 : Height, 24,
@@ -1377,12 +1413,12 @@ namespace ReAtmo.EditorTools
                 // The target decides the camera's aspect ratio, so it has to be in place before the matrices are read.
                 cam.targetTexture = rt;
                 cam.allowHDR = hdrCapture;
-                if (hdrCapture) cam.renderingPath = RenderingPath.DeferredShading;
+                if (hdrCapture) cam.renderingPath = hdrPath;
                 PassSettings s = Settings();
                 if (hdrCapture)
                 {
                     s.HdrTarget = true;
-                    s.GammaTarget = false;
+                    if (name == "sol-scatter-flight-cloud-legacy-hdr") s.GammaTarget = false;
                 }
                 if (runtimeCloud) s.Steps = 40;
                 s.AuroraGain=name=="aurora-control" ? 0 : 1;
@@ -1500,9 +1536,9 @@ namespace ReAtmo.EditorTools
                 cam.Render();
                 if (hdrCapture)
                 {
-                    if (cam.actualRenderingPath != RenderingPath.DeferredShading)
-                        throw new Exception("Expected the deferred path for " + name);
-                    Debug.Log("[ReAtmoTest] " + name + " exercised DeferredShading with an HDR target");
+                    if (cam.actualRenderingPath != hdrPath)
+                        throw new Exception("Expected " + hdrPath + " for " + name);
+                    Debug.Log("[ReAtmoTest] " + name + " exercised " + hdrPath + " with an HDR target");
                 }
                 if(name=="plan-storm-bake" || name.StartsWith("snow-bake-"))
                 {
@@ -1727,7 +1763,12 @@ namespace ReAtmo.EditorTools
             UnityEngine.Object.DestroyImmediate(png);
         }
 
-        private static float HdrPreview(float c) => Mathf.Pow(1 - Mathf.Exp(-Mathf.Max(0,c)),1f / 2.2f);
+        private static float HdrPreview(float c)
+        {
+            float linear = Mathf.Max(0, c);
+            if (QualitySettings.activeColorSpace == ColorSpace.Gamma) linear = Mathf.Pow(linear, 2.2f);
+            return Mathf.Pow(1 - Mathf.Exp(-linear), 1f / 2.2f);
+        }
 
         private static byte ToByte(float v) { return (byte)Mathf.Clamp(Mathf.RoundToInt(v * 255f), 0, 255); }
     }

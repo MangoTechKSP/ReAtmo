@@ -19,7 +19,7 @@ namespace ReAtmo.Rendering
         private readonly Dictionary<InjectionPoint, CommandBuffer> buffers = new Dictionary<InjectionPoint, CommandBuffer>();
         private readonly Dictionary<InjectionPoint, CameraEvent> attachedAt = new Dictionary<InjectionPoint, CameraEvent>();
         private readonly FrameContext frame = new FrameContext();
-        private bool depthRequested;
+        private bool depthAdded;
 
         public FrameContext Frame { get { return frame; } }
 
@@ -62,9 +62,11 @@ namespace ReAtmo.Rendering
 
         public void RequireDepth()
         {
-            if (depthRequested) return;
-            depthRequested = true;
-            Cam.depthTextureMode |= DepthTextureMode.Depth;
+            // Other camera effects can replace the flags after the hook is attached.
+            DepthTextureMode mode = Cam.depthTextureMode;
+            if ((mode & DepthTextureMode.Depth) != 0) return;
+            Cam.depthTextureMode = mode | DepthTextureMode.Depth;
+            depthAdded = true;
         }
 
         // Omit only the stock water layer during this camera's cull. Keep
@@ -131,7 +133,8 @@ namespace ReAtmo.Rendering
             {
                 foreach (KeyValuePair<InjectionPoint, CommandBuffer> kv in buffers)
                     Cam.RemoveCommandBuffer(attachedAt[kv.Key], kv.Value);
-                if (depthRequested) Cam.depthTextureMode = OriginalDepthMode;
+                if (depthAdded && (OriginalDepthMode & DepthTextureMode.Depth) == 0)
+                    Cam.depthTextureMode &= ~DepthTextureMode.Depth;
             }
             foreach (CommandBuffer cb in buffers.Values) cb.Release();
             buffers.Clear();

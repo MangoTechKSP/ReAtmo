@@ -362,7 +362,9 @@ float IntersectSea(PlanetRay ray,float3 up,float3 east,float3 north,float eye,fl
         if(t>=endT) break;
         last=t; residual=next;
     }
-    return endT<0.19 ? 1e20 : meanT;
+    // At the limit of the short surface search, a missed crest must not
+    // punch a hole in a pixel that still intersects the mean ocean.
+    return endT < 0.19 && meanT < 0.11 ? 1e20 : meanT;
 }
 
 #include "WaterLight.hlsl"
@@ -434,7 +436,7 @@ void ApplyEnvironment(FullscreenVaryings i,inout float3 scene,inout float3 lum,i
         float alt=length(ray.origin+off)-_RA_Radii.x;
         float sea = exposed ? (waveHit ? 1 : 0) :
             _RE_Surface.x * (1-smoothstep(0.00045,0.0018,abs(alt)))
-            * (1-smoothstep(6,22,ray.surfaceT)) * step(waterT-0.004,ray.sceneT);
+            * (1-smoothstep(6,22,ray.surfaceT)) * smoothstep(-0.006,-0.002,ray.sceneT-waterT);
         float4 localFluid=PatchAt(off,east,north);
         float ripple=localFluid.x;
         float2 wakeSlope=localFluid.yz;
@@ -453,8 +455,9 @@ void ApplyEnvironment(FullscreenVaryings i,inout float3 scene,inout float3 lum,i
             float2 viewStretch = planarDir / incidence;
             float2 slopeSea;
             float crestCompression;
-            float height = SeaHeight(wavesAt, viewStretch, waveHit ? 0.0 : footprint,
-                slopeSea, crestCompression);
+            // The hit still follows the full wave. Shading follows the part of its
+            // slope that is resolved by this pixel, especially at grazing angles.
+            float height = SeaHeight(wavesAt, viewStretch, footprint, slopeSea, crestCompression);
             // One Newton correction near the camera. Include the slope in
             // the ray derivative, and bound the correction near silhouettes.
             float travel=-height/max(0.18,incidence);
@@ -474,6 +477,7 @@ void ApplyEnvironment(FullscreenVaryings i,inout float3 scene,inout float3 lum,i
             plane+=planarDir*travel;
             off+=ray.dir*(0.001*travel);
             float projectedFootprint = footprint * rsqrt(incidence);
+            float unresolved = smoothstep(0.22, 3.5, projectedFootprint);
             float4 spectrum = 0;
             float2 grad = WindSlope(plane, projectedFootprint, rain) - slopeSea;
             UNITY_BRANCH if (_RE_SpectralOcean > 0.5)
@@ -498,7 +502,7 @@ void ApplyEnvironment(FullscreenVaryings i,inout float3 scene,inout float3 lum,i
             // Both views already contain atmospheric reddening. Keep the
             // reflected hue, including at sunset and under a passing cloud.
             float3 skyLight=TargetToLinear(soft);
-            float skyBlur = smoothstep(0.15,1.8,footprint)*0.54;
+            float skyBlur = smoothstep(0.15,1.8,projectedFootprint)*0.54;
             float3 reflected=lerp(TargetToLinear(refl),skyLight,max(skyBlur,0.18*(1.0-openSky)));
             float3 overcast=lerp(skyLight,dot(skyLight,float3(0.213,0.715,0.072)).xxx,0.56);
             refl=LinearToTarget(lerp(reflected,overcast*0.58,storm*0.75));
@@ -515,7 +519,7 @@ void ApplyEnvironment(FullscreenVaryings i,inout float3 scene,inout float3 lum,i
                 edge *= lerp(0.72,1.0,openSky);
                 refl=refl*(1-mirror.a*edge)+mirror.rgb*edge;
             }
-            float micro=saturate(projectedFootprint*0.31);
+            float micro=unresolved;
             float3 hitUp=normalize(ray.origin+off);
             float solar=dot(hitUp,_RA_SunDir.xyz);
             float directSun=smoothstep(0.0,0.020,solar)*TerrainLight(off,0.003);
@@ -525,7 +529,8 @@ void ApplyEnvironment(FullscreenVaryings i,inout float3 scene,inout float3 lum,i
             float3 tint=skyLight/max(0.035,max(skyLight.r,max(skyLight.g,skyLight.b)));
             float3 warm=lerp(1.0,tint,0.10+0.82*dusk);
             float3 halfVector = normalize(_RA_SunDir.xyz-ray.dir);
-            float glint = pow(saturate(dot(n,halfVector)),lerp(1800,80,micro));
+            float3 glintNormal = normalize(lerp(n,up,0.75*unresolved));
+            float glint = pow(saturate(dot(glintNormal,halfVector)),lerp(1300,72,micro));
             float glitter = pow(saturate(dot(up,halfVector)),39);
             float shapedLight = glint*lerp(1.85,0.46,micro)+glitter*lerp(0.041,0.137,micro);
             float facetLight = WaterSpecular(n,-ray.dir,_RA_SunDir.xyz,roughness);
@@ -571,7 +576,10 @@ void ApplyEnvironment(FullscreenVaryings i,inout float3 scene,inout float3 lum,i
             float crestGlint=pow(saturate(dot(n,halfVector)),24)*saturate(length(grad)*3.1);
             water+=directSun*sun*windRoughness*soft*0.17*crestGlint*(1-storm)*beam;
             float windChop=smoothstep(5,16,length(_RE_Sea.zw));
-            float foamGrain=Noise2(plane*0.72-_RE_Drift.zw*0.17);
+            float foamGrain=0.5;
+            float grainDetail=1-smoothstep(0.18,0.95,projectedFootprint);
+            UNITY_BRANCH if(grainDetail>0)
+                foamGrain=lerp(0.5,Noise2(plane*0.72-_RE_Drift.zw*0.17),grainDetail);
             float crestFoam = max(spectrum.w*0.73,
                 0.7*smoothstep(0.14,0.35,crestCompression+0.28*length(slopeSea))) *
                 smoothstep(0.32,0.65,foamGrain)*windChop;
@@ -583,7 +591,9 @@ void ApplyEnvironment(FullscreenVaryings i,inout float3 scene,inout float3 lum,i
             float wakeFoam=0;
             if(trail.x>0.003)
             {
-                float bubbles=Noise2(plane*1.24+_RE_Drift.zw*0.04);
+                float bubbles=0.5;
+                UNITY_BRANCH if(grainDetail>0)
+                    bubbles=lerp(0.5,Noise2(plane*1.24+_RE_Drift.zw*0.04),grainDetail);
                 wakeFoam=pow(trail.x,0.74)*lerp(0.48,1.52,smoothstep(0.22,0.72,bubbles));
             }
             // Downwash also roughens the two travelling flanks, even
@@ -594,17 +604,17 @@ void ApplyEnvironment(FullscreenVaryings i,inout float3 scene,inout float3 lum,i
             float froth=0;
             // Foam collects in thin ridges before breaking into bubbles.
             // Warp in metres by the moving surface, not by screen pixels.
-            UNITY_BRANCH if(foam>0.012 && footprint<0.56)
+            UNITY_BRANCH if(foam>0.012 && projectedFootprint<0.56)
             {
                 float2 stream=plane-_RE_Drift.zw*0.11+1.3*slopeSea+0.42*wakeSlope;
                 stream+=float2(0.82,-0.63)*(foamGrain-0.5);
                 float2 uv=float2(dot(stream,float2(0.8,0.6)),dot(stream,float2(-0.6,0.8)));
                 float filaments=Noise2(uv*float2(1.65,3.25));
                 float cells=Noise2(uv.yx*6.7+filaments*1.8);
-                float close=1-smoothstep(0.035,0.18,footprint);
+                float close=1-smoothstep(0.035,0.18,projectedFootprint);
                 float lace=1-smoothstep(0.025,0.16,abs(filaments+0.24*(cells-0.5)*close-0.5));
                 float holes=smoothstep(0.57,0.79,cells)*close;
-                float resolved=1-smoothstep(0.12,0.56,footprint);
+                float resolved=1-smoothstep(0.12,0.56,projectedFootprint);
                 froth=(0.68*lace-0.52*holes+0.27*(filaments-0.5))*resolved;
                 foam=saturate(foam+froth*smoothstep(0.012,0.24,foam)*(1-0.65*foam));
             }

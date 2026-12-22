@@ -11,7 +11,7 @@ float4 _RA_CamPos;  // xyz camera position relative to the planet centre
 float4 _RA_SunDir;  // xyz unit vector towards the sun
 float4 _RA_Sun;     // rgb sunlight colour and strength, a exposure
 float4 _RA_Flags;   // x 1 = read the depth texture, y 1 = also treat pixels without geometry, z 1 = target stores gamma-encoded colour, w 1 = target is HDR
-float4 _RA_March;   // x step count, y jitter amount, z angular size of one pixel in radians
+float4 _RA_March;   // x step count, y jitter, z pixel angle in radians, w prefer actual scaled surface
 
 UNITY_DECLARE_DEPTH_TEXTURE(_CameraDepthTexture);
 
@@ -80,6 +80,15 @@ PlanetRay BuildPlanetRay(FullscreenVaryings i)
     ray.groundT = ray.hitGround ? g0 : 1e20;
 
     ray.surfaceT = min(ray.sceneT, ray.groundT);
+    // Mirage displaces its scaled surface on both sides of sea level. A
+    // front-facing depth near this planet belongs to that surface even when
+    // it lies behind the ideal sphere. Keep the sphere for missing depth.
+    if (_RA_March.w > 0.5 && ray.geometry && ray.sceneT > ray.groundT &&
+        ray.sceneT <= -dot(o, ray.dir))
+    {
+        float radius = length(o + ray.dir * ray.sceneT);
+        if (abs(radius - rg) < rg * 0.01) ray.surfaceT = ray.sceneT;
+    }
     ray.hasSurface = ray.geometry || ray.hitGround;
     return ray;
 }

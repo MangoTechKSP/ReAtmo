@@ -34,7 +34,7 @@ The release package places its contents under `GameData/ReAtmo/`. To install:
 
 The build environment requires Windows, .NET Framework 4.7.2 developer tools, Visual Studio 2019 or newer (or an equivalent .NET SDK), and Unity 2019.4.18f1c1 (for building the shader bundle and running offline render tests).
 
-The repository publishes only source code, build scripts, and the open-source sync tool. Release configurations and localization under `GameData/`, production assets under `Resources/`, binary artifacts, and release archives are not included in the repository. To build a complete, installable mod, prepare those contents in your own development environment.
+The repository publishes only source code and build scripts. Release configurations and localization under `GameData/`, production assets under `Resources/`, binary artifacts, and release archives are not included in the repository. To build a complete, installable mod, prepare those contents in your own development environment.
 
 ```powershell
 # 1. Build the plugin. Replace KspRoot with your KSP installation directory.
@@ -57,16 +57,9 @@ The default Unity path used by `build-shaders.ps1` and `test-render.ps1` is `D:\
 - `Source/ReAtmo/`: C# plugin, rendering core, weather and environment systems, and configuration importer.
 - `UnityProject/`: shader project and offline render tests.
 - `build/`: build, shader packaging, offline testing, and release archive scripts.
-- `OpenSourceTool/`: one-click open-source, merge, backup, and restore tool.
 - `LICENSE`: project license. Full license texts and third-party notices are also available in `LICENSES/` and `THIRD_PARTY_NOTICES.md`.
 
 Local directories not included in the public repository: `GameData/` (in-game configurations and localization), `Resources/` (local production assets and reference material), and all packaged zip files, plugin DLLs, shader bundles, and other binary artifacts.
-
-## One-click open-source and sync tool
-
-The project includes `OpenSourceTool\ReAtmo开源工具.bat`. Double-click it to open a menu with one-click open-source, one-click merge, manual backup, manual restore, and related functions. It publishes whitelisted local source, configuration scripts, and documentation **directly to the same existing paths in the repository, overwriting files already there**. Merging **first backs up your local files automatically, then writes remote changes directly into the existing local files**. `GameData` and `Resources` are hard-excluded: they are never uploaded and are not part of backup or restore. Merge conflicts are skipped and reported, and merged changes are not pushed automatically.
-
-See the [OpenSourceTool usage guide (Chinese)](OpenSourceTool/使用说明.md) for details.
 
 ## License
 

@@ -87,7 +87,8 @@ namespace ReAtmo.RenderCore
             block.SetInt("_RA_MaskCount",pv.ForegroundCount);
             if (pv.ForegroundCount>0) block.SetVectorArray("_RA_Masks",pv.Foreground);
             block.SetMatrix("_RA_AtmosphereFrame", pv.AtmosphereFrame);
-            block.SetVector("_RA_SkyExposure", new Vector4(medium.SkyGain, medium.HdrSkyGain, 0f, 0f));
+            block.SetVector("_RA_SkyExposure", new Vector4(medium.SkyGain, medium.HdrSkyGain,
+                pv.RestoreMenuDaylight ? 1f : 0f, 0f));
             block.SetVector(ShaderIds.CamPos, pv.AtmosphereFrame.MultiplyVector(pv.CameraPosKm));
             block.SetVector(ShaderIds.SunDir, pv.AtmosphereFrame.MultiplyVector(pv.SunDir).normalized);
             block.SetVector(ShaderIds.Sun, new Vector4(pv.SunColor.r, pv.SunColor.g, pv.SunColor.b, s.Exposure));
@@ -96,7 +97,8 @@ namespace ReAtmo.RenderCore
                 pv.ApplyBackground ? 1f : 0f,
                 s.GammaTarget ? 1f : 0f,
                 s.HdrTarget ? 1f : 0f));
-            block.SetVector(ShaderIds.March, new Vector4(Mathf.Clamp(s.Steps, 4, 96), Mathf.Clamp01(s.Jitter), PixelAngle(cam), 0f));
+            block.SetVector(ShaderIds.March, new Vector4(Mathf.Clamp(s.Steps, 4, 96), Mathf.Clamp01(s.Jitter), PixelAngle(cam),
+                pv.UseMeshSurface ? 1f : 0f));
         }
 
         /// <summary>Draws every 2D cloud layer of the planet, furthest from the camera first.</summary>

@@ -407,7 +407,7 @@ Shader "ReAtmo/Clouds/Volume"
 
                     float fill=exp(-0.38*depth);
                     float skylight=exp(-density*1.44*(1.17-h));
-                    float3 indirect=sky*(0.013*_RV_Light.y)*(0.28+0.82*skylight)*(0.56+0.56*fill);
+                    float3 indirect=sky*(0.020*_RV_Light.y)*(0.28+0.82*skylight)*(0.56+0.56*fill);
                     indirect+=sun*(0.0048*fill*occlusion)*(0.26+0.74*density);
                     float3 source = sun * (direct * _RV_Light.x * occlusion) + indirect;
                     float compressed=wake.y*(1-wake.x);

@@ -88,6 +88,9 @@ namespace ReAtmo.RenderCore
 
         /// <summary>Read the camera depth texture to find scene geometry.</summary>
         public bool UseDepth;
+        /// <summary>The scaled terrain shader writes the displaced surface to the depth buffer.</summary>
+        public bool UseMeshSurface;
+        public bool RestoreMenuDaylight;
         // ScaledSpace often provides no usable depth for opaque bodies.
         public readonly Vector4[] Foreground = new Vector4[8];
         public int ForegroundCount;

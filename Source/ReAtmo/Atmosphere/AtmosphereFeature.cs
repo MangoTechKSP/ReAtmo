@@ -27,6 +27,7 @@ namespace ReAtmo.Atmosphere
 
         private Material lutMaterial;
         private Material material;
+        private readonly HashSet<CameraKind> reportedEarthCameras = new HashSet<CameraKind>();
 
         public override void DeclareSettings(SettingsBuilder settings)
         {
@@ -52,7 +53,13 @@ namespace ReAtmo.Atmosphere
             foreach (PlanetAssets a in PlanetAssetCache.All) a.Release();
         }
 
-        public override void Destroy() { PlanetPasses.SetOceanSpectrum(null); PlanetPasses.ReleaseWater(); DestroyMaterials(); }
+        public override void Destroy()
+        {
+            PlanetPasses.SetOceanSpectrum(null);
+            PlanetPasses.ReleaseWater();
+            DestroyMaterials();
+            reportedEarthCameras.Clear();
+        }
 
         private void CreateMaterials()
         {
@@ -79,7 +86,7 @@ namespace ReAtmo.Atmosphere
                 Jitter = jitter.Value,
                 Exposure = exposure.Value,
                 AuroraGain = aurora.Value ? auroraBrightness.Value : 0,
-                GammaTarget = !hdr && QualitySettings.activeColorSpace == ColorSpace.Gamma,
+                GammaTarget = QualitySettings.activeColorSpace == ColorSpace.Gamma,
                 HdrTarget = hdr,
                 ExactComposite = composite.Value == 0,
                 FlipRays = flipRays.Value,
@@ -113,6 +120,13 @@ namespace ReAtmo.Atmosphere
             {
                 PlanetView pv = views[i];
                 if (!pv.HasAtmosphere && (pv.Aurora.Top<=0 || s.AuroraGain<=0)) continue;
+                if (pv.HasAtmosphere && pv.Name == "Earth" && reportedEarthCameras.Add(rc.Kind))
+                {
+                    string depth = pv.UseMeshSurface ? "Mirage surface" : pv.UseDepth ? "camera" : "sphere";
+                    Log.Info($"Earth scattering on '{rc.Camera.name}': {rc.Kind}, path={rc.Camera.actualRenderingPath}, " +
+                        $"HDR={s.HdrTarget}, exact={s.ExactComposite}, depth={depth}, background={pv.ApplyBackground}, " +
+                        $"radius={pv.RadiusKm:F1} km, height={pv.Medium.Height:F1} km");
+                }
                 if (pv.UseDepth) rc.RequireDepth();
                 if (cb == null)
                 {
@@ -120,7 +134,7 @@ namespace ReAtmo.Atmosphere
                     PlanetPasses.SetCamera(cb, rc.Camera, s);
                 }
                 PlanetPasses.DrawAtmosphere(cb, material, pv, rc.Camera, s);
-                if(s.ExactComposite && material.shader.isSupported && pv.Surface.x>0 &&
+                if(rc.Kind == CameraKind.Local && s.ExactComposite && material.shader.isSupported && pv.Surface.x>0 &&
                    pv.OceanOrigin.w>0 && pv.UseDepth && pv.ApplyBackground && !ReAtmoScene.FarCameraActive)
                     rc.Hook.ExposeSeabed(pv.OceanOrigin.z);
             }

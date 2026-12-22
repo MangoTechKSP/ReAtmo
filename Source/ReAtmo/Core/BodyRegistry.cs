@@ -16,6 +16,7 @@ namespace ReAtmo
         public double AtmosphereHeight;
         public bool HasStockAtmosphere;
         public Transform ScaledTransform;
+        public Renderer ScaledRenderer;
         public AtmosphereFromGround Afg;
         public BodyConfig Config;
         internal Rendering.PlanetAssets AuroraOnly;
@@ -65,6 +66,8 @@ namespace ReAtmo
                 if (b.Config != null) configured++;
                 else if (b.HasStockAtmosphere && RenderCore.Aurora.For(b.Name).Top>0)
                     b.AuroraOnly = new Rendering.PlanetAssets { Body=b.Name, RadiusM=b.Radius, AtmosphereHeightM=b.AtmosphereHeight };
+                if (b.ScaledTransform != null && (b.Config != null || b.AuroraOnly != null))
+                    b.ScaledRenderer = b.ScaledTransform.GetComponent<Renderer>();
                 all.Add(b);
                 byBody[body] = b;
             }

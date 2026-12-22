@@ -81,6 +81,8 @@ namespace ReAtmo.Rendering
             pv.Luts = a.LutsReady ? a.Luts : null;
             pv.SunColor = Color.white;
             pv.AtmosphereFrame = Matrix4x4.identity;
+            pv.UseMeshSurface = false;
+            pv.RestoreMenuDaylight = false;
             pv.Clouds.Clear();
             pv.Volumes.Clear();
             pv.SunOccluders.Clear();
@@ -110,6 +112,8 @@ namespace ReAtmo.Rendering
                 pv.SunDir = MenuScene.SunLight != null ? -MenuScene.SunLight.transform.forward : cam.transform.up;
                 pv.WorldToBody = Matrix4x4.Rotate(Quaternion.Inverse(mp.Renderer.transform.rotation));
                 pv.UseDepth = true;
+                pv.UseMeshSurface = UsesMirageScaledSurface(mp.Renderer, cam);
+                pv.RestoreMenuDaylight = pv.UseMeshSurface;
                 pv.ApplyBackground = true;
                 pv.Time = Time.time * MenuTimeScale;
                 AddFlatLayers(pv, a.MenuLayers);
@@ -138,17 +142,18 @@ namespace ReAtmo.Rendering
                 PlanetView pv = Rent(e, a);
                 FillFromBody(pv, a, b, camLocal, rc.Frame.UniversalTime);
                 pv.UnitsToKm = (float)(ScaledSpace.ScaleFactor / 1000.0);
-                pv.UseDepth = false;
                 pv.ApplyBackground = true;
+                AddFlatLayers(pv, a.MenuLayers);
+                if (!PlanetPasses.IsVisible(pv, cam)) continue;
+
+                pv.UseMeshSurface = UsesMirageScaledSurface(b.ScaledRenderer, cam);
+                pv.UseDepth = pv.UseMeshSurface;
                 var scaledEnv = FeatureRegistry.Get<EnvironmentFeature>();
                 if (scaledEnv != null && scaledEnv.IsRunning && b.AuroraOnly == null)
                 {
                     try { scaledEnv.Populate(pv, b.Body, a, (Vector3)camLocal); }
                     catch (System.Exception ex) { scaledEnv.Faulted=true; Log.Exception("environment",ex); }
                 }
-                AddFlatLayers(pv, a.MenuLayers);
-
-                if (!PlanetPasses.IsVisible(pv, cam)) continue;
                 for(int j=0;j<bodies.Count;j++)
                 {
                     var other=bodies[j];
@@ -157,6 +162,15 @@ namespace ReAtmo.Rendering
                 }
                 e.Views.Add(pv);
             }
+        }
+
+        private static bool UsesMirageScaledSurface(Renderer renderer, Camera cam)
+        {
+            if (renderer == null || !renderer.enabled || !renderer.gameObject.activeInHierarchy ||
+                (cam.cullingMask & (1 << renderer.gameObject.layer)) == 0) return false;
+
+            Material material = renderer.sharedMaterial;
+            return material != null && material.shader != null && material.shader.name == "Mirage/Scaled";
         }
 
         private static void CollectLocal(RenderContext rc, Entry e)

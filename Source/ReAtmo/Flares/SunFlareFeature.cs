@@ -176,7 +176,7 @@ namespace ReAtmo.Flares
             AtmosphereFeature atmosphere = FeatureRegistry.Get<AtmosphereFeature>();
             PassSettings s = atmosphere != null
                 ? atmosphere.BuildSettings(rc.Camera)
-                : new PassSettings { Steps = 16, Exposure = 10f, GammaTarget = QualitySettings.activeColorSpace == ColorSpace.Gamma && !rc.Camera.allowHDR, HdrTarget = rc.Camera.allowHDR };
+                : new PassSettings { Steps = 16, Exposure = 10f, GammaTarget = QualitySettings.activeColorSpace == ColorSpace.Gamma, HdrTarget = rc.Camera.allowHDR };
             bool airRunning = atmosphere != null && atmosphere.IsRunning;
 
             bool cloudsRunning = cloudOcclusion.Value && (cloudMaterial != null || volumeMaterial != null);

@@ -297,18 +297,34 @@ Shader "ReAtmo/Atmosphere/Composite"
                     ApplyEnvironment(i, scene.rgb, lum, trans, shadow);
                 scene.rgb *= _RA_Flags.z > 0.5 ? pow(shadow, 1.0 / 2.2) : shadow;
 
+                float3 sceneLinear = TargetToLinear(scene.rgb);
+                UNITY_BRANCH if (_RA_SkyExposure.z > 0.5)
+                {
+                    PlanetRay ray = BuildPlanetRay(i);
+                    if (ray.geometry)
+                    {
+                        float3 surface = ray.origin + ray.dir * ray.sceneT;
+                        float r = length(surface);
+                        // The backdrop uses low-key scene lighting. Restore daylight only on
+                        // the planet surface, with the same terminator as the atmosphere.
+                        float day = smoothstep(-0.02, 0.57, dot(surface, _RA_SunDir.xyz) / max(r, 1e-4));
+                        day *= 1.0 - smoothstep(0.008, 0.03, abs(r / _RA_Radii.x - 1.0));
+                        sceneLinear = sceneLinear * (1.0 + 1.45 * day) + float3(0.010, 0.016, 0.023) * day;
+                    }
+                }
+
                 float3 outRgb;
                 if (_RA_Flags.w > 0.5)
                 {
-                    // HDR target: plain radiance arithmetic, the game's own tonemapper follows.
-                    outRgb = scene.rgb * trans + lum * _RA_Sun.a * 0.1;
+                    // HDR preserves the range. The project's colour space still determines encoding.
+                    outRgb = LinearToTarget(sceneLinear * trans + lum * _RA_Sun.a * 0.1);
                 }
                 else
                 {
                     // The scene is already display-referred. Treat it as the output of the same exposure curve
                     // used for the sky, attenuate it in that space and add the in-scattered light, so the sum
                     // rolls off towards white instead of clipping.
-                    float3 lin = min(TargetToLinear(scene.rgb), 0.9999);
+                    float3 lin = min(sceneLinear, 0.9999);
                     float3 result = 1.0 - pow(1.0 - lin, max(trans, 1e-4)) * exp(-lum * _RA_Sun.a);
                     outRgb = LinearToTarget(result);
                 }
