@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.3.6
+
+- Reuse foreground body geometry across visible planets in scaled-space views. This reduces repeated position and cloud-bound calculations in large planet packs while preserving occlusion order and masks.
+
 ## 1.3.5
 
 - Skip wind and shape sampling where the cloud coverage cannot produce any density, preserving visible cloud edges and cloud shadows.

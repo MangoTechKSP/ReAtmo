@@ -93,6 +93,11 @@ namespace ReAtmo.EditorTools
                     TestFlatCloudBounds();
                     FogBowViews();
                 }
+                else if (only == "scaled-occlusion")
+                {
+                    TestScaledOcclusion();
+                    OrbitViews("orbit-mask");
+                }
                 else if (only == "cloud-decks") CloudDeckViews();
                 else if (only == "cloud-density") CloudDensityViews();
                 else if (only == "cryogenic") CryogenicViews();
@@ -289,6 +294,66 @@ namespace ReAtmo.EditorTools
 
         // ------------------------------------------------------------------ orbit: world units of 6 km, like scaled space
 
+        private static void TestScaledOcclusion()
+        {
+            var rng = new System.Random(756913);
+            var batch = new ScaledOcclusion();
+            const int targets = 5, bodies = 32;
+            var variants = new PlanetView[targets];
+            var reference = new PlanetView[targets];
+            var offsets = new Vector3[bodies];
+            var radii = new float[bodies];
+            for (int i = 0; i < targets; i++)
+            {
+                variants[i] = new PlanetView { RadiusKm = medium.GroundRadius, Medium = medium };
+                reference[i] = new PlanetView { RadiusKm = medium.GroundRadius, Medium = medium };
+            }
+            int filled = 0, inside = 0;
+            for (int scene = 0; scene < 128; scene++)
+            {
+                batch.Clear();
+                for (int i = 0; i < bodies; i++)
+                {
+                    float depth = i < targets
+                        ? (scene % 16 == 0 || i == 0 ? 180f : 1300f + 110f * i)
+                        : 100f + 1200f * (float)rng.NextDouble();
+                    offsets[i] = new Vector3(0.22f * (float)(rng.NextDouble() - 0.5),
+                        0.22f * (float)(rng.NextDouble() - 0.5), 1f).normalized * depth;
+                    radii[i] = i < targets ? medium.GroundRadius : 0.047f * offsets[i].magnitude;
+                }
+                offsets[targets] = offsets[2];
+                radii[targets] = 18f;
+                for (int i = 0; i < targets; i++)
+                {
+                    PlanetView legacy = reference[i], prepared = variants[i];
+                    legacy.ForegroundCount = prepared.ForegroundCount = 0;
+                    legacy.CameraPosKm = prepared.CameraPosKm = -offsets[i];
+                    batch.AddTarget(i, prepared);
+                    for (int j = 0; j < bodies; j++)
+                        if (i != j) legacy.AddOccluder(offsets[j], radii[j]);
+                }
+                if (scene % 16 == 0)
+                {
+                    if (batch.HasTargets) throw new Exception("Inside views entered the scaled blocker scan");
+                    inside++;
+                }
+                for (int j = 0; j < bodies; j++)
+                    batch.AddBlocker(j, offsets[j], radii[j]);
+                for (int i = 0; i < targets; i++)
+                {
+                    PlanetView legacy = reference[i], prepared = variants[i];
+                    if (legacy.ForegroundCount != prepared.ForegroundCount)
+                        throw new Exception("Scaled mask count differs at scene " + scene);
+                    if (prepared.ForegroundCount == prepared.Foreground.Length) filled++;
+                    for (int j = 0; j < prepared.ForegroundCount; j++)
+                        if (!legacy.Foreground[j].Equals(prepared.Foreground[j]))
+                            throw new Exception("Scaled mask value or order differs at scene " + scene);
+                }
+            }
+            if (inside == 0 || filled == 0) throw new Exception("Scaled occlusion fixtures did not cover both bounds");
+            Debug.Log($"[ReAtmoTest] scaled occlusion matched {targets * 128} targets, {filled} full buffers and {inside} inside scenes");
+        }
+
         private static void OrbitViews(string only)
         {
             const float unitsToKm = 6f;
@@ -395,10 +460,23 @@ namespace ReAtmo.EditorTools
                 pv.UseDepth = true;
                 pv.UseMeshSurface = name == "sol-scatter-mesh-depth";
             }
-            if(name=="orbit-mask")
+            if (name == "orbit-mask")
             {
-                pv.AddOccluder(cam.transform.forward*100,18);
-                if(pv.ForegroundCount!=1) throw new Exception("Missing scaled occluder");
+                Vector3 offset = cam.transform.forward * 100;
+                pv.AddOccluder(offset, 18);
+                if (pv.ForegroundCount != 1) throw new Exception("Missing scaled occluder");
+                Color32[] reference = null;
+                Render("orbit-mask-reference", cam, pv, capture: pixels => reference = pixels);
+                pv.ForegroundCount = 0;
+                var batch = new ScaledOcclusion();
+                batch.AddTarget(0, pv);
+                batch.AddBlocker(1, offset, 18);
+                Render(name, cam, pv, capture: pixels =>
+                {
+                    for (int j = 0; j < pixels.Length; j++)
+                        if (!pixels[j].Equals(reference[j])) throw new Exception("Visible mask differs at pixel " + j);
+                });
+                return;
             }
             Render(name,cam,pv);
         }

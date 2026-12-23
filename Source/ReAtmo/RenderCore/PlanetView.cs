@@ -100,12 +100,17 @@ namespace ReAtmo.RenderCore
         public int ForegroundCount;
         public void AddOccluder(Vector3 toBody, float radius)
         {
-            float distance=toBody.magnitude, target=CameraPosKm.magnitude;
-            if (distance<=radius || distance>=target || target<=OuterRadiusKm) return;
-            Vector3 dir=toBody/distance;
-            float r=Mathf.Clamp01(radius/distance);
-            float t=Mathf.Clamp01(OuterRadiusKm/target);
-            if (Vector3.Dot(dir,-CameraPosKm/target) < Mathf.Sqrt((1-r*r)*(1-t*t))-r*t-1e-6f) return;
+            float distance = toBody.magnitude, target = CameraPosKm.magnitude;
+            if (distance <= radius || distance >= target) return;
+            float outer = OuterRadiusKm;
+            if (target <= outer) return;
+            AddOccluder(toBody / distance, Mathf.Clamp01(radius / distance),
+                -CameraPosKm / target, Mathf.Clamp01(outer / target));
+        }
+
+        internal void AddOccluder(Vector3 dir, float r, Vector3 targetDirection, float t)
+        {
+            if (Vector3.Dot(dir,targetDirection) < Mathf.Sqrt((1-r*r)*(1-t*t))-r*t-1e-6f) return;
             int slot=ForegroundCount;
             if(slot==Foreground.Length)
             {
@@ -207,6 +212,56 @@ namespace ReAtmo.RenderCore
                 for (int i = 0; i < Clouds.Count; i++) r = Mathf.Max(r, RadiusKm + Clouds[i].AltitudeKm);
                 for (int i = 0; i < Volumes.Count; i++) r = Mathf.Max(r, RadiusKm + Volumes[i].BottomKm + Volumes[i].ThicknessKm);
                 return r;
+            }
+        }
+    }
+
+    // A scaled camera sees many bodies but only a few visible targets. Prepare
+    // each target once, then distribute each foreground disc in registry order.
+    internal sealed class ScaledOcclusion
+    {
+        private struct Target
+        {
+            public PlanetView View;
+            public int Index;
+            public Vector3 Direction;
+            public float Distance, RadiusRatio;
+        }
+
+        private readonly List<Target> targets = new List<Target>();
+        private float farthest;
+        internal bool HasTargets => targets.Count != 0;
+
+        internal void Clear()
+        {
+            targets.Clear();
+            farthest = 0;
+        }
+
+        internal void AddTarget(int index, PlanetView view)
+        {
+            float distance = view.CameraPosKm.magnitude;
+            float outer = view.OuterRadiusKm;
+            if (distance <= outer) return;
+            farthest = Mathf.Max(farthest, distance);
+            targets.Add(new Target
+            {
+                View = view, Index = index, Distance = distance,
+                Direction = -view.CameraPosKm / distance,
+                RadiusRatio = Mathf.Clamp01(outer / distance)
+            });
+        }
+
+        internal void AddBlocker(int index, Vector3 toBody, float radius)
+        {
+            float distance = toBody.magnitude;
+            if (distance <= radius || distance >= farthest) return;
+            Vector3 direction = toBody / distance;
+            float ratio = Mathf.Clamp01(radius / distance);
+            foreach (var target in targets)
+            {
+                if (index == target.Index || distance >= target.Distance) continue;
+                target.View.AddOccluder(direction, ratio, target.Direction, target.RadiusRatio);
             }
         }
     }
