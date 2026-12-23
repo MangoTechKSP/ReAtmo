@@ -51,7 +51,7 @@ dotnet build .\Source\ReAtmo\ReAtmo.csproj -c Release "-p:KspRoot=D:\Kerbal Spac
 .\build\package.ps1
 ```
 
-The default Unity path used by `build-shaders.ps1` and `test-render.ps1` is `D:\Program Files\2019.4.18f1c1\Editor\Unity.exe`; pass `-Unity` explicitly if your installation is elsewhere. `package.ps1` does not compile anything for you: build the plugin and shader bundle first, and make sure your local `GameData\ReAtmo\Configs` and `Localization` folders are complete.
+The default Unity path used by `build-shaders.ps1` and `test-render.ps1` is `D:\Program Files\2019.4.18f1c1\Editor\Unity.exe`. Pass `-Unity` if your installation is elsewhere. Before running `package.ps1`, build the plugin and shader bundles and make sure your local `GameData\ReAtmo\Configs` and `Localization` folders are complete. You can reuse the bundles for C# changes. Rebuild them after editing shader sources or the Unity bundle build definition.
 
 ## Rendering and flight simulation
 
