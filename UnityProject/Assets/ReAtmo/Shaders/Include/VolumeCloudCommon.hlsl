@@ -245,10 +245,10 @@ float3 WindWarp(float3 p)
 // Cloud streets: rows run with the wind, gaps sit across it. The lookup is
 // stretched along the flow, then bent, so the rows stay uneven. Individual
 // clouds keep their own lumps; only the places they grow are lined up.
-float WindStreet(float3 p)
+float WindStreet(float3 p, float3 windWarp)
 {
     float along, across, rise;
-    float3 warped = p + WindWarp(p) / max(_RV_Noise.x, 1e-4);
+    float3 warped = p + windWarp / max(_RV_Noise.x, 1e-4);
     WindAxes(warped, along, across, rise);
     // Across-wind frequency is higher than along-wind, so a row stays
     // continuous downwind and neighbouring rows stay separated.
@@ -263,13 +263,13 @@ float WindStreet(float3 p)
     return saturate(broad * 0.55 + broken * 0.30 + spacing * 0.15);
 }
 
-float IceDensity(float3 p, float h, float2 weather, float column, float bend, float span)
+float IceDensity(float3 p, float h, float2 weather, float column, float bend, float span, float3 windWarp)
 {
     float veil = smoothstep(0.56, 0.86, weather.y);
     float z = h - 0.54 - 0.29 * (column - 0.55) - 0.24 * bend;
     float sheet = 1 - smoothstep(0.05, 0.25 + 0.21 * veil, abs(z));
     if (sheet <= 0) return 0.0;
-    float3 ice = p * _RV_Noise.x + WindWarp(p);
+    float3 ice = p * _RV_Noise.x + windWarp;
     float lod = log2(max(1, span * _RV_Noise.x * 240));
     float pattern = IcePattern(ice + _RV_Offset.xyz, weather.y, lod, 0.72*bend + 0.22*column + z*z);
     float iceDensity = smoothstep(0.19, 0.89, weather.x) * sheet * lerp(0.68, 0.42, veil) * pattern;
@@ -280,7 +280,7 @@ float IceDensity(float3 p, float h, float2 weather, float column, float bend, fl
 // Use a slowly varying column field for the local cloud top. Sampling at the
 // base radius keeps this envelope coherent over the whole depth of a column.
 float ResolvedDensity(float3 p, float r, float footprint, float2 fade, bool detailed, float pixelSpan,
-                      float h, float2 weather, float spacing, float3 dir)
+                      float h, float2 weather, float spacing, float3 dir, float3 windWarp)
 {
     float3 radial = p / r;
     float cover = weather.x;
@@ -301,14 +301,14 @@ float ResolvedDensity(float3 p, float r, float footprint, float2 fade, bool deta
         float3 north = cross(radial,east);
         shear = (north*(0.56*bend)-east*(0.15*h+0.23*bend))*_RV_Stream.y;
     }
-    shear += WindWarp(p);
+    shear += windWarp;
     field += shear;
     float3 columnUV = field.zxy * 0.31 + _RV_Offset.xyz + bend * float3(0.42, -0.29, 0.31);
     float columnMip = shaped ? log2(max(1.6, footprint * _RV_Noise.x * 62)) : 0;
     float column = tex3Dlod(_RV_ShapeTex, float4(columnUV, columnMip)).r;
     column = lerp(0.55, column, saturate(1.5 - footprint * _RV_Noise.x * 1.6));
     if (_RV_Morphology > 1.5)
-        return IceDensity(p, h, weather, column, bend, max(pixelSpan, footprint * 0.42));
+        return IceDensity(p, h, weather, column, bend, max(pixelSpan, footprint * 0.42), windWarp);
     float tower = smoothstep(0.42, 0.74, column) * smoothstep(0.42, 0.76, cover);
     float top = lerp(_RV_Noise.w, 1.0, saturate(cover * 0.43 + tower * 0.76 + 0.29 * bend));
     // Parallel wave crests belong to limited stable patches, independent
@@ -524,6 +524,9 @@ float Density(float3 p, float r, float footprint, float2 fade, bool detailed, fl
     // Liquid, lenticular, ice and mean-column density are all zero below
     // MinimumDensityCover. Cloud streets amplify coverage by at most 1.27.
     UNITY_BRANCH if (weather.x <= MinimumDensityCover / 1.272) return 0;
+    // Broken cover needs this displacement for the streets. Overcast
+    // samples use it in the mean column or the resolved cloud below.
+    float3 windWarp = WindWarp(p);
     if (_RV_Stream.x > 0.5)
     {
         // Rows of cumulus follow the wind. Gaps between the rows stay open.
@@ -532,7 +535,7 @@ float Density(float3 p, float r, float footprint, float2 fade, bool detailed, fl
         float broken = 1.0 - smoothstep(0.42, 0.80, weather.x);
         if (wind * broken > 0.0)
         {
-            float street = WindStreet(p);
+            float street = WindStreet(p, windWarp);
             float row = smoothstep(0.34, 0.62, street);
             weather.x = saturate(weather.x * lerp(1.0, 0.22 + 1.05 * row, wind * broken));
         }
@@ -564,7 +567,7 @@ float Density(float3 p, float r, float footprint, float2 fade, bool detailed, fl
             // Stretch the field around the rotation axis rather than
             // scaling a fixed world X/Z axis. Independent, oblique scales
             // bend the streamlines and prevent identical rows of puffs.
-            float3 q = p * _RV_Noise.x + WindWarp(p);
+            float3 q = p * _RV_Noise.x + windWarp;
             float3 front = q.zxy*float3(0.14,0.071,0.164) + _RV_Offset.xyz;
             float lod = log2(max(2.5,footprint*_RV_Noise.x*17));
             if (_RV_Stream.x > 0)
@@ -586,7 +589,7 @@ float Density(float3 p, float r, float footprint, float2 fade, bool detailed, fl
             mean = (1 - smoothstep(0.08, 0.4, abs(h - 0.54))) * cover * (0.18 + development * 0.24);
         if (blend >= 1) return mean;
     }
-    return lerp(ResolvedDensity(p,r,footprint,fade,detailed,pixelSpan,h,weather,spacing,dir),mean,blend);
+    return lerp(ResolvedDensity(p,r,footprint,fade,detailed,pixelSpan,h,weather,spacing,dir,windWarp),mean,blend);
 }
 
 // A broad solar interval needs column extinction, not fine visible-edge

@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.3.40
+
+- Reuse the wind displacement across each volume-density sample for cloud streets, the mean column, resolved clouds and ice. Keep the same densities in camera, ambient and shadow paths.
+
 ## 1.3.39
 
 - Delay solar and transform inputs for scaled-space planets until they can contribute to the camera. Preserve cloud, atmosphere and oblate Mirage bounds during visibility checks.
