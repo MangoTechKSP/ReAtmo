@@ -226,8 +226,15 @@ namespace ReAtmo.Flares
             if (ahead <= 0) return 1;
             double distance = center.magnitude;
             if (distance <= radius) return 0;
-            double angle = Math.Atan2(Vector3d.Cross(center, towardLight).magnitude, ahead);
-            return SunFlarePass.DiscVisibility(angle, lightRadius, Math.Asin(radius / distance));
+            Vector3d cross = Vector3d.Cross(center, towardLight);
+            double across2 = cross.sqrMagnitude;
+            double sine = radius / distance;
+            // Overlapping discs require sin(separation) <= sin(body angle) + light angle.
+            // Compare squared lengths, allowing for roundoff and the minimum light radius.
+            double limit = sine + lightRadius + 1e-8;
+            if (across2 > limit * limit * (across2 + ahead * ahead)) return 1;
+            double angle = Math.Atan2(Math.Sqrt(across2), ahead);
+            return SunFlarePass.DiscVisibility(angle, lightRadius, Math.Asin(sine));
         }
     }
 }
