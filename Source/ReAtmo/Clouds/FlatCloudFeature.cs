@@ -61,6 +61,7 @@ namespace ReAtmo.Clouds
                 : new PassSettings { Steps = 16, Exposure = 10f, GammaTarget = QualitySettings.activeColorSpace == ColorSpace.Gamma };
             s.CloudShadows = shadows.Value;
             s.CloudDetail = detail.Value;
+            s.ScissorDistantBodies = rc.Kind == CameraKind.Menu || rc.Kind == CameraKind.Scaled;
 
             CommandBuffer cb = null;
             for (int i = 0; i < views.Count; i++)

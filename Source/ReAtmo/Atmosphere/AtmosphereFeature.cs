@@ -156,6 +156,7 @@ namespace ReAtmo.Atmosphere
             if (views.Count == 0) return;
 
             PassSettings s = BuildSettings(rc.Camera);
+            s.ScissorDistantBodies = rc.Kind == CameraKind.Menu || rc.Kind == CameraKind.Scaled;
             CommandBuffer cb = null;
             for (int i = 0; i < views.Count; i++)
             {

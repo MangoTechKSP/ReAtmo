@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.3.8
+
+- Bound the atmospheric and thin-cloud draws of small distant planets to a conservative screen rectangle on Direct3D11 and Vulkan. Other camera configurations continue through the regular render path.
+
 ## 1.3.7
 
 - Add optional sunlight and moonlight pillars from horizontally oriented ice crystals. The reflection follows the ice cover and local horizon in volumetric and distant clouds.
