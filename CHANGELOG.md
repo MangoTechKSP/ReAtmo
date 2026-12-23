@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.3.36
+
+- Account for the combined silhouettes of multiple bodies during an eclipse. Atmospheric lighting and stellar flares now count overlapping shadows only once and include separately covered parts of the star.
+
 ## 1.3.35
 
 - Reuse the camera, sunlight and cloud density bindings when building the crepuscular shaft map. Restore the shadow pass density controls and update only the caster when it differs from the last drawn layer.

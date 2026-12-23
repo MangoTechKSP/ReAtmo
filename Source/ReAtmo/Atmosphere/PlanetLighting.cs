@@ -120,6 +120,8 @@ namespace ReAtmo.Atmosphere
             double coneSin = Math.Min(1, starSin + 1e-8);
             double coneCos2 = 1 - coneSin*coneSin;
             float clear = 1f;
+            int first = -1;
+            EclipseUnion eclipse = null;
             var bodies = BodyRegistry.All;
             for (int i = 0, count = bodies.Count; i < count; i++)
             {
@@ -137,14 +139,24 @@ namespace ReAtmo.Atmosphere
                 double angle = Math.Atan2(Math.Sqrt(across2),along);
                 double radius = Math.Asin(Math.Min(1,blocker.Radius/Math.Max(1,range)));
                 float candidate = SunFlarePass.DiscVisibility(angle,starRadius,radius);
+                // Keep the strongest single blocker for the refraction estimate.
                 if (candidate < clear)
                 {
                     clear = candidate;
                     refracts = blocker.atmosphere;
                     if (clear <= 0) return 0;
                 }
+                if (candidate >= 1) continue;
+                if (first < 0) { first = i; continue; }
+                if (eclipse == null)
+                {
+                    var initial = bodies[first].Body;
+                    eclipse = EclipseUnion.Begin(axis, starRadius);
+                    eclipse.Add(initial.position-observer, initial.Radius);
+                }
+                eclipse.Add(offset, blocker.Radius);
             }
-            return clear;
+            return eclipse == null ? clear : eclipse.Visible(clear);
         }
 
         public void UpdateLocal(bool active, float gain, bool eclipses, bool shadows)

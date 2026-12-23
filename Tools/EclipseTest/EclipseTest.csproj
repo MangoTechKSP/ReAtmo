@@ -1,0 +1,17 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net472</TargetFramework>
+    <PlatformTarget>x64</PlatformTarget>
+    <DebugType>none</DebugType>
+    <AppendTargetFrameworkToOutputPath>false</AppendTargetFrameworkToOutputPath>
+    <OutputPath>..\..\build\out\EclipseTest\</OutputPath>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="..\..\Source\ReAtmo\Atmosphere\EclipseUnion.cs" Link="EclipseUnion.cs" />
+    <Reference Include="$(KspManaged)\Assembly-CSharp.dll" />
+    <Reference Include="$(KspManaged)\Assembly-CSharp-firstpass.dll" />
+    <Reference Include="$(KspManaged)\UnityEngine.dll" />
+    <Reference Include="$(KspManaged)\UnityEngine.CoreModule.dll" />
+  </ItemGroup>
+</Project>
