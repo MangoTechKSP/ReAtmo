@@ -41,6 +41,16 @@ namespace ReAtmo
 
         public bool IsOwnerPort(int index) => sources[index] != null && sources[index].vessel == Owner;
 
+        public bool HasTrailSource(bool smoke, bool contrails)
+        {
+            for (int i = 0; i < Count; i++)
+            {
+                byte fuel = Fuels[i];
+                if ((fuel == 1 && smoke || fuel == 2 && contrails) && IsOwnerPort(i)) return true;
+            }
+            return false;
+        }
+
         public void Update(Vessel vessel, bool includeNearby = true)
         {
             if(vessel!=Owner || partCount!=vessel.parts.Count || nearby!=includeNearby || Time.unscaledTime>=refresh)
