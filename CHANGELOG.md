@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.3.4
+
+- Complete the ten-language settings catalog for navigation, quality presets, profiles and import feedback. Formatted messages also use the built-in translations when an installed translation is unavailable.
+- Show Custom when a quality preset has been edited, and allow the same preset to be reapplied. Settings unrelated to quality presets retain their values.
+- Show localized shader and compute capability status, and label the renderer budget as a setting.
+
 ## 1.3.3
 
 - Reuse volume-cloud draw parameters across the decks of the same planet, including shared data for the front and back of each cloud shell.
