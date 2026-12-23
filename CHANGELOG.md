@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.3.15
+
+- Match near-camera rain and snow particles to the same local temperature estimate used by the lens and air effects. Remove the separate seasonal temperature calculation from the particle shader.
+
 ## 1.3.14
 
 - Reuse planet and camera shader bindings across the flat cloud decks and cloud flare masks of the same planet. Cache frequently used shader property IDs.

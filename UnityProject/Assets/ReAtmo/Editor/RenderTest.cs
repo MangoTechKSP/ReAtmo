@@ -111,6 +111,7 @@ namespace ReAtmo.EditorTools
                 else if (only == "scaled-scissor") TestScaledScissor();
                 else if (only == "cloud-depth") TestCloudDepth();
                 else if (only == "cloud-uniforms") CloudUniformTest.Run(outDir, cloudMaterial, volumeMaterial);
+                else if (only == "precip-phase") TestPrecipitationPhase();
                 else if (only == "cloud-decks") CloudDeckViews();
                 else if (only == "cloud-density") CloudDensityViews();
                 else if (only == "cryogenic") CryogenicViews();
@@ -2518,6 +2519,162 @@ namespace ReAtmo.EditorTools
                 RenderTexture.active = previous;
                 UnityEngine.Object.DestroyImmediate(pixels);
             }
+        }
+
+        private static void TestPrecipitationPhase()
+        {
+            const int width = 481, height = 271;
+            const float clock = 16.28f;
+            var cam = NewCamera(0.2f, 180000);
+            cam.fieldOfView = 62;
+            cam.cullingMask = 0;
+            cam.depthTextureMode = DepthTextureMode.Depth;
+            cam.transform.rotation = Quaternion.Euler(-4, 0, 0);
+            var view = new PlanetView
+            {
+                Name = "Kerbin", RadiusKm = medium.GroundRadius, UnitsToKm = 0.001f,
+                CameraPosKm = Vector3.up * (medium.GroundRadius + 0.032f),
+                Medium = medium, Luts = luts, ApplyBackground = true, UseDepth = true,
+                SunDir = new Vector3(-0.42f, 0.26f, -0.87f).normalized, Time = clock
+            };
+            int pass = atmoMaterial.FindPass("Precipitation");
+            if (pass < 0) throw new Exception("Missing precipitation shader pass");
+            var cells = new Texture2D(32, 32, TextureFormat.RGBA32, false, true)
+                { filterMode = FilterMode.Bilinear, wrapMode = TextureWrapMode.Clamp };
+            garbage.Add(cells);
+            for (int y = 0; y < cells.height; y++)
+            for (int x = 0; x < cells.width; x++)
+            {
+                float east = (x + 0.5f) / cells.width;
+                float north = (y + 0.5f) / cells.height;
+                float strength = Mathf.SmoothStep(0, 1, Mathf.InverseLerp(0.38f, 0.72f, east)) *
+                    (0.7f + 0.3f * Mathf.Sin(north * Mathf.PI));
+                cells.SetPixel(x, y, new Color(strength, 0, 0, 1));
+            }
+            cells.Apply(false);
+
+            byte[] Capture(string name, float snow, float season, Texture map, bool masked = false,
+                float ceiling = 1.7f, bool draw = true, float elapsed = 0)
+            {
+                var rt = new RenderTexture(width, height, 24, RenderTextureFormat.ARGB32, RenderTextureReadWrite.Linear);
+                var pixels = new Texture2D(width, height, TextureFormat.RGBA32, false, true);
+                var cb = new CommandBuffer { name = "ReAtmo precipitation phase test" };
+                var previous = RenderTexture.active;
+                try
+                {
+                    cam.targetTexture = rt;
+                    if (draw)
+                    {
+                        PassSettings settings = Settings();
+                        PlanetPasses.SetCamera(cb, cam, settings);
+                        PlanetPasses.FillCommon(view, cam, settings);
+                        MaterialPropertyBlock block = PlanetPasses.block;
+                        block.SetMatrix("_RE_Body", view.WorldToBody);
+                        block.SetMatrix("_RE_Clip", cam.projectionMatrix * cam.worldToCameraMatrix);
+                        block.SetVector("_RE_Weather", new Vector4(1 - snow, snow, 0, clock + elapsed));
+                        block.SetVector("_RE_Wind", new Vector4(1.8f, 0, 0.6f, 0));
+                        block.SetVector("_RE_Season", new Vector4(0, season, 0, 0));
+                        block.SetVector("_RW_Parameters", new Vector4(map != null ? 1 : 0, ceiling, snow, 0));
+                        block.SetVector("_RW_East", new Vector4(masked ? 7 : 0, 0, 0, 0.5f));
+                        block.SetVector("_RW_North", new Vector4(0, 0, masked ? 3 : 0, 0.5f));
+                        block.SetTexture("_RW_Map", map != null ? map : Texture2D.blackTexture);
+                        cb.DrawProcedural(Matrix4x4.identity, atmoMaterial, pass, MeshTopology.Triangles, 12400 * 6, 1, block);
+                    }
+                    cam.AddCommandBuffer(CameraEvent.BeforeForwardAlpha, cb);
+                    cam.Render();
+                    RenderTexture.active = rt;
+                    pixels.ReadPixels(new Rect(0, 0, width, height), 0, 0, false);
+                    byte[] raw = pixels.GetRawTextureData<byte>().ToArray();
+                    if (raw.Length != width * height * 4) throw new Exception("Wrong precipitation phase target size");
+                    SaveRT(rt, "precip-phase-" + name + ".png", 1);
+                    return raw;
+                }
+                finally
+                {
+                    RenderTexture.active = previous;
+                    cam.RemoveCommandBuffer(CameraEvent.BeforeForwardAlpha, cb);
+                    cb.Release();
+                    cam.targetTexture = null;
+                    rt.Release();
+                    UnityEngine.Object.DestroyImmediate(rt);
+                    UnityEngine.Object.DestroyImmediate(pixels);
+                }
+            }
+
+            int Changed(byte[] a, byte[] b)
+            {
+                int count = 0;
+                for (int i = 0; i < a.Length; i += 4)
+                    if (a[i] != b[i] || a[i + 1] != b[i + 1] || a[i + 2] != b[i + 2]) count++;
+                return count;
+            }
+
+            byte[] clear = Capture("clear", 0, 0, null, draw: false);
+            var failures = new List<string>();
+            foreach (float snow in new[] { 0f, 0.5f, 1f })
+            {
+                string phase = snow == 0 ? "warm" : snow == 1 ? "frozen" : "mixed";
+                // Contradict the old surrogate: the pole used to show flakes in
+                // warm air, while the equator used to show rain in frozen air.
+                view.WorldToBody = snow == 0 ? Matrix4x4.identity :
+                    Matrix4x4.Rotate(Quaternion.AngleAxis(90, Vector3.forward));
+                byte[] mapped = Capture(phase + "-mapped", snow, 1, Texture2D.whiteTexture);
+                byte[] placebo = Capture(phase + "-season-off", snow, 0, Texture2D.whiteTexture);
+                byte[] mapless = Capture(phase + "-mapless", snow, 0, null);
+                if (Changed(mapped, clear) < 24) throw new Exception(phase + ": no visible precipitation");
+                if (Changed(mapped, placebo) != 0 || Changed(mapped, mapless) != 0)
+                    failures.Add(phase + ": local precipitation phase changed with the seasonal surrogate or uniform map");
+            }
+            byte[] allRain = Capture("rain-reference", 0, 0, Texture2D.whiteTexture);
+            byte[] allSnow = Capture("snow-reference", 1, 0, Texture2D.whiteTexture);
+            byte[] mixed = Capture("mix-reference", 0.5f, 0, Texture2D.whiteTexture);
+            if (Changed(mixed, allRain) < 24 || Changed(mixed, allSnow) < 24)
+                throw new Exception("Mixed precipitation did not differ from the endpoint phases");
+            byte[] last = mixed;
+            for (int frame = 1; frame <= 6; frame++)
+            {
+                byte[] next = Capture($"mixed-motion-{frame:D2}", 0.5f, 0, Texture2D.whiteTexture, elapsed: frame / 12f);
+                if (Changed(last, next) < 24) throw new Exception("Mixed precipitation did not move with time");
+                last = next;
+            }
+            byte[] maskedRain = Capture("warm-masked", 0, 1, cells, masked: true);
+            byte[] maskedSnow = Capture("frozen-masked", 1, 1, cells, masked: true);
+            int rainMask = Changed(maskedRain, clear), snowMask = Changed(maskedSnow, clear);
+            if (rainMask < 24 || rainMask >= Changed(allRain, clear) ||
+                snowMask < 24 || snowMask >= Changed(allSnow, clear))
+                failures.Add("Mapped storm coverage did not mask both precipitation phases");
+            if (Changed(Capture("frozen-dry", 1, 1, Texture2D.blackTexture), clear) != 0 ||
+                Changed(Capture("warm-above-deck", 0, 1, Texture2D.whiteTexture, ceiling: -0.5f), clear) != 0)
+                throw new Exception("A dry map or low precipitation ceiling leaked particles");
+
+            bool oldFlare = drawFlare;
+            drawFlare = false;
+            try
+            {
+                cam.transform.rotation = Quaternion.Euler(-8, 0, 0);
+                view.Clouds.Add(new FlatCloudLayer
+                {
+                    Name = "Storm deck", AltitudeKm = 1.4f, ThicknessKm = 0.75f, Coverage = 0.88f,
+                    Opacity = 0.78f, Tint = new Color(0.64f, 0.71f, 0.82f), WeatherTypes = true
+                });
+                view.RainMap = cells;
+                view.RainEast = new Vector4(0.1f, 0, 0, 0.64f);
+                view.RainNorth = new Vector4(0, 0, 0.10f, 0.5f);
+                view.WaterAxis = new Vector3(1.8f, 0, 0.6f);
+                view.Season = new Vector4(0, 1, 0.032f, 0);
+                view.WorldToBody = Matrix4x4.identity;
+                view.FreezeFraction = 0;
+                view.Weather = new Vector4(0.78f, 0, 0, clock);
+                Render("precip-phase-preview-rain", cam, view);
+                view.WorldToBody = Matrix4x4.Rotate(Quaternion.AngleAxis(90, Vector3.forward));
+                view.FreezeFraction = 1;
+                view.Weather = new Vector4(0, 0.78f, 0, clock);
+                Render("precip-phase-preview-snow", cam, view);
+            }
+            finally { drawFlare = oldFlare; }
+
+            if (failures.Count > 0) throw new Exception(string.Join("; ", failures));
+            Debug.Log($"[ReAtmoTest] mapped precipitation phases matched; storm mask left {rainMask} rain and {snowMask} snow pixels");
         }
 
         private static void CloudDeckViews()
