@@ -215,7 +215,9 @@ namespace ReAtmo
             bool sampleTrails = (smoke || contrails.Value) && engines.Count > 0 && craft.mainBody?.atmosphere == true;
             double trailTime = sampleTrails ? Planetarium.GetUniversalTime() : 0;
             Vector3? trailWind = null;
-            if (sampleTrails && flightTrails.NeedsSample(craft, trailTime))
+            // Advance the existing sample cadence even when the active ports leave no trail.
+            if (sampleTrails && flightTrails.NeedsSample(craft, trailTime) &&
+                engines.HasTrailSource(smoke, contrails.Value))
             {
                 var b = craft.mainBody;
                 Quaternion rotation = b.scaledBody != null ? b.scaledBody.transform.rotation : b.transform.rotation;
@@ -266,7 +268,7 @@ namespace ReAtmo
                 {
                     var b = craft.mainBody;
                     Quaternion rotation = b.scaledBody != null ? b.scaledBody.transform.rotation : b.transform.rotation;
-                    air = VesselWind(craft, rotation, Planetarium.GetUniversalTime());
+                    air = VesselWind(craft, rotation, sampleTrails ? trailTime : Planetarium.GetUniversalTime());
                 }
             }
             simulating=true; previousMode=mode.Value;

@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.3.41
+
+- Skip trail weather sampling when no owned engine port can generate an enabled trail, while keeping the same trail cadence and aerodynamic wind.
+
 ## 1.3.40
 
 - Reuse the wind displacement across each volume-density sample for cloud streets, the mean column, resolved clouds and ice. Keep the same densities in camera, ambient and shadow paths.
