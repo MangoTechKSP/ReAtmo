@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.3.28
+
+- Refresh volumetric cloud history when an eclipse or a change in direct or reflected illumination would leave stale brightness. Keep temporal smoothing for stable and slowly changing light.
+
 ## 1.3.27
 
 - Reuse scaled material classification for Mirage surface and oblate shell rendering. A missing menu material safely falls back to the generic path.

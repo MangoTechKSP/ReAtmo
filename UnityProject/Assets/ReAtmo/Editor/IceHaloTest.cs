@@ -18,11 +18,11 @@ namespace ReAtmo.EditorTools
             public Color[] Pixels, Light;
         }
 
-        internal static void Run(string folder, bool reference, bool corona = false)
+        internal static void Run(string folder, bool reference, bool corona = false, bool lightingHistory = false)
         {
             W = corona ? 192 : 320;
             H = corona ? 108 : 180;
-            string effect = corona ? "cloud corona" : "ice halo";
+            string effect = lightingHistory ? "cloud lighting history" : corona ? "cloud corona" : "ice halo";
             var resources = new List<Object>();
             var cb = new CommandBuffer { name = effect + " HDR comparison" };
             var previous = RenderTexture.active;
@@ -211,6 +211,100 @@ namespace ReAtmo.EditorTools
                     // Suppress development, inversion and holes in this uniform liquid sheet.
                     deck.Regime = new Vector4(0.04f, 0, 0.5f, 1);
                     deck.Density = 1.1f;
+                    if (lightingHistory)
+                    {
+                        pv.Volumes.Add(deck);
+                        var small = new Texture2D(W/2, H/2, TextureFormat.RGBAHalf, false, true);
+                        resources.Add(small);
+                        byte[] ReadHistory(RenderTexture buffer)
+                        {
+                            RenderTexture active = RenderTexture.active;
+                            try
+                            {
+                                RenderTexture.active = buffer;
+                                small.ReadPixels(new Rect(0, 0, small.width, small.height), 0, 0, false);
+                                return small.GetRawTextureData();
+                            }
+                            finally { RenderTexture.active = active; }
+                        }
+                        void CheckReuse()
+                        {
+                            Capture(false, true);
+                            if (!pv.PersistentCloudBuffer || !history.Reused)
+                                throw new Exception("Lost the steady cloud history");
+                        }
+                        int glowingBlackFrames = 0;
+                        int LitPixels(byte[] data)
+                        {
+                            int lit = 0;
+                            for (int i = 0; i < data.Length; i += 8)
+                            {
+                                bool bright = false;
+                                for (int channel = 0; channel < 6; channel += 2)
+                                {
+                                    int half = (data[i + channel] | (data[i + channel + 1] << 8)) & 0x7fff;
+                                    if (half >= 0x7c00) throw new Exception("Nonfinite cloud light");
+                                    bright |= half != 0;
+                                }
+                                if (bright) lit++;
+                            }
+                            return lit;
+                        }
+                        void CheckFresh(string label, bool dark = false)
+                        {
+                            Capture(false, true);
+                            bool reused = history.Reused;
+                            byte[] live = ReadHistory(history.Light), depth = ReadHistory(history.Moments);
+                            history.Release();
+                            Capture(false, true);
+                            byte[] clean = ReadHistory(history.Light), cleanDepth = ReadHistory(history.Moments);
+                            int differences = 0;
+                            for (int i = 0; i < live.Length; i++) if (live[i] != clean[i]) differences++;
+                            for (int i = 0; i < depth.Length; i++) if (depth[i] != cleanDepth[i]) differences++;
+                            if (dark)
+                            {
+                                int lit = LitPixels(live);
+                                if (LitPixels(clean) != 0 || (!reference && lit != 0))
+                                    throw new Exception(label + " unexpectedly lit cloud pixels");
+                                if (lit != 0) glowingBlackFrames++;
+                                Debug.Log("[ReAtmoTest] cloud " + label + " lit pixels=" + lit);
+                            }
+                            if (!reference && (reused || differences != 0))
+                                throw new Exception(label + " used a stale light buffer");
+                            File.WriteAllBytes(Path.Combine(folder, label + "-transition.rgba16f"), live);
+                            File.WriteAllBytes(Path.Combine(folder, label + "-fresh.rgba16f"), clean);
+                            Debug.Log("[ReAtmoTest] cloud " + label + " reused=" + reused + " differing bytes=" + differences);
+                            CheckReuse();
+                        }
+                        pv.SunColor = Color.white;
+                        Capture(false, true);
+                        CheckReuse();
+                        pv.SunColor = Color.white * 0.99f;
+                        CheckReuse();
+                        pv.SunColor = Color.white * 0.61f;
+                        CheckFresh("partial-eclipse");
+                        pv.SunColor = Color.black;
+                        CheckFresh("total-eclipse", true);
+                        pv.SunColor = Color.white;
+                        CheckFresh("sun-return");
+                        pv.SunColor = Color.black;
+                        pv.SunDir = Vector3.down;
+                        pv.ReflectedLight = new Vector4(0.016f, 0.019f, 0.024f, 0.024f);
+                        pv.ReflectorDirection = new Vector4(source.x, source.y, source.z, 0.0062f);
+                        Capture(false, true);
+                        CheckReuse();
+                        pv.ReflectedLight *= 0.99f;
+                        CheckReuse();
+                        pv.ReflectedLight *= 0.53f;
+                        CheckFresh("moon-dimming");
+                        Vector3 other = (source + cam.transform.right * 0.19f).normalized;
+                        pv.ReflectorDirection = new Vector4(other.x, other.y, other.z, 0.0062f);
+                        CheckFresh("moon-direction");
+                        pv.ReflectedLight = Vector4.zero;
+                        CheckFresh("moon-occlusion", true);
+                        if (reference && glowingBlackFrames == 0) throw new Exception("The reference did not reproduce stale cloud light");
+                        return;
+                    }
                     var lamp = (source + 0.055f * cam.transform.right).normalized;
                     void Moon(bool active)
                     {

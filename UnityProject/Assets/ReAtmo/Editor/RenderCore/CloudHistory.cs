@@ -12,7 +12,8 @@ namespace ReAtmo.RenderCore
         Camera camera;
         VolumeCloudLayer layer;
         Matrix4x4 projection, worldToLayer;
-        Vector3 cameraPos, sun;
+        Vector3 cameraPos, sun, reflector;
+        Vector4 sunlight, reflectedLight;
         Quaternion rotation;
         double time;
         Matrix4x4 previousLens;
@@ -67,9 +68,14 @@ namespace ReAtmo.RenderCore
             Matrix4x4 lens = cam.projectionMatrix;
             float lensChange = camera==cam && previousLens.m11!=0
                 ? Mathf.Abs(Mathf.Log(Mathf.Abs(lens.m11/previousLens.m11))) : 1;
+            Vector4 incomingSunlight = pv.SunColor;
+            incomingSunlight.w = 0; // The volume march uses only solar RGB.
+            Vector3 incomingReflector = pv.ReflectorDirection;
             Reused = previousOptics==optics && camera==cam && layer==current && index==lastFrame+1
                 && System.Math.Abs(time-pv.Time)<0.5 && Quaternion.Angle(rotation,cam.transform.rotation)<8
-                && lensChange<0.32f && coveragePhase==current.BakedPhase && move.sqrMagnitude<0.25f && Vector3.Dot(sun,pv.SunDir)>0.999f;
+                && lensChange<0.32f && coveragePhase==current.BakedPhase && move.sqrMagnitude<0.25f && Vector3.Dot(sun,pv.SunDir)>0.999f
+                && SimilarLight(sunlight,incomingSunlight) && SimilarLight(reflectedLight,pv.ReflectedLight)
+                && (pv.ReflectedLight.w<=0 || Vector3.Dot(reflector,incomingReflector)>0.999f);
             if (Reused)
             {
                 block.SetMatrix("_RV_Previous", projection * Matrix4x4.Translate(move) * delta);
@@ -88,7 +94,15 @@ namespace ReAtmo.RenderCore
             previousLens=lens; coveragePhase=current.BakedPhase; previousOptics=optics;
             camera=cam; layer=current; worldToLayer=frame; cameraPos=pv.CameraPosKm;
             lastFrame=index; time=pv.Time; rotation=cam.transform.rotation; sun=pv.SunDir;
+            sunlight=incomingSunlight; reflectedLight=pv.ReflectedLight; reflector=incomingReflector;
             return true;
+        }
+
+        static bool SimilarLight(Vector4 before, Vector4 after)
+        {
+            float change = (before-after).sqrMagnitude;
+            // A change of two percent already moves beyond the useful history for a sudden eclipse.
+            return change == 0 || change <= 0.0004f * Mathf.Max(before.sqrMagnitude,after.sqrMagnitude);
         }
     }
 }
