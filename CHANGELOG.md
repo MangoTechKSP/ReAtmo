@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.3.26
+
+- Correct the eclipse prefilter for grazing transits of a large apparent planet or moon. Direct and reflected lighting include partial occlusion at the edge of the apparent stellar disc.
+
 ## 1.3.25
 
 - Skip angular trigonometry for planet discs that cannot cross the solar lens flare. Preserve the original visibility calculation at partial and total transits.
