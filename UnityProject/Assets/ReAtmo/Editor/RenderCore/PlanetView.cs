@@ -80,6 +80,7 @@ namespace ReAtmo.RenderCore
         public Vector3 SunDir = Vector3.up;
         public Color SunColor = Color.white;
         public float SunDiscRadius = 0.00465f;
+        internal float GloryFallbackDiscRadius = 0f;
         public Vector4 ReflectorDirection, ReflectedLight;
 
         public float RadiusKm;

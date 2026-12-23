@@ -83,7 +83,7 @@ namespace ReAtmo.Rendering
             pv.Medium = a.Medium;
             pv.Luts = a.LutsReady ? a.Luts : null;
             pv.SunColor = Color.white;
-            pv.SunDiscRadius = 0;
+            pv.SunDiscRadius = pv.GloryFallbackDiscRadius = 0;
             pv.ReflectorDirection = pv.ReflectedLight = Vector4.zero;
             pv.AtmosphereFrame = Matrix4x4.identity;
             pv.UseMeshSurface = false;
@@ -332,8 +332,11 @@ namespace ReAtmo.Rendering
             Sun sun = Sun.Instance;
             if (sun != null && sun.sun != null && sun.sun != b.Body)
             {
-                Vector3d toSun = (sun.sun.position - b.Body.position).normalized;
+                Vector3d offset = sun.sun.position - b.Body.position;
+                double distance = offset.magnitude;
+                Vector3d toSun = distance > 1 ? offset / distance : offset.normalized;
                 pv.SunDir = new Vector3((float)toSun.x, (float)toSun.y, (float)toSun.z);
+                if (distance > sun.sun.Radius) pv.GloryFallbackDiscRadius = (float)(sun.sun.Radius / distance);
             }
             else pv.SunDir = Vector3.up;
 

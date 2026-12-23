@@ -97,9 +97,13 @@ namespace ReAtmo.EditorTools
                 else if (only == "moonbow") MoonBowViews();
                 else if (only == "ice-pillars") IcePillarViews();
                 else if (only == "cloud-corona" || only == "cloud-corona-reference")
-                    IceHaloTest.Run(outDir, only == "cloud-corona-reference", true);
+                    IceHaloTest.Run(outDir, only == "cloud-corona-reference", IceHaloTest.Mode.Corona);
+                else if (only == "cloud-glory" || only == "cloud-glory-reference")
+                    IceHaloTest.Run(outDir, only == "cloud-glory-reference", IceHaloTest.Mode.Glory);
+                else if (only == "cloud-glory-motion")
+                    IceHaloTest.Run(outDir, false, IceHaloTest.Mode.GloryMotion);
                 else if (only == "cloud-light-history" || only == "cloud-light-history-reference")
-                    IceHaloTest.Run(outDir, only == "cloud-light-history-reference", true, true);
+                    IceHaloTest.Run(outDir, only == "cloud-light-history-reference", IceHaloTest.Mode.LightingHistory);
                 else if (only == "ice-halo" || only == "ice-halo-reference")
                     IceHaloTest.Run(outDir, only == "ice-halo-reference");
                 else if (only == "dynamic-ice-pillars") IcePillarViews(true);

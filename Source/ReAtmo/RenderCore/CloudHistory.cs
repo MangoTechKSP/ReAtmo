@@ -3,6 +3,9 @@ using UnityEngine.Rendering;
 
 namespace ReAtmo.RenderCore
 {
+    [System.Flags]
+    internal enum CloudHistoryOptics { None = 0, IceHalo = 1, IcePillars = 2, Corona = 4, Glory = 8 }
+
     // One local camera, one volume. The write pair replaces the transient MRTs.
     // No full-resolution history, no separate colour copy or extra resolve pass.
     public sealed class CloudHistory
@@ -18,7 +21,7 @@ namespace ReAtmo.RenderCore
         double time;
         Matrix4x4 previousLens;
         double coveragePhase;
-        bool previousOptics;
+        CloudHistoryOptics previousOptics;
         public int Bytes { get; private set; }
         public bool Reused { get; private set; }
         public RenderTexture Light => buffers[previous];
@@ -39,9 +42,9 @@ namespace ReAtmo.RenderCore
         }
 
         public bool Begin(PlanetView pv, Camera cam, VolumeCloudLayer current, int w, int h, MaterialPropertyBlock block)
-            => Begin(pv, cam, current, w, h, block, false);
+            => Begin(pv, cam, current, w, h, block, CloudHistoryOptics.None);
 
-        internal bool Begin(PlanetView pv, Camera cam, VolumeCloudLayer current, int w, int h, MaterialPropertyBlock block, bool optics)
+        internal bool Begin(PlanetView pv, Camera cam, VolumeCloudLayer current, int w, int h, MaterialPropertyBlock block, CloudHistoryOptics optics)
         {
             long bytes = (long)w*h*24;
             if (bytes > 32*1024*1024 || !SystemInfo.SupportsRenderTextureFormat(RenderTextureFormat.RGHalf))

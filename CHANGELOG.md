@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.3.31
+
+- Use a measured droplet-size scale and Mie backscattering profile for liquid-cloud glories. Both flat and volumetric clouds use a shared small lookup to reproduce color order and source-size softening.
+- Expose separate cloud glory and sky ice optics controls, retaining the previous preference when first upgrading.
+
 ## 1.3.30
 
 - Reuse each day's eligible tropical cyclone peaks and the wind sample latitude. Skip upper jet calculations where the profile has zero weight. Preserve seasonal storms and the wind vectors passed to the renderer and the aircraft.
