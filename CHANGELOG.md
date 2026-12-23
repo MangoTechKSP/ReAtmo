@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.3.43
+
+- Reuse Rayleigh and Mie densities for the atmosphere shaft fill. Keep the same shaft response, atmospheric extinction and geometry.
+
 ## 1.3.42
 
 - Keep the settings panel reachable on short viewports by shrinking the tab contents into a scroll area. Leave normal-height layouts and input focus intact.

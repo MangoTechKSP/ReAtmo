@@ -242,7 +242,8 @@ Shader "ReAtmo/Atmosphere/Composite"
                 float shaft = lerp(1.0, beam, openAir * sunward);
                 float forwardDust = phaseM * smoothstep(0.12, 0.87, cosTheta) *
                     openAir * saturate(beam - 0.46) * _RV_Enable.z * 0.17;
-                float dense = saturate(0.40 * exp(-alt * _RA_MieScat.a) + 0.60 * exp(-alt * _RA_Rayleigh.a));
+                // Below sea level both unclamped profiles would saturate this sum to one.
+                float dense = saturate(0.40 * m.densityMR.x + 0.60 * m.densityMR.y);
                 float fill = 1.0 - 0.26 * (1.0 - shaft) * dense;
                 float3 src = shaft * terrain * SunTransmittance(pr, muSun) * (m.scatR * phaseR + m.scatM * (phaseM + forwardDust))
                     + fill * MultiScatter(alt, muSun) * (m.scatR + m.scatM);
