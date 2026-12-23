@@ -81,7 +81,7 @@ namespace ReAtmo.Rendering
             pv.RadiusKm = (float)(a.RadiusM / 1000.0);
             pv.Aurora = a.AtmosphereHeightM>0 || a.HasAtmosphere ? Aurora.For(a.Body) : default(Aurora);
             pv.Medium = a.Medium;
-            pv.Luts = a.LutsReady ? a.Luts : null;
+            pv.Luts = null;
             pv.SunColor = Color.white;
             pv.SunDiscRadius = pv.GloryFallbackDiscRadius = 0;
             pv.ReflectorDirection = pv.ReflectedLight = Vector4.zero;
@@ -117,6 +117,7 @@ namespace ReAtmo.Rendering
                 if (radiusUnits <= 0f) continue;
 
                 PlanetView pv = Rent(e, a);
+                pv.Luts = a.LutsReady ? a.Luts : null;
                 pv.UnitsToKm = pv.RadiusKm / radiusUnits;
                 pv.AtmosphereFrame = mp.AtmosphereFrame;
                 pv.CameraPosKm = (cam.transform.position - renderer.bounds.center) * pv.UnitsToKm;
@@ -159,15 +160,22 @@ namespace ReAtmo.Rendering
                 if (a == null) continue;
 
                 PlanetView pv = Rent(e, a);
-                FillFromBody(pv, a, b, camLocal, rc.Frame.UniversalTime);
+                SetBodyPosition(pv, b.Body, camLocal);
                 pv.UnitsToKm = (float)(ScaledSpace.ScaleFactor / 1000.0);
                 pv.ApplyBackground = true;
                 Renderer renderer = b.ScaledRenderer;
                 Material surface = renderer != null ? renderer.sharedMaterial : null;
                 ScaledMaterial kind = ClassifyScaledMaterial(surface);
+                bool mirageGasGiant = kind == ScaledMaterial.MirageGasGiant;
+                if (mirageGasGiant) pv.WorldToBody = BodyRotation(b);
                 bool nativeBands = BindScaledShape(pv, surface, kind);
                 var layers = drawFlat && (!nativeBands || !UseNativeBands(a.Config)) ? a.MenuLayers : null;
+                // Visibility uses Medium.TopRadius even before the LUT textures are ready.
                 if (!PlanetPasses.IsVisible(pv,cam,FlatRadius(pv,layers))) continue;
+                pv.Luts = a.LutsReady ? a.Luts : null;
+                SetBodySun(pv, b.Body);
+                if (!mirageGasGiant) pv.WorldToBody = BodyRotation(b);
+                pv.Time = rc.Frame.UniversalTime;
                 if (layers != null) AddFlatLayers(pv,layers);
 
                 pv.UseMeshSurface = UsesMirageScaledSurface(renderer, cam, kind);
@@ -259,7 +267,11 @@ namespace ReAtmo.Rendering
             if (a == null) return;
 
             PlanetView pv = Rent(e, a);
-            FillFromBody(pv, a, b, rc.Camera.transform.position, rc.Frame.UniversalTime);
+            pv.Luts = a.LutsReady ? a.Luts : null;
+            SetBodyPosition(pv, b.Body, rc.Camera.transform.position);
+            SetBodySun(pv, b.Body);
+            pv.WorldToBody = BodyRotation(b);
+            pv.Time = rc.Frame.UniversalTime;
             pv.UnitsToKm = 0.001f;
             pv.UseDepth = true;
             var farCamera = ReAtmoScene.FarCamera;
@@ -324,26 +336,28 @@ namespace ReAtmo.Rendering
         }
 
         /// <param name="camLocal">Camera position in the local (unscaled) world, metres.</param>
-        private static void FillFromBody(PlanetView pv, PlanetAssets a, BodyBinding b, Vector3d camLocal, double time)
+        private static void SetBodyPosition(PlanetView pv, CelestialBody body, Vector3d camLocal)
         {
-            Vector3d rel = camLocal - b.Body.position;
+            Vector3d rel = camLocal - body.position;
             pv.CameraPosKm = new Vector3((float)(rel.x / 1000.0), (float)(rel.y / 1000.0), (float)(rel.z / 1000.0));
+        }
 
+        private static void SetBodySun(PlanetView pv, CelestialBody body)
+        {
             Sun sun = Sun.Instance;
-            if (sun != null && sun.sun != null && sun.sun != b.Body)
+            if (sun != null && sun.sun != null && sun.sun != body)
             {
-                Vector3d offset = sun.sun.position - b.Body.position;
+                Vector3d offset = sun.sun.position - body.position;
                 double distance = offset.magnitude;
                 Vector3d toSun = distance > 1 ? offset / distance : offset.normalized;
                 pv.SunDir = new Vector3((float)toSun.x, (float)toSun.y, (float)toSun.z);
                 if (distance > sun.sun.Radius) pv.GloryFallbackDiscRadius = (float)(sun.sun.Radius / distance);
             }
             else pv.SunDir = Vector3.up;
-
-            pv.WorldToBody = b.ScaledTransform != null
-                ? Matrix4x4.Rotate(Quaternion.Inverse(b.ScaledTransform.rotation))
-                : Matrix4x4.identity;
-            pv.Time = time;
         }
+
+        private static Matrix4x4 BodyRotation(BodyBinding b) => b.ScaledTransform != null
+            ? Matrix4x4.Rotate(Quaternion.Inverse(b.ScaledTransform.rotation))
+            : Matrix4x4.identity;
     }
 }

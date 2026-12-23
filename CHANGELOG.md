@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.3.39
+
+- Delay solar and transform inputs for scaled-space planets until they can contribute to the camera. Preserve cloud, atmosphere and oblate Mirage bounds during visibility checks.
+
 ## 1.3.38
 
 - Reuse fixed layout options for settings sliders and choice rows to cut managed allocation while the panel is open.
