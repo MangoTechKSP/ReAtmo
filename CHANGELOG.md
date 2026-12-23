@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.3.29
+
+- Let adaptive cloud quality respond to consecutive frames slower than four FPS. Isolated loading stalls are still ignored, and the usual recovery restores cloud quality when frame times improve.
+
 ## 1.3.28
 
 - Refresh volumetric cloud history when an eclipse or a change in direct or reflected illumination would leave stale brightness. Keep temporal smoothing for stable and slowly changing light.

@@ -2,26 +2,38 @@ using UnityEngine;
 
 namespace ReAtmo.RenderCore
 {
-    // Whole-frame feedback, not a GPU timer. Reject scene loads and short
-    // physics spikes. Never rebuild the weather map on a budget change.
+    // Whole-frame feedback. Ignore isolated loading stalls and respond to sustained pressure.
+    // Never rebuild the weather map on a budget change.
     public sealed class CloudFrameBudget
     {
         public int Level { get; private set; }
         public float MeanMs { get; private set; }
         internal int ObservedFps => target;
         float pressure, recovery, cooldown;
-        int target;
+        int target, slowFrames;
 
         public void Reset()
         {
-            Level = target = 0;
+            Level = target = slowFrames = 0;
             MeanMs = pressure = recovery = cooldown = 0;
         }
 
         public void Observe(float seconds, int fps)
         {
             if (target != fps) { Reset(); target = fps; }
-            if (fps <= 0 || seconds <= 0 || seconds > 0.25f) return;
+            if (fps <= 0 || !(seconds > 0) || float.IsInfinity(seconds)) return;
+            if (seconds > 0.25f)
+            {
+                // Two consecutive stalls may be a scene transition. A third indicates
+                // sustained overload, so admit a capped sample into the usual feedback.
+                if (slowFrames < 2)
+                {
+                    slowFrames++;
+                    return;
+                }
+                seconds = 0.25f;
+            }
+            else slowFrames = 0;
             float ms = seconds * 1000;
             MeanMs = MeanMs == 0 ? ms : Mathf.Lerp(MeanMs, ms, 1 - Mathf.Exp(-seconds * 4));
             float load = MeanMs * fps / 1000;
