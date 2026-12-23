@@ -76,6 +76,10 @@ namespace ReAtmo.RenderCore
         public static readonly int Sun = Shader.PropertyToID("_RA_Sun");
         public static readonly int Flags = Shader.PropertyToID("_RA_Flags");
         public static readonly int March = Shader.PropertyToID("_RA_March");
+        internal static readonly int MaskCount = Shader.PropertyToID("_RA_MaskCount");
+        internal static readonly int AtmosphereFrame = Shader.PropertyToID("_RA_AtmosphereFrame");
+        internal static readonly int SkyExposure = Shader.PropertyToID("_RA_SkyExposure");
+        internal static readonly int DropletOptics = Shader.PropertyToID("_RA_DropletOptics");
         public static readonly int SceneCopy = Shader.PropertyToID("_RA_SceneCopy");
 
         public static readonly int CloudShell = Shader.PropertyToID("_RC_Shell");
@@ -86,6 +90,11 @@ namespace ReAtmo.RenderCore
         public static readonly int CloudMapChannel = Shader.PropertyToID("_RC_MapChannel");
         public static readonly int CloudWorldToLayer = Shader.PropertyToID("_RC_WorldToLayer");
         public static readonly int CloudCoverageMap = Shader.PropertyToID("_RC_CoverageMap");
+        internal static readonly int CloudJets = Shader.PropertyToID("_RC_Jets");
+        internal static readonly int CloudEarthLayerHeight = Shader.PropertyToID("_RC_EarthLayerHeight");
+        internal static readonly int CloudClimate = Shader.PropertyToID("_RC_Climate");
+        internal static readonly int CloudWeatherSize = Shader.PropertyToID("_RC_WeatherSize");
+        internal static readonly int CloudWeight = Shader.PropertyToID("_RC_Weight");
 
         public static readonly int VolShell = Shader.PropertyToID("_RV_Shell");
         public static readonly int VolNoise = Shader.PropertyToID("_RV_Noise");

@@ -110,6 +110,7 @@ namespace ReAtmo.EditorTools
                 }
                 else if (only == "scaled-scissor") TestScaledScissor();
                 else if (only == "cloud-depth") TestCloudDepth();
+                else if (only == "cloud-uniforms") CloudUniformTest.Run(outDir, cloudMaterial, volumeMaterial);
                 else if (only == "cloud-decks") CloudDeckViews();
                 else if (only == "cloud-density") CloudDensityViews();
                 else if (only == "cryogenic") CryogenicViews();

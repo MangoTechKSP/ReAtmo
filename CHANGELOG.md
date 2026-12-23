@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.3.14
+
+- Reuse planet and camera shader bindings across the flat cloud decks and cloud flare masks of the same planet. Cache frequently used shader property IDs.
+
 ## 1.3.13
 
 - Skip the centre depth read when volumetric clouds gather depths from the coarse pixel corners. Reject rays with no visible shell span before that gather.
