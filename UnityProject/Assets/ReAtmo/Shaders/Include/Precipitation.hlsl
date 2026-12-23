@@ -1,7 +1,7 @@
 // One draw, no particle objects, no persistent buffers. Positions repeat
 // in three nested volumes, anchored to the rotating planet in metres.
 float4x4 _RE_Body;
-float4 _RE_Weather,_RE_Wind,_RE_Anchor,_RE_Season,_RE_CamMotion;
+float4 _RE_Weather,_RE_Wind,_RE_Anchor,_RE_CamMotion;
 int _RE_JetCount;
 float4 _RE_JetStart[4],_RE_JetVector[4];
 #include "StormField.hlsl"
@@ -25,11 +25,9 @@ Drop DropVert(uint vertex:SV_VertexID)
     float3 shape=DropRandom(id+91721u);
     float box=id%10u<2u ? 8 : id%10u<6u ? 32 : 128;
     float3 up=normalize(_RA_CamPos.xyz);
-    float3 flakeBody=normalize(mul((float3x3)_RE_Body,_RA_CamPos.xyz));
-    float lat=flakeBody.y;
-    float kelvin=_RE_Season.y>0.5 ? 286-34*lat*lat+18*lat*_RE_Season.x : 275-6*_RW_Parameters.z;
-    float snowFraction=_RE_Season.y>0.5 ? saturate((274.2-kelvin)/7.5) :
-        (_RW_Parameters.x>0.5 ? _RW_Parameters.z : _RE_Weather.y/max(0.0001,_RE_Weather.x+_RE_Weather.y));
+    // Match the local weather phase used by the lens, haze and particle budget.
+    float snowFraction=_RW_Parameters.x>0.5 ? _RW_Parameters.z :
+        _RE_Weather.y/max(0.0001,_RE_Weather.x+_RE_Weather.y);
     float snow=1-step(snowFraction,shape.z);
     float3 velocity=lerp(0.48,0.81,snow)*_RE_Wind.xyz - up*lerp(6+3*shape.x,0.55+1.1*shape.y,snow);
     float3 advect=mul((float3x3)_RE_Body,velocity);
