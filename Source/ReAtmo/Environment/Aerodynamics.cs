@@ -85,7 +85,8 @@ namespace ReAtmo
         Vessel vessel;
         Part root;
         float angle=5, speed=55, lastAngle=999, lastSpeed;
-        bool tunnel;
+        bool tunnel, tunnelTogglePending;
+        private static readonly GUILayoutOption[] TunnelImageLayout = { GUILayout.Width(400), GUILayout.Height(200) };
         TunnelGrid grid;
         int iterations, replaced, consumed, precision = 1;
         GpuTunnel gpu;
@@ -121,7 +122,8 @@ namespace ReAtmo
             root=null;
             vessel=null;
             stations.Clear();
-            tunnel=false;
+            tunnel = tunnelTogglePending = false;
+            previewLoads = Vector2.zero;
             lastForce=Vector3.zero;
         }
 
@@ -457,55 +459,78 @@ namespace ReAtmo
 
         public void Panel(int mode,int quality,Aerodynamics current)
         {
-            bool editor=HighLogic.LoadedSceneIsEditor;
-            Vessel craft=HighLogic.LoadedSceneIsFlight ? FlightGlobals.ActiveVessel : null;
-            if (!editor && craft==null) { Clear(); return; }
-            var parts=editor ? EditorLogic.fetch?.ship?.parts : craft.parts;
-            if (parts==null || parts.Count==0) { Clear(); return; }
+            bool editor = HighLogic.LoadedSceneIsEditor;
+            Vessel craft = HighLogic.LoadedSceneIsFlight ? FlightGlobals.ActiveVessel : null;
+            if (!editor && craft == null) { Clear(); return; }
+            var parts = editor ? EditorLogic.fetch?.ship?.parts : craft.parts;
+            if (parts == null || parts.Count == 0) { Clear(); return; }
+
+            EventType phase = Event.current.type;
+            // Opening or closing changes the set of controls in the next layout.
+            if (phase == EventType.Layout && tunnelTogglePending)
+            {
+                tunnelTogglePending = false;
+                if (tunnel) Clear();
+                else
+                {
+                    tunnel = true;
+                    lastAngle = 999;
+                }
+            }
             if (GUILayout.Button(UI.Loc.T(tunnel ? "tunnel_close" : "tunnel_open")))
-            {
-                tunnel=!tunnel; lastAngle=999;
-                if (!tunnel) { Clear(); return; }
-            }
+                tunnelTogglePending = true;
             if (!tunnel) return;
-            foreach(var part in parts) if(part==null) return;
-            Bind(parts,craft,current);
-            SetPrecision(quality);
-            previewMode=mode==2 ? 2 : 1;
-            Transform tr=editor ? parts[0].transform : craft.ReferenceTransform;
-            Vector3 forward=editor && EditorDriver.editorFacility==EditorFacility.SPH ? Vector3.forward : tr.up;
-            Vector3 up=editor && EditorDriver.editorFacility==EditorFacility.SPH ? Vector3.up : -tr.forward;
-            GUILayout.Label(string.Format("{0}  {1:F1} deg     {2:F0} m/s",UI.Loc.T("tunnel_aoa"),angle,speed));
-            angle=GUILayout.HorizontalSlider(angle,-22f,22f);
-            speed=GUILayout.HorizontalSlider(speed,5f,190f);
-            if(Event.current.type==EventType.Repaint)
-                AdvanceGrid(forward,up,angle,speed,Time.unscaledDeltaTime);
-            if(grid==null) return;
-            if (image==null)
-            {
-                image=new Texture2D(grid.Columns,grid.Rows,TextureFormat.RGB24,false);
-                image.filterMode=FilterMode.Point;
-                nextPaint=0;
-            }
-            if (grid!=null && Time.realtimeSinceStartup>=nextPaint)
-            {
-                grid.Paint(); image.SetPixels32(grid.Pixels); image.Apply(false,false); nextPaint=Time.realtimeSinceStartup+0.15f;
-            }
-            Vector3 test=(forward*Mathf.Cos(angle*Mathf.Deg2Rad)-up*Mathf.Sin(angle*Mathf.Deg2Rad))*speed;
-            if(Event.current.type==EventType.Repaint)
-            {
-                Vector3 force=Vector3.zero;
-                Project(test,up);
-                float blend=previewMode==2 ? FluidWeight(speed/340f) : 0;
-                foreach(var s in stations)
-                    if(s.Part!=null && !s.Part.ShieldedFromAirstream) force+=Force(s,s.Part.transform,test,up,1.225f,340f,blend);
-                previewLoads=new Vector2(Vector3.Dot(force,Vector3.ProjectOnPlane(up,test).normalized),-Vector3.Dot(force,test.normalized));
-            }
+
+            previewMode = mode == 2 ? 2 : 1;
+            GUILayout.Label(string.Format("{0}  {1:F1}°     {2:F0} m/s",UI.Loc.T("tunnel_aoa"),angle,speed));
+            angle = GUILayout.HorizontalSlider(angle,-22f,22f);
+            speed = GUILayout.HorizontalSlider(speed,5f,190f);
+            if (phase == EventType.Repaint) RepaintTunnel(parts,craft,current,editor,quality);
+
             GUILayout.Label(UI.Loc.T(previewMode==2 ? "opt_aero_fluid" : "opt_aero_grid")+(gpu!=null ? "  GPU" : "  CPU"));
-            GUILayout.Label($"{grid.Columns} × {grid.Rows}");
-            GUILayout.Label(image,GUILayout.Width(400),GUILayout.Height(200));
+            GUILayout.Label(grid != null ? $"{grid.Columns} × {grid.Rows}" : UI.Loc.T("tunnel_preparing"));
+            if (image != null) GUILayout.Label(image,TunnelImageLayout);
+            else GUILayout.Label(GUIContent.none,TunnelImageLayout);
             GUILayout.Label(string.Format(UI.Loc.T("tunnel_forces")+"  {0:F2} / {1:F2} kN",previewLoads.x,previewLoads.y));
             GUILayout.Label(UI.Loc.T("tunnel_hint"));
+        }
+
+        private void RepaintTunnel(List<Part> parts,Vessel craft,Aerodynamics current,bool editor,int quality)
+        {
+            foreach (var part in parts)
+                if (part == null) return;
+            Transform tr = editor ? parts[0].transform : craft.ReferenceTransform;
+            if (tr == null) return;
+            Bind(parts,craft,current);
+            SetPrecision(quality);
+            bool horizontal = editor && EditorDriver.editorFacility == EditorFacility.SPH;
+            Vector3 forward = horizontal ? Vector3.forward : tr.up;
+            Vector3 up = horizontal ? Vector3.up : -tr.forward;
+            AdvanceGrid(forward,up,angle,speed,Time.unscaledDeltaTime);
+            if (grid == null) return;
+            if (image == null)
+            {
+                image = new Texture2D(grid.Columns,grid.Rows,TextureFormat.RGB24,false);
+                image.filterMode = FilterMode.Point;
+                nextPaint = 0;
+            }
+            float now = Time.realtimeSinceStartup;
+            if (now >= nextPaint)
+            {
+                grid.Paint();
+                image.SetPixels32(grid.Pixels);
+                image.Apply(false,false);
+                nextPaint = now + 0.15f;
+            }
+
+            Vector3 test = (forward*Mathf.Cos(angle*Mathf.Deg2Rad)-up*Mathf.Sin(angle*Mathf.Deg2Rad))*speed;
+            Vector3 force = Vector3.zero;
+            Project(test,up);
+            float blend = previewMode == 2 ? FluidWeight(speed/340f) : 0;
+            foreach (var station in stations)
+                if (station.Part != null && !station.Part.ShieldedFromAirstream)
+                    force += Force(station,station.Part.transform,test,up,1.225f,340f,blend);
+            previewLoads = new Vector2(Vector3.Dot(force,Vector3.ProjectOnPlane(up,test).normalized),-Vector3.Dot(force,test.normalized));
         }
     }
 }

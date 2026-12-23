@@ -374,6 +374,8 @@ namespace ReAtmo.UI
                 "Anstellwinkel", "Angle d’attaque", "Ángulo de ataque", "Ângulo de ataque", "Angolo d’attacco"),
             ["tunnel_forces"] = Text("Estimated lift / drag", "估算升力 / 阻力", "估算升力 / 阻力", "Расчётная подъёмная сила / сопротивление", "推定揚力 / 抗力",
                 "Geschätzter Auftrieb / Luftwiderstand", "Portance et traînée estimées", "Sustentación y resistencia estimadas", "Sustentação e arrasto estimados", "Portanza e resistenza stimate"),
+            ["tunnel_preparing"] = Text("Preparing airflow preview…", "正在准备气流预览…", "正在準備氣流預覽…", "Подготовка визуализации потока…", "気流プレビューを準備中…",
+                "Strömungsvorschau wird vorbereitet…", "Préparation de l’aperçu de l’écoulement…", "Preparando la vista del flujo de aire…", "Preparando a prévia do fluxo de ar…", "Preparazione dell’anteprima del flusso d’aria…"),
             ["tunnel_hint"] = Text("Sea-level side view. Blue is slow, red is fast. Stock previews grid loads. Fluid uses low-speed 2D flow and blends to grid loads at high Mach.",
                 "海平面侧视流场，蓝慢红快。原版模式下预览点阵升阻力。流体模式使用低速二维流场，高马赫数过渡到点阵。",
                 "海平面側視流場，藍慢紅快。原版模式預覽點陣升阻力。流體模式在低速使用二維流場，高馬赫數時過渡至點陣。",
