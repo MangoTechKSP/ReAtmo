@@ -209,9 +209,9 @@ namespace ReAtmo.UI
             ReAtmoLoader.MasterEnabled.Value = GUILayout.Toggle(ReAtmoLoader.MasterEnabled.Value, " " + Loc.T("ov_enabled"));
             GUILayout.Space(8f);
 
-            GUILayout.Label(Loc.T("ov_preset"), headerStyle);
+            int current = SettingsRegistry.ActivePreset();
+            GUILayout.Label(current < 0 ? Loc.T("ov_preset") + " · " + Loc.T("preset_custom") : Loc.T("ov_preset"), headerStyle);
             GUILayout.BeginHorizontal();
-            int current = SettingsStore.GetInt("core.preset", -1);
             DrawPresetButton(PresetLevel.Low, "preset_low", current);
             DrawPresetButton(PresetLevel.Medium, "preset_mid", current);
             DrawPresetButton(PresetLevel.High, "preset_high", current);
@@ -224,8 +224,11 @@ namespace ReAtmo.UI
             GUILayout.Space(8f);
 
             GUILayout.Label(Loc.T("ov_status"), headerStyle);
-            GUILayout.Label(Loc.T("ov_shaders") + ": " + ShaderLibrary.Status, dimStyle);
-            GUILayout.Label(Loc.T("ov_platform") + ": " + PlatformCaps.Summary, dimStyle);
+            GUILayout.Label(Loc.T(ShaderLibrary.Loaded ? "status_shader_ready" : "status_shader_unavailable"), dimStyle);
+            if (ShaderLibrary.Loaded && ShaderLibrary.UnsupportedCount > 0)
+                GUILayout.Label(Loc.T("status_shader_unsupported") + " (" + ShaderLibrary.UnsupportedCount + ")", dimStyle);
+            GUILayout.Label(Loc.T("ov_platform") + ": " + PlatformCaps.Api + " · " +
+                Loc.T(PlatformCaps.ComputeShaders ? "status_compute_on" : "status_compute_off"), dimStyle);
             var atmosphere = FeatureRegistry.Get<AtmosphereFeature>();
             if (atmosphere != null)
                 GUILayout.Label(Loc.T("ov_workBudget") + " " + atmosphere.WorkBudget + "%", dimStyle);

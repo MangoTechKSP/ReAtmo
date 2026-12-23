@@ -18,6 +18,7 @@ namespace ReAtmo.Settings
         public abstract void ApplyPreset(PresetLevel level);
         public abstract void ResetToDefault();
         public abstract void DrawGUI();
+        internal virtual bool MatchesPreset(PresetLevel level) => true;
 
         protected static T Pick<T>(T[] presets, PresetLevel level, T fallback)
         {
@@ -46,6 +47,7 @@ namespace ReAtmo.Settings
 
         public void LoadFromStore() { current = SettingsStore.GetBool(Key, Default); }
         public override void ApplyPreset(PresetLevel level) { if (Presets != null) Value = Pick(Presets, level, Default); }
+        internal override bool MatchesPreset(PresetLevel level) => Presets == null || Value == Pick(Presets, level, Default);
         public override void ResetToDefault() { Value = Default; }
         public override void DrawGUI() { Value = GUILayout.Toggle(Value, " " + Loc.T(TitleKey)); }
     }
@@ -70,6 +72,8 @@ namespace ReAtmo.Settings
 
         public void LoadFromStore() { current = Mathf.Clamp(SettingsStore.GetInt(Key, Default), Min, Max); }
         public override void ApplyPreset(PresetLevel level) { if (Presets != null) Value = Pick(Presets, level, Default); }
+        internal override bool MatchesPreset(PresetLevel level) =>
+            Presets == null || Value == Mathf.Clamp(Pick(Presets, level, Default), Min, Max);
         public override void ResetToDefault() { Value = Default; }
 
         public override void DrawGUI()
@@ -102,6 +106,8 @@ namespace ReAtmo.Settings
 
         public void LoadFromStore() { current = Mathf.Clamp(SettingsStore.GetFloat(Key, Default), Min, Max); }
         public override void ApplyPreset(PresetLevel level) { if (Presets != null) Value = Pick(Presets, level, Default); }
+        internal override bool MatchesPreset(PresetLevel level) =>
+            Presets == null || Mathf.Approximately(Value, Mathf.Clamp(Pick(Presets, level, Default), Min, Max));
         public override void ResetToDefault() { Value = Default; }
 
         public override void DrawGUI()
@@ -136,6 +142,8 @@ namespace ReAtmo.Settings
 
         public void LoadFromStore() { current = Mathf.Clamp(SettingsStore.GetInt(Key, Default), 0, OptionKeys.Length - 1); }
         public override void ApplyPreset(PresetLevel level) { if (Presets != null) Value = Pick(Presets, level, Default); }
+        internal override bool MatchesPreset(PresetLevel level) =>
+            Presets == null || Value == Mathf.Clamp(Pick(Presets, level, Default), 0, OptionKeys.Length - 1);
         public override void ResetToDefault() { Value = Default; }
 
         public override void DrawGUI()
@@ -203,6 +211,16 @@ namespace ReAtmo.Settings
     public static class SettingsRegistry
     {
         public static readonly List<SettingsGroup> Groups = new List<SettingsGroup>();
+
+        internal static int ActivePreset()
+        {
+            int stored = SettingsStore.GetInt("core.preset", -1);
+            if (stored < (int)PresetLevel.Low || stored > (int)PresetLevel.Ultra) return -1;
+            foreach (SettingsGroup group in Groups)
+                foreach (SettingDef setting in group.Items)
+                    if (!setting.MatchesPreset((PresetLevel)stored)) return -1;
+            return stored;
+        }
 
         public static SettingsBuilder CreateGroup(string id)
         {

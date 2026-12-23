@@ -75,7 +75,7 @@ The primary and secondary **rainbows** use the Sun's position and the optical pa
 
 The atmosphere, cloud renderers, weather, airflow, flight trails, optics and vessel reflections have feature controls. Ocean spectrum and screen-space reflections can be disabled independently, and cloud light shafts share the main GPU work budget.
 
-The new settings have built-in labels for English, Simplified and Traditional Chinese, Russian, Japanese, German, French, Spanish, Brazilian Portuguese and Italian. Installed KSP translations take precedence.
+The settings interface has built-in labels and messages for English, Simplified and Traditional Chinese, Russian, Japanese, German, French, Spanish, Brazilian Portuguese and Italian. Installed KSP translations take precedence.
 
 Ocean transmission uses the depth of the first submerged surface along the ray. This keeps a shallow aircraft visible over deep water and lets longer paths absorb and scatter its light. The reentry wake grows from the vessel's cross-section into diffuse downstream strands, using cached bounds from visible hull meshes.
 

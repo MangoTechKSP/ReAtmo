@@ -14,6 +14,7 @@ namespace ReAtmo.Rendering
         public static bool Loaded { get; private set; }
         public static string Status { get; private set; } = "not loaded";
         public static int Generation { get; private set; }
+        internal static int UnsupportedCount { get; private set; }
 
         /// <summary>Raised after a (re)load so features can rebuild their materials.</summary>
         public static event Action Reloaded;
@@ -23,6 +24,7 @@ namespace ReAtmo.Rendering
             shaders.Clear();
             computeShaders.Clear();
             Loaded = false;
+            UnsupportedCount = 0;
 
             string path = Path.Combine(Paths.Shaders, "reatmo-" + PlatformCaps.BundleSuffix + ".bundle");
             if (!File.Exists(path))
@@ -43,13 +45,12 @@ namespace ReAtmo.Rendering
                     return false;
                 }
 
-                int unsupported = 0;
                 foreach (Shader s in bundle.LoadAllAssets<Shader>())
                 {
                     shaders[s.name] = s;
                     if (!s.isSupported)
                     {
-                        unsupported++;
+                        UnsupportedCount++;
                         Log.Warn("shader not supported on this device: " + s.name);
                     }
                 }
@@ -58,7 +59,7 @@ namespace ReAtmo.Rendering
 
                 Loaded = shaders.Count > 0;
                 Status = shaders.Count + " shaders, " + computeShaders.Count + " compute"
-                    + (unsupported > 0 ? ", " + unsupported + " unsupported" : "");
+                    + (UnsupportedCount > 0 ? ", " + UnsupportedCount + " unsupported" : "");
                 Log.Info("shader bundle loaded (" + Path.GetFileName(path) + "): " + Status);
             }
             catch (Exception e)
