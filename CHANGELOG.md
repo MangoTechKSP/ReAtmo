@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.3.37
+
+- Share the active vessel's ambient wind sample between aerodynamic loads and trails within the same physics tick. Keep trail drift independent of the vessel wind force switch.
+
 ## 1.3.36
 
 - Account for the combined silhouettes of multiple bodies during an eclipse. Atmospheric lighting and stellar flares now count overlapping shadows only once and include separately covered parts of the star.
