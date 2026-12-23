@@ -45,7 +45,7 @@ struct PlanetRay
     bool hasSurface;
 };
 
-PlanetRay BuildPlanetRay(FullscreenVaryings i)
+PlanetRay BuildPlanetRay(FullscreenVaryings i, bool readCenterDepth)
 {
     PlanetRay ray;
     float3 viewDir = ViewDirection(ScreenNdc(i));
@@ -69,7 +69,7 @@ PlanetRay BuildPlanetRay(FullscreenVaryings i)
 
     ray.geometry = false;
     ray.sceneT = 1e20;
-    if (_RA_Flags.x > 0.5)
+    if (readCenterDepth && _RA_Flags.x > 0.5)
     {
         float raw = SAMPLE_DEPTH_TEXTURE_LOD(_CameraDepthTexture, float4(ScreenUV(i), 0.0, 0.0));
         float eye = SceneEyeDepth(raw);
@@ -96,6 +96,11 @@ PlanetRay BuildPlanetRay(FullscreenVaryings i)
     }
     ray.hasSurface = ray.geometry || ray.hitGround;
     return ray;
+}
+
+PlanetRay BuildPlanetRay(FullscreenVaryings i)
+{
+    return BuildPlanetRay(i, true);
 }
 
 // Colour handling. The game's framebuffer holds display-referred, usually gamma-encoded colour.
