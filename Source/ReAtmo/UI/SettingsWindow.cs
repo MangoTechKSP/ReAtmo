@@ -23,6 +23,7 @@ namespace ReAtmo.UI
         private const int WindowId = 0x52654174;
         private const string LockId = "ReAtmoSettingsWindow";
         private const string FeatureFilterControl = "ReAtmoFeatureFilter";
+        private const int DefaultWindowHeight = 620;
 
         private static bool visible;
         public static bool Visible
@@ -37,7 +38,9 @@ namespace ReAtmo.UI
             }
         }
 
-        private Rect rect = new Rect(140f, 90f, 500f, 620f);
+        private Rect rect = new Rect(140f, 90f, 500f, DefaultWindowHeight);
+        private int layoutScreenHeight;
+        private GUILayoutOption[] compactWindowOptions;
         private int tab;
         private bool tunnelPage;
         private string featureFilter = "";
@@ -164,9 +167,19 @@ namespace ReAtmo.UI
                 dimStyle.normal.textColor = new Color(0.75f, 0.75f, 0.75f);
             }
 
-            rect = GUILayout.Window(WindowId, rect, DrawWindow, "ReAtmo " + BuildInfo.Version);
+            int screenHeight = Screen.height;
+            if (Event.current.type == EventType.Layout && layoutScreenHeight != screenHeight)
+            {
+                layoutScreenHeight = screenHeight;
+                compactWindowOptions = screenHeight < DefaultWindowHeight
+                    ? new[] { GUILayout.Height(screenHeight) }
+                    : null;
+            }
+
+            rect.y = Mathf.Clamp(rect.y, 0f, Mathf.Max(0f, screenHeight - rect.height));
+            rect = GUILayout.Window(WindowId, rect, DrawWindow, "ReAtmo " + BuildInfo.Version, compactWindowOptions);
             rect.x = Mathf.Clamp(rect.x, 40f - rect.width, Screen.width - 40f);
-            rect.y = Mathf.Clamp(rect.y, 0f, Screen.height - 40f);
+            rect.y = Mathf.Clamp(rect.y, 0f, Mathf.Max(0f, screenHeight - rect.height));
 
             if (!Visible)
             {
@@ -210,7 +223,11 @@ namespace ReAtmo.UI
                 SetTunnelPage(false);
             }
 
-            scroll = GUILayout.BeginScrollView(scroll, GUILayout.Height(tab == 1 ? 512f : 540f));
+            float preferredHeight = tab == 1 ? 512f : 540f;
+            // In a short window, leave the tab bar and filter at their normal height.
+            scroll = GUILayout.BeginScrollView(scroll, compactWindowOptions != null
+                ? GUILayout.MaxHeight(preferredHeight)
+                : GUILayout.Height(preferredHeight));
             switch (tab)
             {
                 case 0: DrawOverview(); break;
