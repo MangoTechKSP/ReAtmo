@@ -18,7 +18,7 @@ namespace ReAtmo.RenderCore
         public bool GammaTarget;
         public bool HdrTarget;
         public bool DisableOceanSpectrum, DisableSeaReflections;
-        public bool DisableDropletOptics;
+        public bool DisableDropletOptics, DisableIcePillars;
         /// <summary>Combine through a copy of the scene (accurate) rather than fixed-function blending.</summary>
         public bool ExactComposite;
         public bool FlipRays;
@@ -49,6 +49,7 @@ namespace ReAtmo.RenderCore
             cb.SetGlobalMatrix(ShaderIds.InvProj, cam.projectionMatrix.inverse);
             cb.SetGlobalMatrix(ShaderIds.CamToWorld, cam.cameraToWorldMatrix);
             cb.SetGlobalVector(ShaderIds.Flip, new Vector4(s.FlipRays ? -1f : 1f, s.FlipCopy ? 1f : 0f, 0f, 0f));
+            cb.SetGlobalFloat(ShaderIds.IcePillars, s.DisableIcePillars ? 0f : 1f);
         }
 
         /// <summary>Angular size of one pixel, radians.</summary>

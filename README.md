@@ -7,6 +7,7 @@ ReAtmo targets KSP 1.12.x and is a ground-up visual system spanning rendering th
 ## Visual features
 
 - **Atmosphere and lighting**: physically inspired atmospheric scattering, transmittance and multiple-scattering lookup tables; sun halos, aurora, twilight, crepuscular rays, and solar flares.
+- **Ice-crystal light pillars** form in sunlit or moonlit ice clouds when the light source sits low in the sky. The effect has a dedicated setting. [WMO International Cloud Atlas](https://cloudatlas.wmo.int/luminous-pillar.html)
 - **Volumetric and planar clouds**: two cloud representations working together based on altitude and quality settings, with rich detail in cloud edges, lighting, and shadows.
 - **Real-time weather fields**: fronts, cyclones, cloud systems, precipitation, and typhoons, making the sky change with time and location.
 - **Precipitation and surface response**: rain, snow, surface wetness and snow accumulation, droplets and snow buildup on the lens, plus melting and re-evaporation.
@@ -14,7 +15,7 @@ ReAtmo targets KSP 1.12.x and is a ground-up visual system spanning rendering th
 
 ## Compatibility
 
-- Target platform: **Windows** with **KSP 1.12.x**; the current build pipeline produces the shader bundle `reatmo-windows.bundle`.
+- Targets **KSP 1.12.x**. The shader pipeline builds bundles for Windows (Direct3D11, OpenGL Core and Vulkan), Linux (OpenGL Core and Vulkan), and macOS (Metal and OpenGL Core).
 - No Harmony dependency.
 - **KSPCommunityFixes** is recommended.
 - **Not compatible with**: Scatterer, EnvironmentalVisualEnhancements (EVE), StockVolumetricClouds, StockScatterConfigs, and FAR. Remove or disable them before using ReAtmo.
@@ -57,7 +58,7 @@ The default Unity path used by `build-shaders.ps1` and `test-render.ps1` is `D:\
 
 The DLL has fallback atmosphere profiles for Venus, Earth, Mars, Jupiter, Saturn, Uranus, Neptune, Titan, Triton and Pluto, and for stock Kerbin, Eve, Duna, Jool and Laythe. The built-in profiles scale their lengths to the active system. Other planet packs get automatic scattering from each atmospheric body's pressure curve, atmosphere height and stock scattering tint. Explicit body profiles take priority. Earth shares a seasonal weather field between 3D clouds and orbital shells, including basin-specific tropical cyclone tracks and regional tornado funnels. ReAtmo renders local oceans with short spectral waves, long gravity swell, water interactions and reflections.
 
-**ReAtmo GPU work (%)** defaults to 100 and can be reduced to 50. It scales view and light sampling, reflection buffers, short-wave FFT updates and precipitation draw counts. Actual GPU occupancy also depends on the hardware, the frame rate and rendering outside ReAtmo.
+**Render budget (%)** defaults to 100 and can be reduced to 50. It scales view and light sampling, reflection buffers, short-wave FFT updates and precipitation draw counts. Actual GPU occupancy also depends on the hardware, the frame rate and rendering outside ReAtmo.
 
 **Vessel airflow grid** switches the fluid mode and wind-tunnel preview among 48 × 24, 80 × 40 and 128 × 64 cells. The default is 80 × 40. The two-dimensional D2Q9 solver consumes completed GPU snapshots. It uses a CPU fallback and transitions to compressible panel loads near Mach 1.
 
@@ -90,6 +91,8 @@ The Unity review checks all three airflow precisions. It animates orbital clouds
 Unity writes the frames to `build/render-test`. An optional [NASA Blue Marble](https://svs.gsfc.nasa.gov/2915/) surface image at `build/review/bluemarble-2048.png` adds a reference Earth map to the orbital preview.
 
 Use `-GraphicsApi OpenGLCore` or `-GraphicsApi Vulkan` to test a specific backend. `-DeviceIndex` selects a device on backends that support it, and `-OutputPath` keeps those captures separate from the default review.
+
+Use `-Only ice-pillars` for on/off comparisons in ice clouds and foreground occlusion checks. `-Only dynamic-ice-pillars` records the pillar as the Sun rises.
 
 The desktop bundle build targets Direct3D 11, OpenGL Core and Vulkan on Windows, OpenGL Core and Vulkan on Linux, and Metal and OpenGL Core on macOS. Additional desktop targets require the matching Unity build-support modules. The local packaging script collects the platform bundles produced by the current Release build. [Unity 2019.4 graphics requirements](https://docs.unity3d.com/2019.4/Documentation/Manual/system-requirements.html)
 

@@ -19,6 +19,7 @@ namespace ReAtmo.EditorTools
     public static class RenderTest
     {
         private const int Width = 1120, Height = 630;
+        private const int SequenceWidth = 480, SequenceHeight = 270;
 
         private static string outDir;
         private static Material lutMaterial, atmoMaterial, cloudMaterial, flareMaterial, noiseMaterial, volumeMaterial, tornadoMaterial, plasmaMaterial;
@@ -93,6 +94,8 @@ namespace ReAtmo.EditorTools
                     TestFlatCloudBounds();
                     FogBowViews();
                 }
+                else if (only == "ice-pillars") IcePillarViews();
+                else if (only == "dynamic-ice-pillars") IcePillarViews(true);
                 else if (only == "scaled-occlusion")
                 {
                     TestScaledOcclusion();
@@ -2011,6 +2014,173 @@ namespace ReAtmo.EditorTools
             }
         }
 
+        private static void IcePillarViews(bool animate = false)
+        {
+            var cam = NewCamera(0.2f, 250000);
+            cam.cullingMask = 0;
+            cam.fieldOfView = 24;
+            var view = new PlanetView
+            {
+                Name = "Kerbin", RadiusKm = medium.GroundRadius, UnitsToKm = 0.001f,
+                Medium = medium, Luts = luts, Time = 0
+            };
+            var chart = new Texture2D(8, 8, TextureFormat.RGBA32, true, true);
+            garbage.Add(chart);
+            var cloud = new Color32[64];
+            for (int i = 0; i < cloud.Length; i++) cloud[i] = new Color32(194, 148, 0, 255);
+            chart.SetPixels32(cloud);
+            chart.Apply();
+            var shell = new FlatCloudLayer
+            {
+                Name = "pillar ice", AltitudeKm = 1.15f, ThicknessKm = 0.6f,
+                ShellRadiusM = (view.RadiusKm + 1.15f) * 1000, Coverage = 0.53f, Opacity = 0.55f,
+                CoverageMap = chart, Cirrus = true, WeatherTypes = true, Erosion = 0, WindSpeed = 0
+            };
+            var volume = new VolumeCloudLayer
+            {
+                Name = "pillar ice", Flat = shell, BottomKm = 0.85f, ThicknessKm = 0.6f,
+                Density = 1.4f, ShapeSizeKm = 5, DetailSizeKm = 0.65f, Shafts = 0
+            };
+            var failed = new List<string>();
+            Vector3 Bearing(float elevation, float azimuth = 0) =>
+                Quaternion.Euler(-elevation, azimuth, 0) * Vector3.forward;
+            void CameraView(float altitude, float pitch)
+            {
+                cam.transform.position = Vector3.up * (altitude * 1000);
+                cam.transform.rotation = Quaternion.Euler(-pitch, 0, 0);
+                view.CameraPosKm = Vector3.up * (view.RadiusKm + altitude);
+            }
+            Color32[] Capture(string name)
+            {
+                Color32[] pixels = null;
+                Render("ice-pillars-" + name, cam, view, capture: values => pixels = values);
+                return pixels;
+            }
+            void Pair(string name, Vector3 source, int side)
+            {
+                Color32[] enabled = Capture(name);
+                Color32[] disabled = Capture(name + "-disabled");
+                if (side == 0)
+                {
+                    int maxDelta = 0;
+                    for (int i = 0; i < enabled.Length; i++)
+                    {
+                        Color32 a = enabled[i], b = disabled[i];
+                        int delta = Math.Max(Math.Abs(a.r - b.r), Math.Max(Math.Abs(a.g - b.g), Math.Abs(a.b - b.b)));
+                        maxDelta = Math.Max(maxDelta, delta);
+                    }
+                    Debug.Log($"[ReAtmoTest] ice-pillars {name}: control peak difference={maxDelta}");
+                    if (maxDelta > 1) failed.Add(name + " changed");
+                    return;
+                }
+
+                float tanV = Mathf.Tan(cam.fieldOfView * 0.5f * Mathf.Deg2Rad);
+                float sourceElevation = Mathf.Asin(source.y) * Mathf.Rad2Deg;
+                Vector3 across = Vector3.Cross(Vector3.up, source).normalized;
+                int lit = 0, rows = 0, peak = 0, offAxisPeak = 0;
+                for (int y = 0; y < SequenceHeight; y++)
+                {
+                    bool rowLit = false;
+                    for (int x = 0; x < SequenceWidth; x++)
+                    {
+                        Vector3 ray = cam.transform.rotation * new Vector3(
+                            (2f * (x + 0.5f) - SequenceWidth) / SequenceHeight * tanV,
+                            (2f * (y + 0.5f) / SequenceHeight - 1f) * tanV, 1f).normalized;
+                        float height = side * (Mathf.Asin(ray.y) * Mathf.Rad2Deg - sourceElevation);
+                        if (height < 0.35f || height > 10f) continue;
+                        float offset = Mathf.Abs(Vector3.Dot(ray, across));
+                        int i = y * SequenceWidth + x;
+                        Color32 a = enabled[i], b = disabled[i];
+                        int gain = Math.Max(a.r - b.r, Math.Max(a.g - b.g, a.b - b.b));
+                        if (offset < 0.0436f)
+                        {
+                            peak = Math.Max(peak, gain);
+                            if (gain >= 2) { lit++; rowLit = true; }
+                        }
+                        else if (offset > 0.0785f) offAxisPeak = Math.Max(offAxisPeak, gain);
+                    }
+                    if (rowLit) rows++;
+                }
+                Debug.Log($"[ReAtmoTest] ice-pillars {name}: {lit} pixels, {rows} rows, peak={peak}, off-axis peak={offAxisPeak}");
+                if (lit < 8 || rows < 4 || peak <= offAxisPeak + 1)
+                    failed.Add(name + " lacked a localized pillar");
+            }
+
+            bool oldFlare = drawFlare;
+            drawFlare = false;
+            try
+            {
+                CameraView(0.015f, 4);
+                view.SunDir = Bearing(2);
+                view.Clouds.Add(shell);
+                if (animate)
+                {
+                    shell.WindSpeed = 11;
+                    for (int i = 0; i < 12; i++)
+                    {
+                        view.Time = i * 42;
+                        view.SunDir = Bearing(0.2f + i * 0.48f, -3 + i * 0.36f);
+                        Capture($"motion-{i:00}");
+                    }
+                    return;
+                }
+                Pair("sun-flat", view.SunDir, 1);
+                GameObject obstruction = GameObject.CreatePrimitive(PrimitiveType.Cube);
+                garbage.Add(obstruction);
+                obstruction.layer = 18;
+                obstruction.transform.position = cam.transform.position + cam.transform.forward * 200;
+                obstruction.transform.localScale = new Vector3(180, 120, 4);
+                cam.cullingMask = 1 << obstruction.layer;
+                cam.depthTextureMode = DepthTextureMode.Depth;
+                view.UseDepth = true;
+                Pair("opaque-foreground", view.SunDir, 0);
+                view.UseDepth = false;
+                cam.cullingMask = 0;
+                shell.Cirrus = false;
+                Pair("liquid-flat", view.SunDir, 0);
+                shell.Cirrus = true;
+                view.SunDir = Bearing(32);
+                CameraView(0.015f, 34);
+                Pair("high-sun", view.SunDir, 0);
+                CameraView(0.015f, 4);
+                view.SunDir = Bearing(2);
+                view.SunColor = Color.black;
+                Pair("zero-light", view.SunDir, 0);
+                Vector3 moon = Bearing(3.5f, 1);
+                view.SunDir = Bearing(-26, 180);
+                view.ReflectorDirection = new Vector4(moon.x, moon.y, moon.z, 0.008f);
+                view.ReflectedLight = new Vector4(0.060f, 0.070f, 0.082f, 0.082f);
+                Pair("moon-flat", moon, 1);
+                view.ReflectorDirection = view.ReflectedLight = Vector4.zero;
+
+                view.SunColor = Color.white;
+                view.SunDir = Bearing(2);
+                CameraView(2.3f, -4);
+                Pair("sun-flat-lower", view.SunDir, -1);
+
+                CameraView(0.015f, 4);
+                view.Clouds.Clear();
+                view.Volumes.Add(volume);
+                Pair("sun-volume", view.SunDir, 1);
+                view.SunColor = Color.black;
+                view.SunDir = Bearing(-26, 180);
+                view.ReflectorDirection = new Vector4(moon.x, moon.y, moon.z, 0.008f);
+                view.ReflectedLight = new Vector4(0.060f, 0.070f, 0.082f, 0.082f);
+                Pair("moon-volume", moon, 1);
+                view.ReflectedLight = view.ReflectorDirection = Vector4.zero;
+                view.SunColor = Color.white;
+                view.SunDir = Bearing(2);
+                shell.Cirrus = false;
+                Pair("liquid-volume", view.SunDir, 0);
+                if (failed.Count > 0) throw new Exception("Ice pillar checks failed. " + string.Join(", ", failed));
+            }
+            finally
+            {
+                drawFlare = oldFlare;
+                volume.Release();
+            }
+        }
+
         private static void FogBowViews()
         {
             var cam = NewCamera(0.2f, 250000f);
@@ -2489,12 +2659,13 @@ namespace ReAtmo.EditorTools
             bool savedHdr = cam.allowHDR;
             RenderingPath savedPath = cam.renderingPath;
             bool waterProbe = name.StartsWith("water-probe-", StringComparison.Ordinal);
+            bool icePillar = name.StartsWith("ice-pillars-", StringComparison.Ordinal);
             bool sequence = name.StartsWith("dynamic-",StringComparison.Ordinal) ||
-                name.StartsWith("profile-",StringComparison.Ordinal) || waterProbe ||
+                name.StartsWith("profile-",StringComparison.Ordinal) || waterProbe || icePillar ||
                 name.StartsWith("cloud-decks-", StringComparison.Ordinal) ||
                 name.StartsWith("cloud-density-", StringComparison.Ordinal);
-            var rt = new RenderTexture(sequence ? 480 : perf ? 1920 : Width,
-                sequence ? 270 : runtimeCloud ? 1200 : perf ? 1080 : Height, 24,
+            var rt = new RenderTexture(sequence ? SequenceWidth : perf ? 1920 : Width,
+                sequence ? SequenceHeight : runtimeCloud ? 1200 : perf ? 1080 : Height, 24,
                 hdrCapture ? RenderTextureFormat.ARGBHalf : RenderTextureFormat.ARGB32);
             var cb = new CommandBuffer { name = "ReAtmo test" };
             var flareCb = new CommandBuffer { name = "ReAtmo test flare" };
@@ -2505,6 +2676,8 @@ namespace ReAtmo.EditorTools
                 cam.allowHDR = hdrCapture;
                 if (hdrCapture) cam.renderingPath = hdrPath;
                 PassSettings s = Settings();
+                if (icePillar)
+                    s.DisableIcePillars = name.EndsWith("-disabled", StringComparison.Ordinal);
                 if (waterProbe)
                 {
                     int variant = name[name.Length - 1] - '0';
@@ -2533,6 +2706,7 @@ namespace ReAtmo.EditorTools
                             vs.Steps = 48;
                             vs.LightSteps = 3;
                         }
+                        if (icePillar) vs.Downscale = 1;
                         if (name.EndsWith("-tiled", StringComparison.Ordinal) &&
                             (name.StartsWith("cloud-decks-", StringComparison.Ordinal) || name == "cloud-density-typed-tiled"))
                             vs.WeatherSize = 16384;

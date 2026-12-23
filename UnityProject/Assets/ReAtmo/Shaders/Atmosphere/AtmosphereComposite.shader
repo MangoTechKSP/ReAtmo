@@ -20,6 +20,7 @@ Shader "ReAtmo/Atmosphere/Composite"
         #include "../Include/AtmosphereCommon.hlsl"
         #include "../Include/PlanetRay.hlsl"
         #include "../Include/VolumeCloudCommon.hlsl"
+        #include "../Include/CloudOptics.hlsl"
 
         sampler2D _RA_SceneCopy;
         float4x4 _RE_Clip;
@@ -30,7 +31,7 @@ Shader "ReAtmo/Atmosphere/Composite"
 
         // Optically thin ice: one shell intersection per deck. No extra
         // full-screen target, shadow march or history pair on Kerbin.
-        void SkyIce(PlanetRay ray, float sunHeight, inout float3 lum, inout float3 trans)
+        void SkyIce(PlanetRay ray, float sunHeight, inout float3 lum, inout float3 trans, inout float3 moonIce)
         {
             if (_RV_SkyIce.y < 0.5) return;
             float a,b;
@@ -48,7 +49,14 @@ Shader "ReAtmo/Atmosphere/Composite"
                         float lod = log2(max(1,t*_RA_March.z*9));
                         float pattern = IcePattern(q*24,air.y,lod,air.x);
                         float alpha = _RV_Weight*cover*pattern*min(0.31,0.089/max(0.1,abs(dot(normal,ray.dir))));
-                        float3 lit = SunTransmittance(_RV_SkyIce.z,dot(normal,_RA_SunDir.xyz))*0.082;
+                        float3 sunlight = SunTransmittance(_RV_SkyIce.z,dot(normal,_RA_SunDir.xyz));
+                        float3 lit = sunlight * 0.082;
+                        UNITY_BRANCH if (_RA_IcePillars > 0.5)
+                        {
+                            float pillar = IcePillarProfile(ray.dir, _RA_SunDir.xyz, normal, _RA_March.z, 0.00465);
+                            lit += sunlight * (0.40 * pillar);
+                            moonIce += trans * alpha * (0.40 * LunarPillar(ray.dir, normal, _RV_SkyIce.z, _RA_March.z));
+                        }
                         if (a>0) lum = lerp(lum,lit,alpha);
                         else lum += trans*lit*alpha;
                         trans *= 1-alpha;
@@ -293,12 +301,13 @@ Shader "ReAtmo/Atmosphere/Composite"
             // Long oblique light paths preferentially lose short wavelengths.
             // Keep this correction common to the sky and its reflection.
             float sunHeight = dot(ray.origin / ray.originRadius,_RA_SunDir.xyz);
-            if (_RA_DropletOptics > 0.5) SkyIce(ray,sunHeight,lum,trans);
+            float3 moonIce = 0;
+            if (_RA_DropletOptics > 0.5) SkyIce(ray,sunHeight,lum,trans,moonIce);
             float dusk=(1-smoothstep(0.0,0.115,sunHeight))*smoothstep(-0.12,-0.01,sunHeight)
                      *(1-smoothstep(0.0,0.25,(ray.originRadius-rg)/(rt-rg)));
             float warm=0.42+0.58*saturate(cosTheta);
             lum*=lerp(1.0,float3(1.25,0.81,0.65),dusk*warm);
-            inscatter = lum * _RA_Sun.rgb + cloudLum;
+            inscatter = lum * _RA_Sun.rgb + cloudLum + moonIce;
             UNITY_BRANCH if (_RA_Reflected.w > 0 && !skyPass)
             {
                 float lunarCos = dot(ray.dir, _RA_Reflector.xyz);
