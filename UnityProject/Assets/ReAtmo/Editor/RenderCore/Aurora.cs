@@ -37,11 +37,19 @@ namespace ReAtmo.RenderCore
         public Vector3 Pole => Quaternion.AngleAxis(-longitude,Vector3.up) *
             (Quaternion.AngleAxis(-tilt,Vector3.forward)*Vector3.up);
 
+        internal bool SkipDraw(PlanetView view, Camera cam, PassSettings s, out float distance)
+        {
+            distance = 0;
+            if (Top<=0 || s.AuroraGain<=0 || view.BelowWater) return true;
+            distance = Mathf.Max(view.RadiusKm, view.CameraPosKm.magnitude);
+            return view.RadiusKm / distance < 9 * PlanetPasses.PixelAngle(cam);
+        }
+
         public void Draw(CommandBuffer cb, Material material, PlanetView view, Camera cam, PassSettings s)
         {
-            if (Top<=0 || s.AuroraGain<=0 || view.BelowWater) return;
-            float radius=view.RadiusKm, distance=Mathf.Max(radius,view.CameraPosKm.magnitude);
-            if (radius/distance < 9*PlanetPasses.PixelAngle(cam)) return;
+            float distance;
+            if (SkipDraw(view, cam, s, out distance)) return;
+            float radius = view.RadiusKm;
             var frame=Matrix4x4.Rotate(Quaternion.FromToRotation(Pole,Vector3.up))*view.WorldToBody;
             var eye=frame.MultiplyVector(view.CameraPosKm.normalized);
             // A camera cannot see beyond the tangent to the solid planet.
