@@ -285,16 +285,54 @@ namespace ReAtmo.UI
 
         // ------------------------------------------------------------------ profiles
 
+        private readonly ProfileChoices profileChoices = new ProfileChoices();
+
+        private sealed class ProfileChoices
+        {
+            private readonly List<string> global = new List<string>();
+            private readonly Dictionary<string, List<string>> bodies = new Dictionary<string, List<string>>();
+            private int generation;
+
+            public List<string> Refresh()
+            {
+                IList<string> names = ConfigDatabase.ProfileNames;
+                int loaded = ConfigDatabase.ProfileGeneration;
+                // ProfileNames is a public mutable list. Detect direct edits as well as config reloads.
+                bool changed = loaded != generation || global.Count != names.Count + 1;
+                for (int i = 0; !changed && i < names.Count; i++)
+                    changed = names[i] != global[i + 1];
+                if (changed)
+                {
+                    generation = loaded;
+                    global.Clear();
+                    global.Add(ConfigDatabase.Auto);
+                    global.AddRange(names);
+                    bodies.Clear();
+                }
+                return global;
+            }
+
+            public List<string> ForBody(string name)
+            {
+                if (name == null) return null;
+                if (!bodies.TryGetValue(name, out List<string> options))
+                {
+                    options = ConfigDatabase.ProfilesFor(name);
+                    if (options.Count != 0) options.Insert(0, "");
+                    bodies.Add(name, options);
+                }
+                return options;
+            }
+        }
+
         private void DrawProfiles()
         {
             GUILayout.Label(Loc.T("pf_hint"), dimStyle);
             GUILayout.Space(4f);
 
-            // Global choice: "auto" followed by every known profile.
-            var globalOptions = new List<string> { ConfigDatabase.Auto };
-            globalOptions.AddRange(ConfigDatabase.ProfileNames);
+            var globalOptions = profileChoices.Refresh();
             string global = ConfigDatabase.GlobalProfile;
-            string picked = DrawCycler(Loc.T("pf_global"), globalOptions, global, n => n == ConfigDatabase.Auto ? Loc.T("pf_auto") : ProfileTitle(n));
+            string picked = DrawCycler(Loc.T("pf_global"), globalOptions, global, "pf_auto");
             if (picked != global) ConfigDatabase.GlobalProfile = picked;
 
             GUILayout.Space(8f);
@@ -302,16 +340,14 @@ namespace ReAtmo.UI
 
             foreach (BodyBinding b in BodyRegistry.All)
             {
-                List<string> available = ConfigDatabase.ProfilesFor(b.Name);
-                if (available.Count == 0) continue;
+                List<string> options = profileChoices.ForBody(b.Name);
+                if (options == null || options.Count == 0) continue;
 
-                var options = new List<string> { "" };
-                options.AddRange(available);
                 string current = ConfigDatabase.GetBodyOverride(b.Name) ?? "";
                 if (!options.Contains(current)) current = "";
 
                 string effective = b.Config != null ? ProfileTitle(b.Config.Profile) : Loc.T("pf_none");
-                string choice = DrawCycler(b.Name, options, current, n => n.Length == 0 ? Loc.T("pf_follow") + " (" + effective + ")" : ProfileTitle(n));
+                string choice = DrawCycler(b.Name, options, current, "pf_follow", effective);
                 if (choice != current) ConfigDatabase.SetBodyOverride(b.Name, choice.Length == 0 ? null : choice);
             }
         }
@@ -322,13 +358,16 @@ namespace ReAtmo.UI
             return p != null && !string.IsNullOrEmpty(p.Title) ? p.Title : name;
         }
 
-        private static string DrawCycler(string label, List<string> options, string current, System.Func<string, string> display)
+        private static string DrawCycler(string label, List<string> options, string current, string defaultLabelKey, string effective = null)
         {
             int index = Mathf.Max(0, options.IndexOf(current));
             GUILayout.BeginHorizontal();
             GUILayout.Label(label, GUILayout.Width(130f));
             if (GUILayout.Button("<", GUILayout.Width(28f))) index = (index + options.Count - 1) % options.Count;
-            GUILayout.Label(display(options[index]), GUILayout.Width(250f));
+            string option = options[index];
+            string display = option == options[0] ? Loc.T(defaultLabelKey) : ProfileTitle(option);
+            if (option == options[0] && effective != null) display += " (" + effective + ")";
+            GUILayout.Label(display, GUILayout.Width(250f));
             if (GUILayout.Button(">", GUILayout.Width(28f))) index = (index + 1) % options.Count;
             GUILayout.EndHorizontal();
             return options[index];
