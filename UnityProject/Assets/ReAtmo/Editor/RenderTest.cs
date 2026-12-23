@@ -101,6 +101,7 @@ namespace ReAtmo.EditorTools
                     TestScaledOcclusion();
                     OrbitViews("orbit-mask");
                 }
+                else if (only == "scaled-scissor") TestScaledScissor();
                 else if (only == "cloud-decks") CloudDeckViews();
                 else if (only == "cloud-density") CloudDensityViews();
                 else if (only == "cryogenic") CryogenicViews();
@@ -296,6 +297,177 @@ namespace ReAtmo.EditorTools
         }
 
         // ------------------------------------------------------------------ orbit: world units of 6 km, like scaled space
+
+        private static void TestScaledScissor()
+        {
+            const int width = 481, height = 271;
+            GraphicsDeviceType api = SystemInfo.graphicsDeviceType;
+            if (api != GraphicsDeviceType.Direct3D11 && api != GraphicsDeviceType.Vulkan)
+                throw new Exception("Scaled scissor fixture requires Direct3D11 or Vulkan");
+
+            var cam = NewCamera(0.3f, 10000);
+            cam.fieldOfView = 47;
+            cam.depthTextureMode = DepthTextureMode.None;
+            cam.backgroundColor = new Color(0.033f, 0.018f, 0.052f);
+            const float unitsToKm = 6;
+
+            PlanetView Body(string name, Vector3 direction)
+            {
+                return new PlanetView
+                {
+                    Name = name, RadiusKm = medium.GroundRadius, UnitsToKm = unitsToKm,
+                    CameraPosKm = -direction.normalized * (20 * medium.GroundRadius),
+                    Medium = medium, Luts = luts, ApplyBackground = true, UseDepth = false,
+                    SunDir = new Vector3(-0.38f, 0.47f, -0.8f).normalized
+                };
+            }
+
+            var sphere = GameObject.CreatePrimitive(PrimitiveType.Sphere);
+            garbage.Add(sphere);
+            var opaque = new Material(Shader.Find("Unlit/Color")) { color = new Color(0.11f, 0.22f, 0.045f) };
+            garbage.Add(opaque);
+            sphere.GetComponent<Renderer>().sharedMaterial = opaque;
+            sphere.transform.localScale = Vector3.one * (2 * medium.GroundRadius / unitsToKm);
+
+            void Pair(string name, Vector3 direction, bool exact, bool flipRays, bool flipCopy, bool hdr, bool cloudsOnly = false)
+            {
+                var body = Body("Scissored body", direction);
+                // This second draw uses the ordinary full viewport, after the primed
+                // cloud or atmosphere draw. Its disc lies well outside the first scissor.
+                var follow = Body("Follow-up body", new Vector3(direction.x < 0 ? 0.58f : -0.58f, 0, 1));
+                body.Clouds.Add(new FlatCloudLayer
+                {
+                    Name = "Near cloud shell", AltitudeKm = 9, ThicknessKm = 4, ShellRadiusM = (body.RadiusKm + 9) * 1000,
+                    Coverage = 0.94f, BaseFrequency = 6.8f, Erosion = 0.3f, Seed = 11, Tint = Color.white
+                });
+                sphere.transform.position = -body.CameraPosKm / unitsToKm;
+                if (hdr && !SystemInfo.SupportsRenderTextureFormat(RenderTextureFormat.ARGBHalf))
+                    throw new Exception("Scaled scissor HDR fixture requires ARGBHalf");
+                var rt = new RenderTexture(width, height, 24,
+                    hdr ? RenderTextureFormat.ARGBHalf : RenderTextureFormat.ARGB32, RenderTextureReadWrite.Linear);
+                var readback = new Texture2D(width, height, hdr ? TextureFormat.RGBAHalf : TextureFormat.RGBA32, false, true);
+                var savedTarget = RenderTexture.active;
+                try
+                {
+                    rt.Create();
+                    cam.targetTexture = rt;
+                    cam.allowHDR = hdr;
+                    if (!PlanetPasses.IsVisible(body, cam) ||
+                        !PlanetPasses.TryGetScissor(body, cam, out Rect rect) ||
+                        rect.width <= 0 || rect.height <= 0 || rect.width * rect.height >= width * height * 0.55f)
+                        throw new Exception("Scaled scissor fixture did not select a bounded visible draw: " + name);
+                    if (!PlanetPasses.TryGetScissor(follow, cam, out Rect opposite) ||
+                        rect.xMax > opposite.xMin && opposite.xMax > rect.xMin)
+                        throw new Exception("Follow-up body is not horizontally outside the first scissor: " + name);
+
+                    if (name == "center-exact")
+                    {
+                        body.AtmosphereFrame = Matrix4x4.Scale(new Vector3(1, 1.15f, 1));
+                        if (PlanetPasses.TryGetScissor(body, cam, out _)) throw new Exception("Oblate body accepted scissor");
+                        body.AtmosphereFrame = Matrix4x4.identity;
+
+                        Matrix4x4 projection = cam.projectionMatrix;
+                        projection.m02 = 0.1f;
+                        cam.projectionMatrix = projection;
+                        if (PlanetPasses.TryGetScissor(body, cam, out _)) throw new Exception("Custom projection accepted scissor");
+                        cam.ResetProjectionMatrix();
+
+                        cam.rect = new Rect(0, 0, 0.8f, 1);
+                        if (PlanetPasses.TryGetScissor(body, cam, out _)) throw new Exception("Partial viewport accepted scissor");
+                        cam.rect = new Rect(0, 0, 1, 1);
+                    }
+
+                    byte[] Capture(bool scissor, bool primary, bool marker, string label = null)
+                    {
+                        var cb = new CommandBuffer { name = "ReAtmo scaled scissor test" };
+                        try
+                        {
+                            PassSettings settings = Settings();
+                            settings.ExactComposite = exact;
+                            settings.FlipRays = flipRays;
+                            settings.FlipCopy = flipCopy;
+                            settings.HdrTarget = hdr;
+                            settings.GammaTarget = false;
+                            settings.ScissorDistantBodies = scissor;
+                            PlanetPasses.SetCamera(cb, cam, settings);
+                            if (primary)
+                            {
+                                PlanetPasses.DrawClouds(cb, cloudMaterial, body, cam, settings);
+                                if (!cloudsOnly) PlanetPasses.DrawAtmosphere(cb, atmoMaterial, body, cam, settings);
+                            }
+                            settings.ScissorDistantBodies = false;
+                            if (marker) PlanetPasses.DrawAtmosphere(cb, atmoMaterial, follow, cam, settings);
+                            cam.AddCommandBuffer(CameraEvent.BeforeForwardAlpha, cb);
+                            cam.Render();
+
+                            RenderTexture.active = rt;
+                            readback.ReadPixels(new Rect(0, 0, width, height), 0, 0, false);
+                            byte[] data = readback.GetRawTextureData<byte>().ToArray();
+                            RenderTexture.active = savedTarget;
+                            if (label != null)
+                            {
+                                File.WriteAllBytes(Path.Combine(outDir, "scaled-scissor-" + name + "-" + label +
+                                    (hdr ? ".rgba16f" : ".rgba8")), data);
+                                SaveRT(rt, "scaled-scissor-" + name + "-" + label + (hdr ? "-hdr" : "") + ".png", 1);
+                            }
+                            return data;
+                        }
+                        finally
+                        {
+                            cam.RemoveCommandBuffer(CameraEvent.BeforeForwardAlpha, cb);
+                            cb.Release();
+                        }
+                    }
+
+                    int ChangedPixels(byte[] a, byte[] b)
+                    {
+                        int stride = hdr ? 8 : 4;
+                        if (a.Length != width * height * stride || a.Length != b.Length)
+                            throw new Exception("Unexpected scaled scissor readback size");
+                        int count = 0;
+                        for (int i = 0; i < a.Length; i += stride)
+                        {
+                            int end = i + (hdr ? 6 : 3);
+                            for (int j = i; j < end; j++)
+                            {
+                                if (a[j] == b[j]) continue;
+                                count++;
+                                break;
+                            }
+                        }
+                        return count;
+                    }
+
+                    byte[] untouched = Capture(false, false, false);
+                    byte[] primaryOnly = Capture(false, true, false);
+                    byte[] baseline = Capture(false, true, true, "full");
+                    byte[] clipped = Capture(true, true, true, "bounded");
+                    int bodyPixels = ChangedPixels(untouched, primaryOnly);
+                    int markerPixels = ChangedPixels(primaryOnly, baseline);
+                    if (bodyPixels < 24 || markerPixels < 24)
+                        throw new Exception($"Uninformative scaled scissor case {name}: body={bodyPixels}, follow-up={markerPixels}");
+                    for (int i = 0; i < baseline.Length; i++)
+                        if (baseline[i] != clipped[i])
+                            throw new Exception($"Scaled scissor pixel mismatch: {name}, byte {i}, {baseline[i]} != {clipped[i]}");
+                    Debug.Log($"[ReAtmoTest] scaled scissor {name}: {rect}, body={bodyPixels}, follow-up={markerPixels}, exact raw match");
+                }
+                finally
+                {
+                    RenderTexture.active = savedTarget;
+                    cam.targetTexture = null;
+                    UnityEngine.Object.DestroyImmediate(readback);
+                    rt.Release();
+                    UnityEngine.Object.DestroyImmediate(rt);
+                }
+            }
+
+            Pair("center-exact", Vector3.forward, true, false, false, false);
+            Pair("right-exact-flipped", new Vector3(0.31f, 0.19f, 1), true, true, true, false);
+            Pair("left-blend", new Vector3(-0.36f, -0.21f, 1), false, false, false, false);
+            Pair("right-blend-flipped", new Vector3(0.39f, -0.16f, 1), false, true, false, false);
+            Pair("left-exact-hdr", new Vector3(-0.28f, 0.24f, 1), true, false, true, true);
+            Pair("right-clouds-reset", new Vector3(0.27f, 0.07f, 1), false, false, false, false, cloudsOnly: true);
+        }
 
         private static void TestScaledOcclusion()
         {

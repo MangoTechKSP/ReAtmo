@@ -23,6 +23,8 @@ namespace ReAtmo.RenderCore
         public bool ExactComposite;
         public bool FlipRays;
         public bool FlipCopy;
+        /// <summary>Allow bounded rasterization on the scaled and menu camera targets.</summary>
+        public bool ScissorDistantBodies;
         /// <summary>Clouds darken the surface underneath.</summary>
         public bool CloudShadows;
         /// <summary>Generate small-scale billows on cloud edges (the costlier part of the cloud pass).</summary>
@@ -121,18 +123,81 @@ namespace ReAtmo.RenderCore
                 pv.UseMeshSurface ? 1f : 0f));
         }
 
+        // Both air and flat clouds discard outside the outer sphere, including surface shadows.
+        // Restrict only the main camera draws. Copies and auxiliary targets need their full viewport.
+        internal static bool TryGetScissor(PlanetView pv, Camera cam, out Rect rect)
+        {
+            rect = default(Rect);
+            if (pv.AtmosphereFrame != Matrix4x4.identity || pv.Surface.x != 0) return false;
+            GraphicsDeviceType api = SystemInfo.graphicsDeviceType;
+            if (api != GraphicsDeviceType.Direct3D11 && api != GraphicsDeviceType.Vulkan) return false;
+            if (cam.cameraType != CameraType.Game || cam.orthographic || cam.stereoEnabled ||
+                cam.allowDynamicResolution || !cam.rect.Equals(new Rect(0, 0, 1, 1))) return false;
+            int w = cam.pixelWidth, h = cam.pixelHeight;
+            if (w <= 0 || h <= 0 || cam.scaledPixelWidth != w || cam.scaledPixelHeight != h) return false;
+            RenderTexture target = cam.targetTexture;
+            if (target != null)
+            {
+                if (target.dimension != TextureDimension.Tex2D || target.useDynamicScale ||
+                    target.width != w || target.height != h) return false;
+            }
+            else if (cam.targetDisplay != 0 || Screen.width != w || Screen.height != h) return false;
+
+            // Fullscreen.hlsl unprojects with the CPU projection. Exclude skew, lens shift,
+            // oblique near planes, extreme zoom and custom non-rigid view transforms.
+            Matrix4x4 p = cam.projectionMatrix;
+            if (!(p.m00 > 0.05f && p.m00 < 16 && p.m11 > 0.05f && p.m11 < 16 &&
+                  p.m22 <= -1 && p.m23 < 0 && p.m32 == -1) ||
+                p.m01 != 0 || p.m02 != 0 || p.m03 != 0 || p.m10 != 0 || p.m12 != 0 ||
+                p.m13 != 0 || p.m20 != 0 || p.m21 != 0 || p.m30 != 0 || p.m31 != 0 || p.m33 != 0)
+                return false;
+            Matrix4x4 view = cam.cameraToWorldMatrix;
+            view.m03 = view.m13 = view.m23 = 0;
+            Matrix4x4 rotation = Matrix4x4.Rotate(cam.transform.rotation);
+            rotation.SetColumn(2, -rotation.GetColumn(2));
+            if (view != rotation) return false;
+            Vector3 c = view.transpose.MultiplyVector(-pv.CameraPosKm);
+            float z = -c.z, r = pv.OuterRadiusKm * 1.001f;
+            if (!(r > 0 && z > 2 * r)) return false;
+
+            // Bound (cx +/- r)/(z +/- r) around cx/z using the nearest box face.
+            // Include both vertical orientations for projection and ray flips, with a pixel guard.
+            float x = c.x / z;
+            float mid = (1 + p.m00 * x) * (0.5f * w);
+            float dx = (0.5f * w) * p.m00 * (1 + Mathf.Abs(x)) * r / (z - r);
+            float dy = (0.5f * h) * p.m11 * (Mathf.Abs(c.y) + r) / (z - r);
+            if (!(mid + dx >= 0 && mid - dx <= w && dy >= 0)) return false;
+            int left = Mathf.FloorToInt(Mathf.Max(0, mid - dx - 4));
+            int right = Mathf.CeilToInt(Mathf.Min(w, mid + dx + 4));
+            int bottom = Mathf.FloorToInt(Mathf.Max(0, 0.5f * h - dy - 4));
+            int clipWidth = right - left, clipHeight = h - 2 * bottom;
+            if (clipWidth <= 0 || clipHeight <= 0 || (float)clipWidth * clipHeight >= 0.75f * w * h) return false;
+            rect = new Rect(left, bottom, clipWidth, clipHeight);
+            return true;
+        }
+
+        private static bool BeginScissor(CommandBuffer cb, PlanetView pv, Camera cam, PassSettings s)
+        {
+            Rect rect;
+            if (!s.ScissorDistantBodies || !TryGetScissor(pv, cam, out rect)) return false;
+            cb.EnableScissorRect(rect);
+            return true;
+        }
+
         /// <summary>Draws every 2D cloud layer of the planet, furthest from the camera first.</summary>
         public static void DrawClouds(CommandBuffer cb, Material material, PlanetView pv, Camera cam, PassSettings s)
         {
             if (material == null || pv.Clouds.Count == 0) return;
 
             SortLayers(pv, pv.CameraPosKm.magnitude - pv.RadiusKm);
+            bool bounded = BeginScissor(cb, pv, cam, s);
             for (int n = 0; n < scratch.Count; n++)
             {
                 FillCommon(pv, cam, s);
                 FillLayer(pv, scratch[n], s);
                 cb.DrawProcedural(Matrix4x4.identity, material, 0, MeshTopology.Triangles, 3, 1, block);
             }
+            if (bounded) cb.DisableScissorRect();
         }
 
         /// <summary>
@@ -441,7 +506,9 @@ namespace ReAtmo.RenderCore
                     cb.SetGlobalTexture(skyMap,skyMap);
                 }
                 cb.SetRenderTarget(BuiltinRenderTextureType.CameraTarget);
+                bool bounded = BeginScissor(cb, pv, cam, s);
                 cb.DrawProcedural(Matrix4x4.identity, material, 0, MeshTopology.Triangles, 3, 1, block);
+                if (bounded) cb.DisableScissorRect();
                 if(nearWater) cb.ReleaseTemporaryRT(mirrorMap);
                 if(reflect) cb.ReleaseTemporaryRT(skyMap);
                 cb.ReleaseTemporaryRT(copy);
@@ -479,7 +546,9 @@ namespace ReAtmo.RenderCore
             }
             else
             {
+                bool bounded = BeginScissor(cb, pv, cam, s);
                 cb.DrawProcedural(Matrix4x4.identity, material, 1, MeshTopology.Triangles, 3, 1, block);
+                if (bounded) cb.DisableScissorRect();
             }
 
             FlightTrailPass.Draw(cb, trails, pv, cam, s);
