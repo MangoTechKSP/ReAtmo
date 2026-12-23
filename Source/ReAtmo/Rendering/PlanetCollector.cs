@@ -76,6 +76,7 @@ namespace ReAtmo.Rendering
             pv.AirOptics=pv.AirOpticsClimate=Vector4.zero;
             pv.RadiationFog=0;
             pv.FogBow=0;
+            pv.MoonBow=false;
             pv.SnowSurface=pv.SnowExclusion=Vector4.zero;
             pv.RadiusKm = (float)(a.RadiusM / 1000.0);
             pv.Aurora = a.AtmosphereHeightM>0 || a.HasAtmosphere ? Aurora.For(a.Body) : default(Aurora);

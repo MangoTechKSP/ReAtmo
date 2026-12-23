@@ -94,6 +94,7 @@ namespace ReAtmo.EditorTools
                     TestFlatCloudBounds();
                     FogBowViews();
                 }
+                else if (only == "moonbow") MoonBowViews();
                 else if (only == "ice-pillars") IcePillarViews();
                 else if (only == "dynamic-ice-pillars") IcePillarViews(true);
                 else if (only == "scaled-occlusion")
@@ -2408,6 +2409,116 @@ namespace ReAtmo.EditorTools
             }
         }
 
+        private static void MoonBowViews()
+        {
+            Vector3 Bearing(float elevation, float azimuth) =>
+                Quaternion.Euler(-elevation, azimuth, 0) * Vector3.forward;
+            const float eyeKm = 0.018f;
+            var cam = NewCamera(0.2f, 250000f);
+            cam.cullingMask = 0;
+            cam.fieldOfView = 32;
+            cam.transform.position = Vector3.up * (eyeKm * 1000);
+            cam.transform.rotation = Quaternion.Euler(-13, 0, 0);
+            Vector3 moon = Bearing(29, 180);
+            Vector3 nightSun = Bearing(-24, -70);
+            var view = new PlanetView
+            {
+                Name = "Kerbin", RadiusKm = medium.GroundRadius, UnitsToKm = 0.001f,
+                CameraPosKm = Vector3.up * (medium.GroundRadius + eyeKm),
+                Medium = medium, Luts = luts, SunDir = nightSun,
+                RainEast = new Vector4(0.08f, 0, 0, 0.5f), RainNorth = new Vector4(0, 0, 0.08f, 0.5f),
+                WaterEast = Vector3.right,
+                ReflectorDirection = new Vector4(moon.x, moon.y, moon.z, 0.008f),
+                ReflectedLight = new Vector4(0.074f, 0.080f, 0.084f, 0.084f)
+            };
+            const int side = 64;
+            var rain = new Texture2D(side, side, TextureFormat.RGBA32, false, true)
+                { filterMode = FilterMode.Bilinear, wrapMode = TextureWrapMode.Clamp };
+            garbage.Add(rain);
+            for (int y = 0; y < side; y++)
+            for (int x = 0; x < side; x++)
+            {
+                float east = ((x + 0.5f) / side - 0.5f) / 0.08f;
+                float forward = ((y + 0.5f) / side - 0.5f) / 0.08f - 2.8f;
+                float strength = Mathf.Exp(-0.5f * (east * east / 5.76f + forward * forward / 6.25f));
+                rain.SetPixel(x, y, new Color(strength, 0, 0, 0));
+            }
+            rain.Apply();
+            view.RainMap = rain;
+
+            var failed = new List<string>();
+            Color32[] Capture(string name, bool enabled)
+            {
+                view.MoonBow = enabled;
+                Color32[] pixels = null;
+                Render("moonbow-" + name + (enabled ? "" : "-disabled"), cam, view, capture: values => pixels = values);
+                return pixels;
+            }
+            void Control(string name)
+            {
+                Color32[] a = Capture(name, true), b = Capture(name, false);
+                int peak = 0;
+                for (int i = 0; i < a.Length; i++)
+                {
+                    int difference = Math.Max(Math.Abs(a[i].r - b[i].r),
+                        Math.Max(Math.Abs(a[i].g - b[i].g), Math.Abs(a[i].b - b[i].b)));
+                    peak = Math.Max(peak, difference);
+                }
+                Debug.Log($"[ReAtmoTest] moonbow {name}: control peak difference={peak}");
+                if (peak > 1) failed.Add(name + " control changed");
+            }
+
+            bool oldFlare = drawFlare;
+            drawFlare = false;
+            try
+            {
+                Color32[] on = Capture("wet", true), off = Capture("wet", false);
+                float tanV = Mathf.Tan(cam.fieldOfView * 0.5f * Mathf.Deg2Rad);
+                int arcPixels = 0, arcPeak = 0, backgroundPeak = 0;
+                for (int y = 0; y < SequenceHeight; y++)
+                for (int x = 0; x < SequenceWidth; x++)
+                {
+                    Vector3 ray = cam.transform.rotation * new Vector3(
+                        (2f * (x + 0.5f) - SequenceWidth) / SequenceHeight * tanV,
+                        (2f * (y + 0.5f) / SequenceHeight - 1f) * tanV, 1f).normalized;
+                    if (ray.y < 0.03f) continue;
+                    float angle = Mathf.Acos(Mathf.Clamp(Vector3.Dot(ray, -moon), -1f, 1f)) * Mathf.Rad2Deg;
+                    int i = y * SequenceWidth + x;
+                    int gain = on[i].r + on[i].g + on[i].b - off[i].r - off[i].g - off[i].b;
+                    if (angle >= 40.5f && angle <= 42.7f)
+                    {
+                        arcPeak = Math.Max(arcPeak, gain);
+                        if (gain >= 3) arcPixels++;
+                    }
+                    else if (angle < 39.5f || (angle > 43.8f && angle < 48))
+                        backgroundPeak = Math.Max(backgroundPeak, gain);
+                }
+                Debug.Log($"[ReAtmoTest] moonbow wet: arc pixels={arcPixels}, arc peak={arcPeak}, background peak={backgroundPeak}");
+                if (arcPixels < 16 || arcPeak < backgroundPeak + 3)
+                    failed.Add("wet scene lacked a localized primary arc");
+
+                view.RainMap = null;
+                Control("dry");
+                view.RainMap = rain;
+                view.FreezeFraction = 1;
+                Control("frozen");
+                view.FreezeFraction = 0;
+                view.SunDir = Bearing(25, -70);
+                Control("daylight");
+
+                view.SunDir = nightSun;
+                Vector3 below = Bearing(-14, 180);
+                view.ReflectorDirection = new Vector4(below.x, below.y, below.z, 0.008f);
+                cam.transform.rotation = Quaternion.Euler(-54, 0, 0);
+                Control("moon-below-horizon");
+                if (failed.Count > 0) throw new Exception("Moonbow checks failed. " + string.Join(", ", failed));
+            }
+            finally
+            {
+                drawFlare = oldFlare;
+            }
+        }
+
         private static void FogBowViews()
         {
             var cam = NewCamera(0.2f, 250000f);
@@ -2889,6 +3000,7 @@ namespace ReAtmo.EditorTools
             bool icePillar = name.StartsWith("ice-pillars-", StringComparison.Ordinal);
             bool sequence = name.StartsWith("dynamic-",StringComparison.Ordinal) ||
                 name.StartsWith("profile-",StringComparison.Ordinal) || waterProbe || icePillar ||
+                name.StartsWith("moonbow-", StringComparison.Ordinal) ||
                 name.StartsWith("cloud-decks-", StringComparison.Ordinal) ||
                 name.StartsWith("cloud-density-", StringComparison.Ordinal);
             var rt = new RenderTexture(sequence ? SequenceWidth : perf ? 1920 : Width,

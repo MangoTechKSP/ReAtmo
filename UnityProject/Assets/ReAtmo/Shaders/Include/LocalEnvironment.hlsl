@@ -415,7 +415,8 @@ void ApplyEnvironment(FullscreenVaryings i,inout float3 scene,inout float3 lum,i
     float rain=_RE_Weather.x, snow=_RE_Weather.y;
     float4 column=0;
     float2 precipDepth=0;
-    float bowCosine=RainbowCosine(ray.dir,_RW_Parameters.x>0.5 ? 1-_RW_Parameters.z : rain);
+    bool bowFromMoon=_RE_MoonBow>0.5 && _RA_Reflected.w>0.002 && dot(up,_RA_SunDir.xyz)<-0.082;
+    float bowCosine=RainbowCosine(ray.dir,_RW_Parameters.x>0.5 ? 1-_RW_Parameters.z : rain,bowFromMoon);
     float bowDepth=0,bowDistance=0;
     if(_RW_Parameters.x>0.5)
     {
@@ -798,7 +799,7 @@ void ApplyEnvironment(FullscreenVaryings i,inout float3 scene,inout float3 lum,i
             lum+=_RE_Weather.z*float3(0.81,0.88,1)*(0.044*fog+bolt);
         }
     }
-    UNITY_BRANCH if(bowCosine>0) lum+=RainBow(i,ray,bowCosine,bowDepth,bowDistance);
+    UNITY_BRANCH if(bowCosine>0) lum+=RainBow(i,ray,bowCosine,bowDepth,bowDistance,bowFromMoon);
 }
 
 // Cheap camera-lens film. Droplets stay on the rim; the centre of the

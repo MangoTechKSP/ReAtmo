@@ -453,6 +453,7 @@ namespace ReAtmo.RenderCore
                 block.SetVector("_RE_Air",pv.AirOptics);
                 block.SetFloat("_RE_RadiationFog",pv.RadiationFog);
                 block.SetFloat("_RE_FogBow",pv.FogBow);
+                block.SetFloat("_RE_MoonBow",pv.MoonBow ? 1f : 0f);
                 block.SetVector("_RE_Snow",pv.SnowSurface);
                 block.SetVector("_RE_SnowExclusion",pv.SnowExclusion);
                 block.SetVector("_RE_Climate",pv.AirOpticsClimate);

@@ -70,6 +70,8 @@ Reentry plasma has a detached bow-shock layer and a translucent wake. During a R
 
 The primary and secondary **rainbows** use the Sun's position and the optical path through illuminated liquid rain. Cloud and terrain shadows, eclipses and freezing precipitation affect visibility.
 
+**Moonbows** use the same liquid-rain path on dark nights when a bright reflecting body illuminates the rain. Their arcs have subdued colour and can be switched off separately. Both rainbows and moonbows use the Exact compositor. [WMO International Cloud Atlas](https://cloudatlas.wmo.int/en/rainbow.html)
+
 **Fog bows** are broad white arcs with faint colored fringes. They use the smaller droplets in illuminated low-altitude fog. [WMO International Cloud Atlas](https://cloudatlas.wmo.int/fog-bow.html)
 
 **Cryogenic tanks** recognize resources such as `LqdOxygen`, `LqdMethane` and `LqdHydrogen`. While the craft is on the ground, the frost line follows the fill level as the tank cools, and vented gas can condense into white clouds. Ignition sheds the frost as falling ice. Authors can provide a `ReAtmoVent` model transform to specify the valve's position and forward axis. Frost, vents and ice shedding have separate switches.
