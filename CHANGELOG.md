@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.3.23
+
+- Reuse the global and per-body option lists in the Profiles tab. Keep imported profiles, selections and localized labels current without allocating option lists on every draw.
+
 ## 1.3.22
 
 - Add optional solar and lunar coronas in thin liquid clouds. Redistribute a fraction of the existing forward light using a diffraction profile softened by the source and pixel size.

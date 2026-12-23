@@ -63,6 +63,8 @@ namespace ReAtmo.Config
         private static readonly Dictionary<string, Dictionary<string, BodyConfig>> byBody = new Dictionary<string, Dictionary<string, BodyConfig>>();
         private static readonly List<string> profileOrder = new List<string>();
 
+        internal static int ProfileGeneration { get; private set; }
+
         public static readonly List<string> Problems = new List<string>();
 
         /// <summary>Raised when the loaded configs or the active profile selection change.</summary>
@@ -76,6 +78,7 @@ namespace ReAtmo.Config
         /// </param>
         public static void Load(bool fromDisk)
         {
+            unchecked { ProfileGeneration++; }
             profiles.Clear();
             byBody.Clear();
             profileOrder.Clear();
