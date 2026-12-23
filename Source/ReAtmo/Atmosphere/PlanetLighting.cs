@@ -113,21 +113,28 @@ namespace ReAtmo.Atmosphere
             double distance = toStar.magnitude;
             if (distance <= star.Radius) return 1f;
             Vector3d axis = toStar / distance;
-            double starRadius = Math.Asin(Math.Min(1, star.Radius/distance));
+            double starSin = Math.Min(1, star.Radius/distance);
+            double starRadius = Math.Asin(starSin);
+            // A blocker can meet the cone when transverse*cos(alpha) <=
+            // radius + along*sin(alpha). Pad only this rejection test.
+            double coneSin = Math.Min(1, starSin + 1e-8);
+            double coneCos2 = 1 - coneSin*coneSin;
             float clear = 1f;
-            foreach (var binding in BodyRegistry.All)
+            var bodies = BodyRegistry.All;
+            for (int i = 0, count = bodies.Count; i < count; i++)
             {
-                CelestialBody blocker = binding.Body;
+                CelestialBody blocker = bodies[i].Body;
                 if (blocker == null || blocker == star || blocker == exclude || blocker.Radius < 10 || blocker.gravParameter <= 0)
                     continue;
                 Vector3d offset = blocker.position-observer;
                 double along = Vector3d.Dot(axis,offset);
                 if (along <= 0 || along >= distance) continue;
                 Vector3d cross = offset-axis*along;
-                double limit = blocker.Radius+along*starRadius*1.025;
-                if (cross.sqrMagnitude > limit*limit) continue;
+                double limit = blocker.Radius + along*coneSin;
+                double across2 = cross.sqrMagnitude;
+                if (across2*coneCos2 > limit*limit) continue;
                 double range = offset.magnitude;
-                double angle = Math.Atan2(cross.magnitude,along);
+                double angle = Math.Atan2(Math.Sqrt(across2),along);
                 double radius = Math.Asin(Math.Min(1,blocker.Radius/Math.Max(1,range)));
                 float candidate = SunFlarePass.DiscVisibility(angle,starRadius,radius);
                 if (candidate < clear)
