@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.3.5
+
+- Skip wind and shape sampling where the cloud coverage cannot produce any density, preserving visible cloud edges and cloud shadows.
+
 ## 1.3.4
 
 - Complete the ten-language settings catalog for navigation, quality presets, profiles and import feedback. Formatted messages also use the built-in translations when an installed translation is unavailable.

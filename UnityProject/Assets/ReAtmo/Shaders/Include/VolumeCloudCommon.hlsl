@@ -21,6 +21,7 @@ float _RV_TileActive;
 float _RV_Morphology; // 0 legacy, 1 lower troposphere, 2 high ice
 float4 _RV_Regime; // development, lift, moisture, optional authored profile weight
 float4 _RV_Stream; // terrestrial, signed zonal flow, annual wind chart, unused
+static const float MinimumDensityCover = 0.18;
 
 // Octahedral mapping between directions and the unit square, y being the pole axis. One square texture
 // covers the whole sphere with nearly uniform texel size and no polar pinching.
@@ -505,7 +506,7 @@ float ResolvedDensity(float3 p, float r, float footprint, float2 fade, bool deta
     }
     body *= 0.36 + 0.64*smoothstep(0.007, 0.14, d);
     float extinction = 1 - 0.29 * sheet + 0.49 * rainDeck + 0.26 * storm - 0.23*middle;
-    float density = max(wisps, body) * base * smoothstep(0.18, 0.40, cover) * extinction;
+    float density = max(wisps, body) * base * smoothstep(MinimumDensityCover, 0.40, cover) * extinction;
     if (density <= 0) return 0;
     // Hair only mottles the rim. A strong multiply turns thin cloud into
     // bright and dark columns, which reads as a stretched shaft.
@@ -520,7 +521,9 @@ float Density(float3 p, float r, float footprint, float2 fade, bool detailed, fl
     float h = (r - _RV_Shell.x) / (_RV_Shell.y - _RV_Shell.x);
     if (h <= 0 || h >= 1) return 0;
     float2 weather = LayerWeather(p / r, footprint / r);
-    UNITY_BRANCH if (weather.x <= 0.0708) return 0;
+    // Liquid, lenticular, ice and mean-column density are all zero below
+    // MinimumDensityCover. Cloud streets amplify coverage by at most 1.27.
+    UNITY_BRANCH if (weather.x <= MinimumDensityCover / 1.272) return 0;
     if (_RV_Stream.x > 0.5)
     {
         // Rows of cumulus follow the wind. Gaps between the rows stay open.
@@ -534,7 +537,7 @@ float Density(float3 p, float r, float footprint, float2 fade, bool detailed, fl
             weather.x = saturate(weather.x * lerp(1.0, 0.22 + 1.05 * row, wind * broken));
         }
     }
-    if (weather.x <= 0.09) return 0;
+    UNITY_BRANCH if (weather.x <= MinimumDensityCover) return 0;
 
     // Once a pixel spans several lobes, sample the mean column instead of
     // thresholding one arbitrary 3D peak. The latter creates sparkles in

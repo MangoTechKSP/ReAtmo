@@ -94,6 +94,7 @@ namespace ReAtmo.EditorTools
                     FogBowViews();
                 }
                 else if (only == "cloud-decks") CloudDeckViews();
+                else if (only == "cloud-density") CloudDensityViews();
                 else if (only == "cryogenic") CryogenicViews();
                 else if (only == "references") ReferenceViews();
                 else if (only == "water-probes")
@@ -1766,6 +1767,90 @@ namespace ReAtmo.EditorTools
             Debug.Log($"[ReAtmoTest] flat cloud pre-cull matched populated bounds in 384 cases ({visible} visible)");
         }
 
+        private static void CloudDensityViews()
+        {
+            var cam = NewCamera(0.2f, 300000);
+            cam.cullingMask = 0;
+            cam.fieldOfView = 54;
+            cam.transform.position = Vector3.up * 200;
+            cam.transform.rotation = Quaternion.Euler(-16, 0, 0);
+            var view = new PlanetView
+            {
+                Name = "Kerbin", RadiusKm = medium.GroundRadius, Medium = medium, Luts = luts,
+                CameraPosKm = Vector3.up * (medium.GroundRadius + 0.2f),
+                SunDir = new Vector3(0.55f, 0.68f, -0.48f).normalized, Time = 0
+            };
+            const int side = 512;
+            var map = new Texture2D(side, side, TextureFormat.RGBA32, true, true);
+            var texels = new Color32[side * side];
+            byte[] bins = { 103, 104, 117, 118, 124, 125, 145, 180, 235, 235 };
+            bool oldFlare = drawFlare, oldWind = WindField.Enabled;
+            drawFlare = false;
+            WindField.Enabled = true;
+            try
+            {
+                // Keep the volume pass in the reference so atmospheric jitter is identical.
+                // At coverage 0.5, red 111 gives 0.10562 before wind (at most 0.13414
+                // after it). Red 124 gives 0.17684 in still air. Both are empty.
+                Color32[] reference = null;
+                foreach (string mode in new[] { "zero", "empty-wind", "empty-still", "liquid", "typed-tiled", "ice" })
+                {
+                    bool empty = mode.StartsWith("empty-", StringComparison.Ordinal);
+                    bool tiled = mode == "typed-tiled";
+                    int value = mode == "zero" ? 0 : mode == "empty-wind" ? 111 : empty ? 124 : -1;
+                    for (int x = 0; x < side; x++)
+                        texels[x] = new Color32(value < 0 ? bins[(x + 9) % bins.Length] : (byte)value, 160, 0, 255);
+                    for (int y = 1; y < side; y++) Array.Copy(texels, 0, texels, y * side, side);
+                    map.SetPixels32(texels);
+                    map.Apply();
+                    var layer = new VolumeCloudLayer
+                    {
+                        Name = mode, ShapeSizeKm = 4.2f, DetailSizeKm = 0.36f, Density = 6,
+                        Flat = new FlatCloudLayer
+                        {
+                            AltitudeKm = 3.25f, ThicknessKm = 3.5f, Coverage = 0.5f, CoverageMap = map,
+                            WindSpeed = mode == "empty-still" ? 0 : 14, WeatherTypes = tiled || mode == "ice",
+                            Cirrus = mode == "ice", ShellRadiusM = (view.RadiusKm + 3.25f) * 1000
+                        }
+                    };
+                    view.Volumes.Add(layer);
+                    try
+                    {
+                        // Supply exact octahedral values without BaseWeather's procedural perturbation.
+                        // At time zero EnsureCoverage reuses this map. The typed page is baked normally.
+                        layer.Coverage = new RenderTexture(side, side, 0, RenderTextureFormat.ARGB32, RenderTextureReadWrite.Linear)
+                            { useMipMap = true, autoGenerateMips = true, filterMode = FilterMode.Trilinear, wrapMode = TextureWrapMode.Clamp };
+                        var previous = RenderTexture.active;
+                        try { Graphics.Blit(map, layer.Coverage); }
+                        finally { RenderTexture.active = previous; }
+                        layer.BakedPhase = 0;
+                        Color32[] pixels = null;
+                        Render("cloud-density-" + mode, cam, view, capture: p => pixels = p);
+                        if (view.ShadowLayer != layer || view.ShaftStrength <= 0 ||
+                            (tiled && SystemInfo.SupportsRenderTextureFormat(RenderTextureFormat.R8) && layer.LocalTile == null))
+                            throw new Exception("Missing cloud density pass or page for " + mode);
+                        if (mode == "zero") { reference = pixels; continue; }
+                        int changed = 0;
+                        for (int j = 0; j < pixels.Length; j++)
+                        {
+                            Color32 a = reference[j], b = pixels[j];
+                            if (a.r != b.r || a.g != b.g || a.b != b.b) changed++;
+                        }
+                        Debug.Log($"[ReAtmoTest] cloud density {mode}: {changed} changed pixels, tiled={layer.LocalTile != null}");
+                        if (empty ? changed != 0 : changed < pixels.Length / 100)
+                            throw new Exception("Unexpected cloud density coverage for " + mode);
+                    }
+                    finally { view.Volumes.Clear(); layer.Release(); }
+                }
+            }
+            finally
+            {
+                WindField.Enabled = oldWind;
+                drawFlare = oldFlare;
+                UnityEngine.Object.DestroyImmediate(map);
+            }
+        }
+
         private static void CloudDeckViews()
         {
             var cam = NewCamera(0.2f, 300000f);
@@ -2328,7 +2413,8 @@ namespace ReAtmo.EditorTools
             bool waterProbe = name.StartsWith("water-probe-", StringComparison.Ordinal);
             bool sequence = name.StartsWith("dynamic-",StringComparison.Ordinal) ||
                 name.StartsWith("profile-",StringComparison.Ordinal) || waterProbe ||
-                name.StartsWith("cloud-decks-", StringComparison.Ordinal);
+                name.StartsWith("cloud-decks-", StringComparison.Ordinal) ||
+                name.StartsWith("cloud-density-", StringComparison.Ordinal);
             var rt = new RenderTexture(sequence ? 480 : perf ? 1920 : Width,
                 sequence ? 270 : runtimeCloud ? 1200 : perf ? 1080 : Height, 24,
                 hdrCapture ? RenderTextureFormat.ARGBHalf : RenderTextureFormat.ARGB32);
@@ -2370,7 +2456,7 @@ namespace ReAtmo.EditorTools
                             vs.LightSteps = 3;
                         }
                         if (name.EndsWith("-tiled", StringComparison.Ordinal) &&
-                            name.StartsWith("cloud-decks-", StringComparison.Ordinal))
+                            (name.StartsWith("cloud-decks-", StringComparison.Ordinal) || name == "cloud-density-typed-tiled"))
                             vs.WeatherSize = 16384;
                         if (runtimeCloud)
                         {
