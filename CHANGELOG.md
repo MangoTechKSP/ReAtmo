@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.3.21
+
+- Reuse each part's projected centre and bounds within an airflow update. Read each part transform once for its force calculation while preserving live wing orientations and force application points.
+
 ## 1.3.20
 
 - Reuse the first swell texture sample for broad sun glitter when the coordinates and mip level match. Skip focusing samples when sunlight or the swell contribution is exactly zero.

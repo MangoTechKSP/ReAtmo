@@ -15,6 +15,10 @@ namespace ReAtmo
             public Part Part;
             public ModuleParachute Chute;
             public Vector3 Size;
+            public float HalfDiagonal;
+            // Scratch for the two passes of Project or Rasterise. Each invocation
+            // writes its own coordinates before the bounds-dependent second pass.
+            public Vector3 Projected;
             public float Exposed=1, BodyLift;
             public Part.DragModel Drag;
             public bool Replaced, Shielded;
@@ -62,16 +66,16 @@ namespace ReAtmo
                 Replaced=false;
             }
 
-            public Vector3 Normal(int i)
+            public Vector3 Normal(int i,Transform frame)
             {
-                Transform axis = Foils[i]!=null ? Foils[i] : Part.transform;
+                Transform axis = Foils[i]!=null ? Foils[i] : frame;
                 return Wings[i].transformDir==ModuleLiftingSurface.TransformDir.X ? axis.right :
                     Wings[i].transformDir==ModuleLiftingSurface.TransformDir.Z ? axis.forward : axis.up;
             }
 
-            public float Extent(Vector3 direction)
+            public float Extent(Transform frame,Vector3 direction)
             {
-                Vector3 q=Part.transform.InverseTransformDirection(direction);
+                Vector3 q=frame.InverseTransformDirection(direction);
                 return Mathf.Abs(q.x)*Size.x+Mathf.Abs(q.y)*Size.y+Mathf.Abs(q.z)*Size.z;
             }
         }
@@ -155,7 +159,8 @@ namespace ReAtmo
                 if(size.sqrMagnitude<0.001f) size=Vector3.one*0.5f;
                 var wings=part.FindModulesImplementing<ModuleLiftingSurface>().ToArray();
                 var s=new Station {
-                    Part=part, Size=size, Shielded=part.ShieldedFromAirstream, Wings=wings, Lift=new float[wings.Length], Foils=new Transform[wings.Length],
+                    Part=part, Size=size, HalfDiagonal=0.5f*size.magnitude,
+                    Shielded=part.ShieldedFromAirstream, Wings=wings, Lift=new float[wings.Length], Foils=new Transform[wings.Length],
                     InternalDrag=new bool[wings.Length], LocalPosition=part.transform.localPosition,
                     LocalRotation=part.transform.localRotation,
                     Chute=part.FindModuleImplementing<ModuleParachute>()
@@ -180,56 +185,58 @@ namespace ReAtmo
         void Project(Vector3 velocity,Vector3 up)
         {
             Vector3 forward=velocity.normalized;
-            Vector3 local=root.transform.InverseTransformDirection(forward);
+            Transform rootFrame=root.transform;
+            Vector3 local=rootFrame.InverseTransformDirection(forward);
             if(Time.unscaledTime<nextProjection && Vector3.Dot(lastDirection,local)>0.9986f) return;
             lastDirection=local;
             nextProjection=Time.unscaledTime+0.24f;
             Vector3 side=Vector3.Cross(up,forward);
-            if(side.sqrMagnitude<0.001f) side=Vector3.Cross(root.transform.right,forward);
-            if(side.sqrMagnitude<0.001f) side=Vector3.Cross(root.transform.up,forward);
+            if(side.sqrMagnitude<0.001f) side=Vector3.Cross(rootFrame.right,forward);
+            if(side.sqrMagnitude<0.001f) side=Vector3.Cross(rootFrame.up,forward);
             side.Normalize();
             up=Vector3.Cross(forward,side);
-            Vector3 origin=root.transform.position;
+            Vector3 origin=rootFrame.position;
             float extent=0;
             foreach(var s in stations)
             {
                 Vector3 p=s.Part.transform.position-origin;
-                extent=Mathf.Max(extent,Mathf.Max(Mathf.Abs(Vector3.Dot(side,p)),Mathf.Abs(Vector3.Dot(up,p)))+s.Size.magnitude*0.5f);
+                Vector3 center=new Vector3(Vector3.Dot(p,side),Vector3.Dot(p,up),Vector3.Dot(p,forward));
+                s.Projected=center;
+                extent=Mathf.Max(extent,Mathf.Max(Mathf.Abs(center.x),Mathf.Abs(center.y))+s.HalfDiagonal);
             }
             exposure.Begin(stations.Count,extent);
             for(int i=0;i<stations.Count;i++)
             {
                 Station s=stations[i];
                 if(s.Part.ShieldedFromAirstream) continue;
-                Vector3 p=s.Part.transform.position-origin;
-                Vector3 center=new Vector3(Vector3.Dot(p,side),Vector3.Dot(p,up),Vector3.Dot(p,forward));
-                exposure.Project(i,center,new Vector3(s.Extent(side),s.Extent(up),s.Extent(forward)));
+                Transform frame=s.Part.transform;
+                exposure.Project(i,s.Projected,new Vector3(s.Extent(frame,side),s.Extent(frame,up),s.Extent(frame,forward)));
             }
             for(int i=0;i<stations.Count;i++) stations[i].Exposed=exposure.Fraction(i);
         }
 
-        static Vector3 Force(Station s, Vector3 velocity, Vector3 up, float rho, float sound, float fluid)
+        static Vector3 Force(Station s, Transform frame, Vector3 velocity, Vector3 up, float rho, float sound, float fluid)
         {
             float magnitude=velocity.magnitude;
             if(magnitude<0.01f) return Vector3.zero;
             Vector3 axis=velocity/magnitude;
-            Vector3 vertical=up-axis*Vector3.Dot(axis,up);
             float pressure=0;
             if(fluid>0)
             {
+                Vector3 vertical=up-axis*Vector3.Dot(axis,up);
                 float longitudinal=Mathf.Clamp(s.Flow.x,0.35f,1.24f);
                 float deflection=Mathf.Clamp(s.Flow.y,-0.23f,0.23f);
                 velocity=velocity*Mathf.Lerp(1,longitudinal,0.55f*fluid)-vertical*(magnitude*deflection*fluid);
                 pressure=fluid*s.Flow.z*0.16f*s.Exposed;
             }
-            Vector3 n=s.Part.transform.InverseTransformDirection(axis);
+            Vector3 n=frame.InverseTransformDirection(axis);
             Vector3 a=s.Size;
             float area=Mathf.Abs(n.x)*a.y*a.z+Mathf.Abs(n.y)*a.x*a.z+Mathf.Abs(n.z)*a.x*a.y;
             if(s.Wings.Length>0) area*=0.17f;
             Vector3 load=AirLoads.Evaluate(velocity,rho,sound,area,s.Exposed,Vector3.zero,0,pressure);
             for(int j=0;j<s.Wings.Length;j++)
                 if(s.Wings[j]!=null)
-                    load+=AirLoads.Evaluate(velocity,rho,sound,0,1,s.Normal(j),3.52f*Mathf.Abs(s.Lift[j]),0);
+                    load+=AirLoads.Evaluate(velocity,rho,sound,0,1,s.Normal(j,frame),3.52f*Mathf.Abs(s.Lift[j]),0);
             return load;
         }
 
@@ -253,7 +260,8 @@ namespace ReAtmo
             {
                 if (s.Part == null) continue;
                 Vector3 p=s.Part.transform.position-anchor;
-                float r=0.5f*s.Size.magnitude, x=-Vector3.Dot(forward,p), y=Vector3.Dot(up,p);
+                float r=s.HalfDiagonal, x=-Vector3.Dot(forward,p), y=Vector3.Dot(up,p);
+                s.Projected=new Vector3(x,y,0);
                 min=Mathf.Min(min,x-r); max=Mathf.Max(max,x+r);
                 bottom=Mathf.Min(bottom,y-r); top=Mathf.Max(top,y+r);
             }
@@ -265,11 +273,11 @@ namespace ReAtmo
                 var s=stations[i];
                 s.Flow=Vector3.right;
                 if (s.Part==null || s.Part.ShieldedFromAirstream) continue;
-                Vector3 p=s.Part.transform.position-anchor;
-                float x=(-Vector3.Dot(p,forward)-(min+max)*0.5f)*scale;
-                float y=(Vector3.Dot(p,up)-(bottom+top)*0.5f)*scale;
+                float x=(s.Projected.x-(min+max)*0.5f)*scale;
+                float y=(s.Projected.y-(bottom+top)*0.5f)*scale;
                 float cx=grid.Columns*0.4f+x*cs-y*sn,cy=grid.Rows*0.5f+y*cs+x*sn;
-                float w=s.Extent(forward)*scale, h=s.Extent(up)*scale;
+                Transform frame=s.Part.transform;
+                float w=s.Extent(frame,forward)*scale, h=s.Extent(frame,up)*scale;
                 grid.Obstacle(cx,cy,w,h,angleRad);
                 s.CellX=cx-(Mathf.Abs(cs)*w+Mathf.Abs(sn)*h)*0.5f-Mathf.Max(1.25f, 1.4f*resolution); s.CellY=cy;
                 probes[i]=new Vector2(s.CellX,s.CellY);
@@ -399,17 +407,18 @@ namespace ReAtmo
                     s.Restore();
                     continue;
                 }
-                Vector3 position=part.transform.TransformPoint(s.Wings.Length>0 ? part.CoLOffset : part.CoPOffset);
+                Transform frame=part.transform;
+                Vector3 position=frame.TransformPoint(s.Wings.Length>0 ? part.CoLOffset : part.CoPOffset);
                 Vector3 rotation=Vector3.Cross(rb.angularVelocity,position-center);
                 Vector3 local=velocity+rotation;
                 if(jets!=null) local-=jets.Sample(position-origin,part);
-                Vector3 force=Force(s,local,up,rho,sound,fluid);
+                Vector3 force=Force(s,frame,local,up,rho,sound,fluid);
                 if(mode==0)
                 {
                     // Stock KSP still supplies the still-air load. Only apply
                     // the difference due to wind, at the same centre of pressure.
                     s.Restore();
-                    force-=Force(s,groundVelocity+rotation,up,rho,sound,0);
+                    force-=Force(s,frame,groundVelocity+rotation,up,rho,sound,0);
                     force=AirLoads.LimitWindDelta(force,air,rb.mass,TimeWarp.fixedDeltaTime);
                 }
                 if(float.IsNaN(force.sqrMagnitude) || float.IsInfinity(force.sqrMagnitude))
@@ -489,7 +498,7 @@ namespace ReAtmo
                 Project(test,up);
                 float blend=previewMode==2 ? FluidWeight(speed/340f) : 0;
                 foreach(var s in stations)
-                    if(s.Part!=null && !s.Part.ShieldedFromAirstream) force+=Force(s,test,up,1.225f,340f,blend);
+                    if(s.Part!=null && !s.Part.ShieldedFromAirstream) force+=Force(s,s.Part.transform,test,up,1.225f,340f,blend);
                 previewLoads=new Vector2(Vector3.Dot(force,Vector3.ProjectOnPlane(up,test).normalized),-Vector3.Dot(force,test.normalized));
             }
             GUILayout.Label(UI.Loc.T(previewMode==2 ? "opt_aero_fluid" : "opt_aero_grid")+(gpu!=null ? "  GPU" : "  CPU"));
