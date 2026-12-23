@@ -18,6 +18,7 @@ namespace ReAtmo.Rendering
         {
             public int Frame = -1;
             public readonly List<PlanetView> Views = new List<PlanetView>();
+            public readonly ScaledOcclusion Occlusion = new ScaledOcclusion();
             public readonly Dictionary<string, PlanetView> Pool = new Dictionary<string, PlanetView>();
         }
 
@@ -140,6 +141,7 @@ namespace ReAtmo.Rendering
             bool localDrawsMain = ReAtmoScene.LocalPassActive;
             bool drawFlat = FeatureRegistry.Get<FlatCloudFeature>().CanDraw;
 
+            e.Occlusion.Clear();
             IList<BodyBinding> bodies = BodyRegistry.All;
             for (int i = 0; i < bodies.Count; i++)
             {
@@ -175,13 +177,20 @@ namespace ReAtmo.Rendering
                     try { scaledEnv.Populate(pv, b.Body, a, (Vector3)camLocal, cam); }
                     catch (System.Exception ex) { scaledEnv.Faulted=true; Log.Exception("environment",ex); }
                 }
-                for(int j=0;j<bodies.Count;j++)
-                {
-                    var other=bodies[j];
-                    if (i==j || other.Body==null || other.ScaledTransform==null || !other.ScaledTransform.gameObject.activeInHierarchy) continue;
-                    pv.AddOccluder((Vector3)((other.Body.position-camLocal)*0.001),(float)(other.Radius*0.001));
-                }
                 e.Views.Add(pv);
+                e.Occlusion.AddTarget(i, pv);
+            }
+
+            // Blockers include unconfigured bodies and the locally drawn main body.
+            // Registry order also determines which equal-sized masks survive.
+            if (!e.Occlusion.HasTargets) return;
+            for (int j = 0; j < bodies.Count; j++)
+            {
+                var other = bodies[j];
+                if (other.Body == null || other.ScaledTransform == null ||
+                    !other.ScaledTransform.gameObject.activeInHierarchy) continue;
+                e.Occlusion.AddBlocker(j, (Vector3)((other.Body.position - camLocal) * 0.001),
+                    (float)(other.Radius * 0.001));
             }
         }
 
