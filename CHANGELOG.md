@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.3.27
+
+- Reuse scaled material classification for Mirage surface and oblate shell rendering. A missing menu material safely falls back to the generic path.
+- Read and fit a planet's surface climate texture once when binding multiple cloud layers.
+
 ## 1.3.26
 
 - Correct the eclipse prefilter for grazing transits of a large apparent planet or moon. Direct and reflected lighting include partial occlusion at the edge of the apparent stellar disc.

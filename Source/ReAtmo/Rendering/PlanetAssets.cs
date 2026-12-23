@@ -36,19 +36,29 @@ namespace ReAtmo.Rendering
         // or requiring CPU access to its (usually compressed) pixels.
         public void BindSurface(Renderer renderer)
         {
-            foreach (var layer in MenuLayers)
+            int first = 0;
+            for (; first < MenuLayers.Count; first++)
             {
-                if (!layer.SurfaceClimate || layer.SurfaceColor != null || renderer == null) continue;
-                var material = renderer.sharedMaterial;
-                if (material == null || !material.HasProperty("_MainTex")) continue;
-                Texture color = material.GetTexture("_MainTex");
-                if (color == null || color.width < 64 || color.width != 2 * color.height) continue;
-                var filter = renderer.GetComponent<MeshFilter>();
-                var mesh = filter != null ? filter.sharedMesh : null;
-                Vector4 uv = SurfaceProjection(mesh);
-                Vector2 scale = material.GetTextureScale("_MainTex"), offset = material.GetTextureOffset("_MainTex");
-                layer.SurfaceUV = new Vector4(uv.x * scale.x, uv.y * scale.x + offset.x,
-                    uv.z * scale.y, uv.w * scale.y + offset.y);
+                var layer = MenuLayers[first];
+                if (layer.SurfaceClimate && layer.SurfaceColor == null) break;
+            }
+            if (first == MenuLayers.Count || renderer == null) return;
+
+            var material = renderer.sharedMaterial;
+            if (material == null || !material.HasProperty("_MainTex")) return;
+            Texture color = material.GetTexture("_MainTex");
+            if (color == null || color.width < 64 || color.width != 2 * color.height) return;
+            var filter = renderer.GetComponent<MeshFilter>();
+            var mesh = filter != null ? filter.sharedMesh : null;
+            Vector4 uv = SurfaceProjection(mesh);
+            Vector2 scale = material.GetTextureScale("_MainTex"), offset = material.GetTextureOffset("_MainTex");
+            Vector4 surfaceUv = new Vector4(uv.x * scale.x, uv.y * scale.x + offset.x,
+                uv.z * scale.y, uv.w * scale.y + offset.y);
+            for (int i = first; i < MenuLayers.Count; i++)
+            {
+                var layer = MenuLayers[i];
+                if (!layer.SurfaceClimate || layer.SurfaceColor != null) continue;
+                layer.SurfaceUV = surfaceUv;
                 layer.SurfaceColor = color;
                 foreach (var volume in VolumeLayers)
                     if (volume.Flat == layer) volume.Release();

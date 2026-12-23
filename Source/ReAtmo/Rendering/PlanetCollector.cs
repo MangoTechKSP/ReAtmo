@@ -108,7 +108,8 @@ namespace ReAtmo.Rendering
             bool drawFlat = FeatureRegistry.Get<FlatCloudFeature>().CanDraw;
             foreach (MenuPlanet mp in MenuScene.Planets)
             {
-                if (mp.Renderer == null) continue;
+                Renderer renderer = mp.Renderer;
+                if (renderer == null) continue;
                 PlanetAssets a = PlanetAssetCache.Get(mp.BodyName, mp.RadiusM, mp.AtmosphereHeightM);
                 if (a == null) continue;
 
@@ -118,19 +119,21 @@ namespace ReAtmo.Rendering
                 PlanetView pv = Rent(e, a);
                 pv.UnitsToKm = pv.RadiusKm / radiusUnits;
                 pv.AtmosphereFrame = mp.AtmosphereFrame;
-                pv.CameraPosKm = (cam.transform.position - mp.Renderer.bounds.center) * pv.UnitsToKm;
+                pv.CameraPosKm = (cam.transform.position - renderer.bounds.center) * pv.UnitsToKm;
                 pv.SunDir = MenuScene.SunLight != null ? -MenuScene.SunLight.transform.forward : cam.transform.up;
                 pv.SunDiscRadius = 0.0192f;
-                pv.WorldToBody = Matrix4x4.Rotate(Quaternion.Inverse(mp.Renderer.transform.rotation));
+                pv.WorldToBody = Matrix4x4.Rotate(Quaternion.Inverse(renderer.transform.rotation));
                 pv.UseDepth = true;
-                pv.UseMeshSurface = UsesMirageScaledSurface(mp.Renderer, cam);
-                pv.RestoreMenuDaylight = mp.Renderer.sharedMaterial.shader.name == "Mirage/Scaled";
-                if (pv.UseMeshSurface) BindScaledShape(pv, mp.Renderer.sharedMaterial);
+                Material surface = renderer.sharedMaterial;
+                ScaledMaterial kind = ClassifyScaledMaterial(surface);
+                pv.UseMeshSurface = UsesMirageScaledSurface(renderer, cam, kind);
+                pv.RestoreMenuDaylight = kind == ScaledMaterial.Mirage;
+                if (pv.UseMeshSurface) BindScaledShape(pv, surface, kind);
                 pv.ApplyBackground = true;
                 pv.Time = Time.time * MenuTimeScale;
                 var layers = drawFlat ? a.MenuLayers : null;
                 if (!PlanetPasses.IsVisible(pv,cam,FlatRadius(pv,layers))) continue;
-                a.BindSurface(mp.Renderer);
+                a.BindSurface(renderer);
                 if (layers != null) AddFlatLayers(pv,layers);
                 e.Views.Add(pv);
             }
@@ -159,26 +162,31 @@ namespace ReAtmo.Rendering
                 FillFromBody(pv, a, b, camLocal, rc.Frame.UniversalTime);
                 pv.UnitsToKm = (float)(ScaledSpace.ScaleFactor / 1000.0);
                 pv.ApplyBackground = true;
-                Material surface = b.ScaledRenderer != null ? b.ScaledRenderer.sharedMaterial : null;
-                bool nativeBands = BindScaledShape(pv, surface);
+                Renderer renderer = b.ScaledRenderer;
+                Material surface = renderer != null ? renderer.sharedMaterial : null;
+                ScaledMaterial kind = ClassifyScaledMaterial(surface);
+                bool nativeBands = BindScaledShape(pv, surface, kind);
                 var layers = drawFlat && (!nativeBands || !UseNativeBands(a.Config)) ? a.MenuLayers : null;
                 if (!PlanetPasses.IsVisible(pv,cam,FlatRadius(pv,layers))) continue;
                 if (layers != null) AddFlatLayers(pv,layers);
 
-                pv.UseMeshSurface = UsesMirageScaledSurface(b.ScaledRenderer, cam);
+                pv.UseMeshSurface = UsesMirageScaledSurface(renderer, cam, kind);
                 pv.UseDepth = pv.UseMeshSurface;
                 if (b.Body == rc.Frame.MainBody)
                 {
                     var lighting = FeatureRegistry.Get<Atmosphere.AtmosphereFeature>();
                     if (lighting != null && lighting.IsRunning)
                         lighting.Lighting.Apply(pv,b.Body,camLocal,lighting.ReflectedLightGain,lighting.EclipseLighting);
-                }
-                var scaledEnv = FeatureRegistry.Get<EnvironmentFeature>();
-                if (!localDrawsMain && b.Body == rc.Frame.MainBody &&
-                    scaledEnv != null && scaledEnv.IsRunning && b.AuroraOnly == null)
-                {
-                    try { scaledEnv.Populate(pv, b.Body, a, (Vector3)camLocal, cam); }
-                    catch (System.Exception ex) { scaledEnv.Faulted=true; Log.Exception("environment",ex); }
+
+                    if (!localDrawsMain && b.AuroraOnly == null)
+                    {
+                        var environment = FeatureRegistry.Get<EnvironmentFeature>();
+                        if (environment != null && environment.IsRunning)
+                        {
+                            try { environment.Populate(pv, b.Body, a, (Vector3)camLocal, cam); }
+                            catch (System.Exception ex) { environment.Faulted=true; Log.Exception("environment",ex); }
+                        }
+                    }
                 }
                 e.Views.Add(pv);
                 e.Occlusion.AddTarget(i, pv);
@@ -210,28 +218,35 @@ namespace ReAtmo.Rendering
             return config?.Profile == "SolarSystem" || config?.Profile == "Automatic";
         }
 
+        private enum ScaledMaterial { Other, Mirage, MirageGasGiant }
         private static readonly int Oblateness = Shader.PropertyToID("_Oblateness");
 
-        private static bool BindScaledShape(PlanetView view, Material material)
+        private static ScaledMaterial ClassifyScaledMaterial(Material material)
         {
-            if (material == null || material.shader == null || !material.HasProperty(Oblateness)) return false;
-            string shader = material.shader.name;
-            if (shader != "Mirage/ScaledGasGiant" && shader != "Mirage/ScaledGasGiantSimple") return false;
+            Shader shader = material != null ? material.shader : null;
+            switch (shader != null ? shader.name : null)
+            {
+                case "Mirage/Scaled": return ScaledMaterial.Mirage;
+                case "Mirage/ScaledGasGiant":
+                case "Mirage/ScaledGasGiantSimple": return ScaledMaterial.MirageGasGiant;
+                default: return ScaledMaterial.Other;
+            }
+        }
+
+        private static bool BindScaledShape(PlanetView view, Material material, ScaledMaterial kind)
+        {
+            if (kind != ScaledMaterial.MirageGasGiant || !material.HasProperty(Oblateness)) return false;
             float polar = 1f - Mathf.Clamp(material.GetFloat(Oblateness), 0f, 0.25f);
             var stretch = Matrix4x4.Scale(new Vector3(polar, 1f, polar));
             view.AtmosphereFrame = view.WorldToBody.transpose * stretch * view.WorldToBody;
             return true;
         }
 
-        private static bool UsesMirageScaledSurface(Renderer renderer, Camera cam)
+        private static bool UsesMirageScaledSurface(Renderer renderer, Camera cam, ScaledMaterial kind)
         {
-            if (renderer == null || !renderer.enabled || !renderer.gameObject.activeInHierarchy ||
-                (cam.cullingMask & (1 << renderer.gameObject.layer)) == 0) return false;
-
-            Material material = renderer.sharedMaterial;
-            if (material == null || material.shader == null) return false;
-            string shader = material.shader.name;
-            return shader == "Mirage/Scaled" || shader == "Mirage/ScaledGasGiant" || shader == "Mirage/ScaledGasGiantSimple";
+            if (kind == ScaledMaterial.Other || renderer == null || !renderer.enabled) return false;
+            GameObject surface = renderer.gameObject;
+            return surface.activeInHierarchy && (cam.cullingMask & (1 << surface.layer)) != 0;
         }
 
         private static void CollectLocal(RenderContext rc, Entry e)
@@ -286,8 +301,12 @@ namespace ReAtmo.Rendering
                     foreach (var layer in a.VolumeLayers) pv.SunOccluders.Add(layer.Flat);
                 }
             }
-            bool nativeBands = b.Body.pqsController == null && b.ScaledRenderer != null &&
-                BindScaledShape(pv, b.ScaledRenderer.sharedMaterial);
+            bool nativeBands = false;
+            if (b.Body.pqsController == null && b.ScaledRenderer != null)
+            {
+                Material surface = b.ScaledRenderer.sharedMaterial;
+                nativeBands = BindScaledShape(pv, surface, ClassifyScaledMaterial(surface));
+            }
             if (!nativeBands || !UseNativeBands(a.Config))
             {
                 if (pv.Volumes.Count == 0 || pv.FadeVolumeProxies) AddFlatLayers(pv, a.MenuLayers, pv.Volumes.Count == 0);
