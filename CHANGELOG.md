@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.3.30
+
+- Reuse each day's eligible tropical cyclone peaks and the wind sample latitude. Skip upper jet calculations where the profile has zero weight. Preserve seasonal storms and the wind vectors passed to the renderer and the aircraft.
+
 ## 1.3.29
 
 - Let adaptive cloud quality respond to consecutive frames slower than four FPS. Isolated loading stalls are still ignored, and the usual recovery restores cloud quality when frame times improve.

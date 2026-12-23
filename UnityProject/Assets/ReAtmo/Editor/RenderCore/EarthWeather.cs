@@ -21,6 +21,7 @@ namespace ReAtmo.RenderCore
         static int interval = -1, uploaded = -1;
         static readonly Vector4[] centers = new Vector4[MaxCyclones];
         static readonly Vector4[] details = new Vector4[MaxCyclones];
+        static int stormDay = -1;
         static double stormTime = double.NaN;
         static int count;
 
@@ -98,12 +99,14 @@ namespace ReAtmo.RenderCore
         sealed class Basin
         {
             public readonly float Lon, Spread, Lat, West, Pole, Turn;
-            public readonly int[] Peaks;
+            public readonly int[] Peaks, Nearby;
+            public int NearbyCount;
 
             public Basin(float lon, float spread, float lat, float west, float pole, float turn, params int[] peaks)
             {
                 Lon = lon; Spread = spread; Lat = lat; West = west; Pole = pole; Turn = turn;
                 Peaks = peaks;
+                Nearby = new int[peaks.Length];
             }
         }
 
@@ -131,19 +134,43 @@ namespace ReAtmo.RenderCore
             return (state >> 8) * (1f / 16777216f);
         }
 
+        static double PeakOffset(double day, int peak)
+        {
+            double delta = day - peak;
+            if (delta < -Days * 0.5) delta += Days;
+            if (delta > Days * 0.5) delta -= Days;
+            return delta;
+        }
+
+        // During a calendar day the wrapped distance to any peak changes by
+        // at most one day. Keep the exact 5.5-day test for each sampled time.
+        static void SelectPeaks(int day)
+        {
+            if (day == stormDay) return;
+            stormDay = day;
+            foreach (Basin basin in basins)
+            {
+                basin.NearbyCount = 0;
+                foreach (int peak in basin.Peaks)
+                    if (Math.Abs(PeakOffset(day, peak)) < 6.5)
+                        basin.Nearby[basin.NearbyCount++] = peak;
+            }
+        }
+
         static void PrepareCyclones(double phase)
         {
             if (stormTime == phase) return;
             stormTime = phase;
+            double day = phase * Days;
+            SelectPeaks((int)day);
             count = 0;
             for (int b = 0; b < basins.Length; b++)
             {
                 Basin basin = basins[b];
-                foreach (int peak in basin.Peaks)
+                for (int i = 0; i < basin.NearbyCount; i++)
                 {
-                    double delta = phase * Days - peak;
-                    if (delta < -Days * 0.5) delta += Days;
-                    if (delta > Days * 0.5) delta -= Days;
+                    int peak = basin.Nearby[i];
+                    double delta = PeakOffset(day, peak);
                     if (Math.Abs(delta) >= 5.5) continue;
                     uint state = (uint)(7919 * (b + 1) + 137 * peak);
                     float age = 0.5f + (float)delta / (7 + 4 * Random01(ref state));
@@ -237,10 +264,10 @@ namespace ReAtmo.RenderCore
             return false;
         }
 
-        static Vector2 Background(Vector3 p, float blend)
+        static Vector2 Background(Vector3 p, float blend, float latitude)
         {
             float x = (Mathf.Atan2(p.z, p.x) / (2 * Mathf.PI) + 0.5f) * Width - 0.5f;
-            float y = Mathf.Clamp((Mathf.Asin(Mathf.Clamp(p.y, -1, 1)) / Mathf.PI + 0.5f) * Height - 0.5f, 0, Height - 1);
+            float y = Mathf.Clamp((latitude / Mathf.PI + 0.5f) * Height - 0.5f, 0, Height - 1);
             int ix = Mathf.FloorToInt(x), iy = (int)y;
             int l = (ix + Width) % Width, r = (l + 1) % Width;
             int lo = iy * Width, hi = Math.Min(iy + 1, Height - 1) * Width;
@@ -274,9 +301,10 @@ namespace ReAtmo.RenderCore
             Vector3 east = Vector3.Cross(p, Vector3.up).normalized;
             if (east.sqrMagnitude == 0) return Vector3.zero;
             double phase = Phase(time);
-            Vector2 en = Background(p, PrepareWind(phase));
+            float latitude = Mathf.Asin(Mathf.Clamp(p.y, -1, 1));
+            Vector2 en = Background(p, PrepareWind(phase), latitude);
             Vector3 north = Vector3.Cross(east, p);
-            float lat = Mathf.Asin(Mathf.Clamp(p.y,-1,1)) * Mathf.Rad2Deg;
+            float lat = latitude * Mathf.Rad2Deg;
             float heightKm = Mathf.Max(0, altitude) * 0.001f;
             float surface = WindField.SurfaceShear(agl, overWater);
             float lowLevel = 1f - 0.47f*Mathf.SmoothStep(0,1,Mathf.InverseLerp(2.1f,8.5f,heightKm));
@@ -285,7 +313,8 @@ namespace ReAtmo.RenderCore
             // in the southern hemisphere. No instability is added at sea level.
             float turn = Mathf.Sign(lat) * 0.19f * Mathf.SmoothStep(0,1,Mathf.InverseLerp(10f,850f,agl));
             velocity = velocity * Mathf.Cos(turn) + Vector3.Cross(p,velocity) * Mathf.Sin(turn);
-            velocity += east * UpperJet(lat,heightKm,Summer(phase));
+            // The jet profile has zero weight through 3 km.
+            velocity += east * (heightKm <= 3f ? 0f : UpperJet(lat,heightKm,Summer(phase)));
             PrepareCyclones(phase);
             for (int i = 0; i < count; i++)
             {
@@ -346,7 +375,7 @@ namespace ReAtmo.RenderCore
             }
             map = null;
             wind = null;
-            interval = uploaded = -1;
+            interval = uploaded = stormDay = -1;
             stormTime = double.NaN;
         }
     }
