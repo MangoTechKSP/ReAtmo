@@ -121,6 +121,7 @@ namespace ReAtmo.EditorTools
                 else if (only == "cloud-density") CloudDensityViews();
                 else if (only == "cryogenic") CryogenicViews();
                 else if (only == "references") ReferenceViews();
+                else if (only == "ocean-spectrum") TestOceanSpectrum(ocean, true);
                 else if (only == "water-samples") TestWaterSamples();
                 else if (only == "water-probes")
                 {
@@ -170,9 +171,55 @@ namespace ReAtmo.EditorTools
             if (Application.isBatchMode) EditorApplication.Exit(ok ? 0 : 1);
         }
 
-        private static void TestOceanSpectrum(ComputeShader program)
+        // Editor-only snapshots. Copy both layers before the next dispatch overwrites the surface.
+        private static Color[][] ReadOcean(RenderTexture surface, int mip)
         {
-            if (!SystemInfo.supportsComputeShaders || !SystemInfo.supportsAsyncGPUReadback) return;
+            if (surface.volumeDepth != 2) throw new Exception("Expected two ocean cascades");
+            var layers = new Color[2][];
+            int width = surface.width >> mip, height = surface.height >> mip;
+            if (SystemInfo.supportsAsyncGPUReadback)
+            {
+                var request = AsyncGPUReadback.Request(surface, mip, TextureFormat.RGBAFloat);
+                request.WaitForCompletion();
+                if (request.hasError || request.layerCount != layers.Length)
+                    throw new Exception("Ocean spectrum readback failed at mip " + mip);
+                for (int band = 0; band < layers.Length; band++)
+                    layers[band] = request.GetData<Color>(band).ToArray();
+            }
+            else
+            {
+                var previous = RenderTexture.active;
+                var pixels = new Texture2D(width, height, TextureFormat.RGBAFloat, false, true);
+                try
+                {
+                    for (int band = 0; band < layers.Length; band++)
+                    {
+                        Graphics.SetRenderTarget(surface, mip, CubemapFace.Unknown, band);
+                        pixels.ReadPixels(new Rect(0, 0, width, height), 0, 0, false);
+                        layers[band] = pixels.GetPixels();
+                    }
+                }
+                finally
+                {
+                    RenderTexture.active = previous;
+                    UnityEngine.Object.DestroyImmediate(pixels);
+                }
+            }
+            foreach (var layer in layers)
+                if (layer.Length != width * height) throw new Exception("Incomplete ocean mip " + mip);
+            return layers;
+        }
+
+        private static void TestOceanSpectrum(ComputeShader program, bool required = false)
+        {
+            if (!SystemInfo.supportsComputeShaders)
+            {
+                if (required) throw new Exception("Ocean spectrum requires compute shaders");
+                Debug.Log("[ReAtmoTest] ocean spectrum skipped: compute shaders unavailable");
+                return;
+            }
+            Debug.Log("[ReAtmoTest] ocean spectrum GPU compute, readback=" +
+                (SystemInfo.supportsAsyncGPUReadback ? "async" : "synchronous ReadPixels"));
             if (program == null) throw new Exception("Missing ocean spectrum shader");
             var spectrum = new OceanSpectrum();
             var cb = new CommandBuffer { name = "Check the two ocean cascades" };
@@ -183,21 +230,16 @@ namespace ReAtmo.EditorTools
                 RenderTexture surface = spectrum.Update(cb, wind, 250, 9.81f);
                 if (surface == null) throw new Exception("Ocean spectral surface unavailable");
                 Graphics.ExecuteCommandBuffer(cb);
-                var first = AsyncGPUReadback.Request(surface, 0, TextureFormat.RGBAFloat);
-                first.WaitForCompletion();
+                var first = ReadOcean(surface, 0);
                 cb.Clear();
                 spectrum.Update(cb, wind, 250.15, 9.81f);
                 Graphics.ExecuteCommandBuffer(cb);
-                var second = AsyncGPUReadback.Request(surface, 0, TextureFormat.RGBAFloat);
-                second.WaitForCompletion();
-                var coarse = AsyncGPUReadback.Request(surface, 2, TextureFormat.RGBAFloat);
-                coarse.WaitForCompletion();
-                if (first.hasError || second.hasError || coarse.hasError || second.layerCount != 2 || coarse.layerCount != 2)
-                    throw new Exception("Ocean spectrum readback failed");
-                for (int band = 0; band < second.layerCount; band++)
+                var second = ReadOcean(surface, 0);
+                var coarse = ReadOcean(surface, 2);
+                for (int band = 0; band < second.Length; band++)
                 {
-                    var older = first.GetData<Color>(band);
-                    var newer = second.GetData<Color>(band);
+                    var older = first[band];
+                    var newer = second[band];
                     double height = 0, energy = 0, motion = 0;
                     float maxFoam = 0;
                     int capped = 0;
@@ -218,7 +260,7 @@ namespace ReAtmo.EditorTools
                         Math.Sqrt(motion / newer.Length) < 0.001)
                         throw new Exception("Degenerate ocean cascade " + band + ": " + rms);
                     Debug.Log($"[ReAtmoTest] ocean cascade {band} height RMS={rms:F4} m foam={maxFoam:F3} capped={capped}");
-                    foreach (Color x in coarse.GetData<Color>(band))
+                    foreach (Color x in coarse[band])
                         if (!ValidWave(x,band)) throw new Exception($"Invalid ocean mip in cascade {band}: {x}");
                 }
             }
@@ -2049,6 +2091,9 @@ namespace ReAtmo.EditorTools
 
         private static void TestAirflowPrecisions()
         {
+            if (!GpuTunnel.Supported)
+                Debug.Log("[ReAtmoTest] airflow CPU-only fallback, GPU comparison skipped: compute=" +
+                    SystemInfo.supportsComputeShaders + " asyncReadback=" + SystemInfo.supportsAsyncGPUReadback);
             const string path="Assets/ReAtmo/Shaders/Airflow.compute";
             TestAirflowLayout(AssetDatabase.LoadAssetAtPath<ComputeShader>(path),true);
             string legacy=Environment.GetEnvironmentVariable("REATMO_AIRFLOW_LEGACY_BUNDLE");

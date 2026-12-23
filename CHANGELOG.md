@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.3.25
+
+- Skip angular trigonometry for planet discs that cannot cross the solar lens flare. Preserve the original visibility calculation at partial and total transits.
+- Verify the ocean spectrum on OpenGL Core without asynchronous readback. The editor check reads both moving cascades and the coarse mip.
+
 ## 1.3.24
 
 - Filter the Features tab by its localized group and option labels. Typing keeps the focus in the filter, and a hidden airflow preview releases its simulation resources.
