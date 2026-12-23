@@ -193,14 +193,7 @@ namespace ReAtmo.Flares
                     SunFlarePass.EdgeFade(project) <= 0) continue;
                 double baseline = home == null || sunBody == null ? distance : (home.position - sunBody.position).magnitude;
                 emitter.Brightness = Mathf.Clamp((float)Math.Pow(Math.Max(1, baseline) / distance, 2 * profile.DistanceFalloff), 0.015f, 8);
-                emitter.Visibility = 1;
-                for (int n = 0; n < bodies.Count && emitter.Visibility > 0; n++)
-                {
-                    if (n == i || bodies[n].Body == null) continue;
-                    Vector3d rel = bodies[n].Body.position - position;
-                    if (rel.sqrMagnitude >= distance * distance) continue;
-                    emitter.Visibility *= Occlusion(rel, direction, bodies[n].Radius, emitter.AngularRadius);
-                }
+                emitter.Visibility = StarVisibility(position, direction, distance, emitter.AngularRadius, i);
                 Submit();
             }
 
@@ -218,6 +211,33 @@ namespace ReAtmo.Flares
             emitter.Brightness = Mathf.Clamp01(engine.Thrust / (engine.Thrust + length * length * 0.06f)) * 0.72f;
             emitter.Visibility = Mathf.SmoothStep(0.08f, 1f, Mathf.Clamp01(0.52f - 0.6f * Vector3.Dot(engine.Direction, emitter.Direction)));
             Submit();
+        }
+
+        private static float StarVisibility(Vector3d position, Vector3d direction, double distance, double lightRadius, int star)
+        {
+            var bodies = BodyRegistry.All;
+            float clear = 1;
+            int first = -1;
+            EclipseUnion eclipse = null;
+            for (int n = 0; n < bodies.Count; n++)
+            {
+                if (n == star || bodies[n].Body == null) continue;
+                Vector3d rel = bodies[n].Body.position - position;
+                if (rel.sqrMagnitude >= distance * distance) continue;
+                float candidate = Occlusion(rel, direction, bodies[n].Radius, lightRadius);
+                if (candidate >= 1) continue;
+                if (candidate <= 0) return 0;
+                if (candidate < clear) clear = candidate;
+                if (first < 0) { first = n; continue; }
+                if (eclipse == null)
+                {
+                    var initial = bodies[first];
+                    eclipse = EclipseUnion.Begin(direction, lightRadius);
+                    eclipse.Add(initial.Body.position-position, initial.Radius);
+                }
+                eclipse.Add(rel, bodies[n].Radius);
+            }
+            return eclipse == null ? clear : eclipse.Visible(clear);
         }
 
         private static float Occlusion(Vector3d center, Vector3d towardLight, double radius, double lightRadius)
