@@ -66,14 +66,22 @@ namespace ReAtmo.RenderCore
         public static bool IsVisible(PlanetView pv, Camera cam, float flatCloudRadius)
         {
             float outer = Mathf.Max(pv.OuterRadiusKm,flatCloudRadius);
-            Vector3 projected = pv.AtmosphereFrame.MultiplyVector(pv.CameraPosKm);
+            if (!pv.AtmosphereFrame.Equals(Matrix4x4.identity))
+            {
+                Matrix4x4 inverse;
+                if (!TryInverseFrame(pv.AtmosphereFrame, out inverse)) return true;
+                // The largest eigenvalue of B B^T is bounded by its maximum absolute
+                // row sum. B = frame inverse, so its largest stretch bounds every limb.
+                Vector3 x = inverse.GetRow(0), y = inverse.GetRow(1), z = inverse.GetRow(2);
+                float xy = Mathf.Abs(Vector3.Dot(x, y)), xz = Mathf.Abs(Vector3.Dot(x, z));
+                float yz = Mathf.Abs(Vector3.Dot(y, z));
+                float bound = Mathf.Max(x.sqrMagnitude + xy + xz,
+                    Mathf.Max(y.sqrMagnitude + xy + yz, z.sqrMagnitude + xz + yz));
+                outer *= Mathf.Sqrt(bound) * 1.00001f;
+            }
             float dist = pv.CameraPosKm.magnitude;
-            if (projected.magnitude <= outer) return true;
-
-            // Use the long axis as a conservative angular bound for an oblate silhouette.
-            float axis = Mathf.Min(pv.AtmosphereFrame.GetColumn(0).magnitude,
-                Mathf.Min(pv.AtmosphereFrame.GetColumn(1).magnitude, pv.AtmosphereFrame.GetColumn(2).magnitude));
-            float angular = Mathf.Asin(Mathf.Clamp01(outer / (dist * Mathf.Max(0.1f, axis))));
+            if (!(dist > outer && dist < float.PositiveInfinity && outer >= 0)) return true;
+            float angular = Mathf.Asin(Mathf.Clamp01(outer / dist));
             if (angular < 0.5f * PixelAngle(cam)) return false;
 
             float tanV = Mathf.Tan(cam.fieldOfView * 0.5f * Mathf.Deg2Rad);
@@ -123,12 +131,26 @@ namespace ReAtmo.RenderCore
                 pv.UseMeshSurface ? 1f : 0f));
         }
 
-        // Both air and flat clouds discard outside the outer sphere, including surface shadows.
+        // Scaled and menu frames are centred linear maps with principal stretches
+        // from 0.75 to 2. Reject malformed or ill-conditioned maps before cropping.
+        private static bool TryInverseFrame(Matrix4x4 frame, out Matrix4x4 inverse)
+        {
+            inverse = default(Matrix4x4);
+            if (frame.m03 != 0 || frame.m13 != 0 || frame.m23 != 0 || frame.m30 != 0 ||
+                frame.m31 != 0 || frame.m32 != 0 || frame.m33 != 1) return false;
+            float norm2 = frame.GetRow(0).sqrMagnitude + frame.GetRow(1).sqrMagnitude + frame.GetRow(2).sqrMagnitude;
+            if (!(norm2 <= 12.01f && Mathf.Abs(frame.determinant) > 0.4f)) return false;
+            inverse = frame.inverse;
+            float inverseNorm2 = inverse.GetRow(0).sqrMagnitude + inverse.GetRow(1).sqrMagnitude + inverse.GetRow(2).sqrMagnitude;
+            return inverseNorm2 > 0 && inverseNorm2 <= 5.34f;
+        }
+
+        // Both air and flat clouds discard outside the outer shell, including surface shadows.
         // Restrict only the main camera draws. Copies and auxiliary targets need their full viewport.
         internal static bool TryGetScissor(PlanetView pv, Camera cam, out Rect rect)
         {
             rect = default(Rect);
-            if (pv.AtmosphereFrame != Matrix4x4.identity || pv.Surface.x != 0) return false;
+            if (pv.Surface.x != 0) return false;
             GraphicsDeviceType api = SystemInfo.graphicsDeviceType;
             if (api != GraphicsDeviceType.Direct3D11 && api != GraphicsDeviceType.Vulkan) return false;
             if (cam.cameraType != CameraType.Game || cam.orthographic || cam.stereoEnabled ||
@@ -156,16 +178,32 @@ namespace ReAtmo.RenderCore
             Matrix4x4 rotation = Matrix4x4.Rotate(cam.transform.rotation);
             rotation.SetColumn(2, -rotation.GetColumn(2));
             if (view != rotation) return false;
-            Vector3 c = view.transpose.MultiplyVector(-pv.CameraPosKm);
+            Matrix4x4 worldToView = view.transpose;
+            Vector3 c = worldToView.MultiplyVector(-pv.CameraPosKm);
             float z = -c.z, r = pv.OuterRadiusKm * 1.001f;
             if (!(r > 0 && z > 2 * r)) return false;
-
-            // Bound (cx +/- r)/(z +/- r) around cx/z using the nearest box face.
-            // Include both vertical orientations for projection and ray flips, with a pixel guard.
             float x = c.x / z;
+            float ey = r, ez = r, dx = (0.5f * w) * p.m00;
+            // Bound (cx +/- ex)/(z +/- ez) around cx/z using the nearest box face.
+            if (!pv.AtmosphereFrame.Equals(Matrix4x4.identity))
+            {
+                Matrix4x4 inverse;
+                if (!TryInverseFrame(pv.AtmosphereFrame, out inverse)) return false;
+                // BuildPlanetRay maps the origin and direction into a sphere. Inverting
+                // that map gives a view-space ellipsoid with support r * |row| on each axis.
+                Matrix4x4 axes = worldToView * inverse;
+                float ex = r * axes.GetRow(0).magnitude;
+                ey *= axes.GetRow(1).magnitude;
+                ez *= axes.GetRow(2).magnitude;
+                if (!(z > 2 * ez)) return false;
+                dx *= ex + Mathf.Abs(x) * ez;
+            }
+            else dx = dx * (1 + Mathf.Abs(x)) * r;
+            dx /= z - ez;
+
+            // Include both vertical orientations for projection and ray flips, with a pixel guard.
             float mid = (1 + p.m00 * x) * (0.5f * w);
-            float dx = (0.5f * w) * p.m00 * (1 + Mathf.Abs(x)) * r / (z - r);
-            float dy = (0.5f * h) * p.m11 * (Mathf.Abs(c.y) + r) / (z - r);
+            float dy = (0.5f * h) * p.m11 * (Mathf.Abs(c.y) + ey) / (z - ez);
             if (!(mid + dx >= 0 && mid - dx <= w && dy >= 0)) return false;
             int left = Mathf.FloorToInt(Mathf.Max(0, mid - dx - 4));
             int right = Mathf.CeilToInt(Mathf.Min(w, mid + dx + 4));

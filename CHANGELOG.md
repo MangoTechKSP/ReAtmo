@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.3.9
+
+- Preserve the visible limb of rotated, flattened planets near the edge of the camera view. Use their ellipsoidal bounds for distant atmospheric and thin-cloud draws.
+
 ## 1.3.8
 
 - Bound the atmospheric and thin-cloud draws of small distant planets to a conservative screen rectangle on Direct3D11 and Vulkan. Other camera configurations continue through the regular render path.

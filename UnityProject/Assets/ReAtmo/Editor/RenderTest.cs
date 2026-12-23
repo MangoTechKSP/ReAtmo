@@ -329,9 +329,15 @@ namespace ReAtmo.EditorTools
             sphere.GetComponent<Renderer>().sharedMaterial = opaque;
             sphere.transform.localScale = Vector3.one * (2 * medium.GroundRadius / unitsToKm);
 
-            void Pair(string name, Vector3 direction, bool exact, bool flipRays, bool flipCopy, bool hdr, bool cloudsOnly = false)
+            void Pair(string name, Vector3 direction, bool exact, bool flipRays, bool flipCopy, bool hdr,
+                bool cloudsOnly = false, bool oblate = false)
             {
                 var body = Body("Scissored body", direction);
+                if (oblate)
+                {
+                    Matrix4x4 tilt = Matrix4x4.Rotate(Quaternion.Euler(22, 41, 17));
+                    body.AtmosphereFrame = tilt * Matrix4x4.Scale(new Vector3(0.75f, 1, 0.75f)) * tilt.transpose;
+                }
                 // This second draw uses the ordinary full viewport, after the primed
                 // cloud or atmosphere draw. Its disc lies well outside the first scissor.
                 var follow = Body("Follow-up body", new Vector3(direction.x < 0 ? 0.58f : -0.58f, 0, 1));
@@ -362,9 +368,11 @@ namespace ReAtmo.EditorTools
 
                     if (name == "center-exact")
                     {
-                        body.AtmosphereFrame = Matrix4x4.Scale(new Vector3(1, 1.15f, 1));
-                        if (PlanetPasses.TryGetScissor(body, cam, out _)) throw new Exception("Oblate body accepted scissor");
+                        body.AtmosphereFrame = Matrix4x4.Scale(new Vector3(1, 0, 1));
+                        if (PlanetPasses.TryGetScissor(body, cam, out _) || !PlanetPasses.IsVisible(body, cam))
+                            throw new Exception("Degenerate frame was culled or accepted a scissor");
                         body.AtmosphereFrame = Matrix4x4.identity;
+                        TestOblateLimb(cam);
 
                         Matrix4x4 projection = cam.projectionMatrix;
                         projection.m02 = 0.1f;
@@ -467,6 +475,53 @@ namespace ReAtmo.EditorTools
             Pair("right-blend-flipped", new Vector3(0.39f, -0.16f, 1), false, true, false, false);
             Pair("left-exact-hdr", new Vector3(-0.28f, 0.24f, 1), true, false, true, true);
             Pair("right-clouds-reset", new Vector3(0.27f, 0.07f, 1), false, false, false, false, cloudsOnly: true);
+            Pair("oblate-exact-flipped", new Vector3(0.29f, 0.16f, 1), true, true, true, false, oblate: true);
+            Pair("oblate-blend-hdr", new Vector3(-0.21f, -0.19f, 1), false, false, false, true, oblate: true);
+        }
+
+        private static void TestOblateLimb(Camera cam)
+        {
+            Quaternion saved = cam.transform.rotation;
+            try
+            {
+                const float polar = 0.75f, range = 7800, radius = 600;
+                Vector3 axis = new Vector3(1, 1, 1).normalized;
+                Vector3 forward = Vector3.Cross(axis, Vector3.up).normalized;
+                Vector3 tangent = Vector3.Cross(axis, forward);
+                Quaternion facing = Quaternion.LookRotation(forward, tangent);
+                Vector3 cornerOffset = facing * new Vector3(cam.aspect, 1, 0);
+                cam.transform.rotation = Quaternion.AngleAxis(Vector3.SignedAngle(cornerOffset, tangent, forward), forward) * facing;
+
+                Matrix4x4 rotation = Matrix4x4.Rotate(Quaternion.FromToRotation(Vector3.up, axis));
+                Matrix4x4 frame = rotation * Matrix4x4.Scale(new Vector3(polar, 1, polar)) * rotation.transpose;
+                float oldScale = Mathf.Min(frame.GetColumn(0).magnitude,
+                    Mathf.Min(frame.GetColumn(1).magnitude, frame.GetColumn(2).magnitude));
+                float oldAngle = Mathf.Asin(radius / (range * oldScale)) * Mathf.Rad2Deg;
+                float actualAngle = Mathf.Asin(radius / (range * polar)) * Mathf.Rad2Deg;
+                Vector3 outerCorner = cam.ViewportPointToRay(new Vector3(1, 1)).direction;
+                float diagonal = Vector3.Angle(forward, outerCorner);
+                float bearing = diagonal + Mathf.Lerp(oldAngle, actualAngle, 0.45f);
+                var view = new PlanetView
+                {
+                    RadiusKm = radius,
+                    CameraPosKm = -range * (Quaternion.AngleAxis(bearing, axis) * forward),
+                    AtmosphereFrame = frame
+                };
+                var point = new Vector3(0.998f, 0.998f);
+                Vector3 ray = frame.MultiplyVector(cam.ViewportPointToRay(point).direction).normalized;
+                Vector3 eye = frame.MultiplyVector(view.CameraPosKm);
+                if (bearing - oldAngle <= diagonal || Vector3.Dot(eye, ray) >= 0 ||
+                    Vector3.Cross(eye, ray).sqrMagnitude >= radius * radius)
+                    throw new Exception("Oblate limb fixture must hit a ray outside the original angular bound");
+                if (!PlanetPasses.IsVisible(view, cam) || !PlanetPasses.TryGetScissor(view, cam, out Rect clip) ||
+                    !clip.Contains(new Vector2(point.x * cam.pixelWidth, point.y * cam.pixelHeight)))
+                    throw new Exception("Oblate limb at the viewport corner was clipped");
+                Debug.Log("[ReAtmoTest] rotated oblate limb remains visible beyond the former angular bound");
+            }
+            finally
+            {
+                cam.transform.rotation = saved;
+            }
         }
 
         private static void TestScaledOcclusion()
