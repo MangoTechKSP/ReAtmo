@@ -131,12 +131,21 @@ Shader "ReAtmo/Clouds/Volume"
 
             MarchOutput Frag(FullscreenVaryings i)
             {
-                PlanetRay ray = BuildPlanetRay(i);
+                // The corner gather replaces all four scene-depth fields on coarse pixels.
+                bool coarseDepth = _RA_Flags.x > 0.5 && _RV_Light.z > 1.5;
+                PlanetRay ray = BuildPlanetRay(i, !coarseDepth);
                 if (BehindBody(ray.worldDir)) discard;
+
+                // Neither rejection needs depth. A front half ending at the eye has zero span.
+                float rb = _RV_Shell.x, rt = _RV_Shell.y;
+                float t0, t1;
+                if (!RaySphere(ray.origin, ray.dir, rt, t0, t1) || t1 <= 0.0) discard;
+                float closest = -dot(ray.origin, ray.dir);
+                if (_RV_LayerSide > 0 && closest <= 0.0) discard;
 
                 // This buffer is coarser than the screen. March as far as the farthest thing its pixel
                 // covers; nearer things within the pixel are sorted out when the buffer is applied.
-                if (_RA_Flags.x > 0.5 && _RV_Light.z > 1.5)
+                if (coarseDepth)
                 {
                     float2 uv = ScreenUV(i);
                     float2 o = 0.5 * (_RV_Light.z - 1.0) * _CameraDepthTexture_TexelSize.xy;
@@ -158,13 +167,11 @@ Shader "ReAtmo/Clouds/Volume"
                 }
                 if (!ray.geometry && _RA_Flags.y < 0.5) discard;
 
-                float rb = _RV_Shell.x, rt = _RV_Shell.y;
                 float thickness = rt - rb;
 
                 // The parts of the ray inside the layer: at most two stretches, one before the ray dips
                 // under the layer and one after it comes back up.
-                float t0, t1, b0, b1;
-                if (!RaySphere(ray.origin, ray.dir, rt, t0, t1) || t1 <= 0.0) discard;
+                float b0, b1;
                 bool inner = RaySphere(ray.origin, ray.dir, rb, b0, b1);
 
                 float startA = max(t0, 0.0), endA = t1;
@@ -183,7 +190,7 @@ Shader "ReAtmo/Clouds/Volume"
                 // Across the limb, near and far halves of nested shells have opposite draw orders.
                 if (_RV_LayerSide != 0)
                 {
-                    float tangent = max(0, -dot(ray.origin, ray.dir));
+                    float tangent = max(0, closest);
                     if (_RV_LayerSide > 0) limit = min(limit, tangent);
                     else
                     {

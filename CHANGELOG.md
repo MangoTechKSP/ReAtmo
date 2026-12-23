@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.3.13
+
+- Skip the centre depth read when volumetric clouds gather depths from the coarse pixel corners. Reject rays with no visible shell span before that gather.
+
 ## 1.3.12
 
 - Show the active 3D cloud resolution and march settings in the Overview. When cloud adaptation has current feedback, show its selected frame target and measured whole-frame time.

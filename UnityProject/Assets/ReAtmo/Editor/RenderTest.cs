@@ -109,6 +109,7 @@ namespace ReAtmo.EditorTools
                     GroundViews("runtime-cloud-pressure");
                 }
                 else if (only == "scaled-scissor") TestScaledScissor();
+                else if (only == "cloud-depth") TestCloudDepth();
                 else if (only == "cloud-decks") CloudDeckViews();
                 else if (only == "cloud-density") CloudDensityViews();
                 else if (only == "cryogenic") CryogenicViews();
@@ -2354,6 +2355,167 @@ namespace ReAtmo.EditorTools
                 WindField.Enabled = oldWind;
                 drawFlare = oldFlare;
                 UnityEngine.Object.DestroyImmediate(map);
+            }
+        }
+
+        private static void TestCloudDepth()
+        {
+            const int width = 481, height = 271;
+            if (!SystemInfo.SupportsRenderTextureFormat(RenderTextureFormat.ARGBHalf) ||
+                (SystemInfo.copyTextureSupport & CopyTextureSupport.Basic) == 0)
+                throw new Exception("Cloud-depth test requires half-float targets and exact texture copies");
+
+            var cam = NewCamera(0.25f, 180000);
+            cam.fieldOfView = 52;
+            cam.transform.position = Vector3.up * 1630;
+            cam.transform.rotation = Quaternion.Euler(-1, 0, 0);
+            cam.depthTextureMode = DepthTextureMode.Depth;
+            cam.backgroundColor = new Color(0.035f, 0.063f, 0.11f, 1);
+            var solid = GameObject.CreatePrimitive(PrimitiveType.Cube);
+            garbage.Add(solid);
+            solid.transform.position = cam.transform.position + new Vector3(-105, 0, 310);
+            solid.transform.localScale = new Vector3(240, 190, 35);
+            solid.transform.rotation = Quaternion.Euler(0, 0, -11);
+            var rock = new Material(Shader.Find("Standard")) { color = new Color(0.46f, 0.24f, 0.13f) };
+            garbage.Add(rock);
+            solid.GetComponent<Renderer>().sharedMaterial = rock;
+
+            var view = new PlanetView
+            {
+                Name = "Kerbin", RadiusKm = medium.GroundRadius, UnitsToKm = 0.001f,
+                CameraPosKm = Vector3.up * (medium.GroundRadius + 1.63f),
+                Medium = medium, Luts = luts, ApplyBackground = true, Time = 730,
+                SunDir = new Vector3(0.43f, 0.47f, -0.77f).normalized
+            };
+
+            VolumeCloudLayer Deck(string name, float bottom, float thickness, float seed, float density, Color tint)
+            {
+                float center = bottom + thickness * 0.5f;
+                return new VolumeCloudLayer
+                {
+                    Name = name, BottomKm = bottom, ThicknessKm = thickness, Density = density,
+                    ShapeSizeKm = 1.8f, DetailSizeKm = 0.22f, Erosion = 0.18f, MinTop = 0.55f,
+                    Flat = new FlatCloudLayer
+                    {
+                        AltitudeKm = center, ThicknessKm = thickness, ShellRadiusM = (view.RadiusKm + center) * 1000,
+                        Coverage = 0.95f, CoverageMap = Texture2D.whiteTexture, Seed = seed, Tint = tint
+                    }
+                };
+            }
+
+            var lower = Deck("Lower", 0.7f, 0.70f, 6.3f, 5.5f, new Color(0.87f, 0.95f, 1));
+            var upper = Deck("Upper", 2.05f, 1.60f, 15.1f, 4.3f, new Color(1, 0.92f, 0.81f));
+            view.Volumes.Add(upper);
+            view.Volumes.Add(lower);
+            RenderTexture previous = RenderTexture.active;
+            try
+            {
+                foreach (VolumeCloudLayer layer in view.Volumes)
+                    VolumeCloudPass.EnsureCoverage(volumeMaterial, layer, view.Time, 256);
+
+                byte[] Capture(string name, int scale, bool depth, bool mesh = false)
+                {
+                    int w = width / scale, h = height / scale;
+                    var rt = new RenderTexture(width, height, 24, RenderTextureFormat.ARGB32, RenderTextureReadWrite.Linear);
+                    var light = new RenderTexture(w, h, 0, RenderTextureFormat.ARGBHalf, RenderTextureReadWrite.Linear);
+                    var moments = new RenderTexture(w, h, 0, RenderTextureFormat.ARGBHalf, RenderTextureReadWrite.Linear);
+                    var cb = new CommandBuffer { name = "ReAtmo cloud depth test" };
+                    try
+                    {
+                        rt.Create();
+                        light.Create();
+                        moments.Create();
+                        cam.targetTexture = rt;
+                        view.UseDepth = depth;
+                        view.UseMeshSurface = mesh;
+                        view.AtmosphereFrame = mesh ? Matrix4x4.Scale(new Vector3(1.04f, 1, 0.98f)) : Matrix4x4.identity;
+                        var settings = Settings();
+                        var clouds = new VolumeSettings
+                        {
+                            Downscale = scale, Steps = 40, LightSteps = 3, StepLength = 22,
+                            Detail = true, NearDetail = true, CoverageSize = 256,
+                            GroundShadow = false, DisableShafts = true
+                        };
+                        PlanetPasses.SetCamera(cb, cam, settings);
+                        if (!VolumeCloudPass.Draw(cb, volumeMaterial, view, cam, settings, clouds) || !view.CloudBuffer)
+                            throw new Exception("Cloud-depth fixture did not record the volume pass");
+                        cb.CopyTexture(new RenderTargetIdentifier(ShaderIds.VolBuffer0), new RenderTargetIdentifier(light));
+                        cb.CopyTexture(new RenderTargetIdentifier(ShaderIds.VolBuffer1), new RenderTargetIdentifier(moments));
+                        cb.SetRenderTarget(BuiltinRenderTextureType.CameraTarget);
+                        PlanetPasses.DrawAtmosphere(cb, atmoMaterial, view, cam, settings);
+
+                        cam.AddCommandBuffer(CameraEvent.BeforeForwardAlpha, cb);
+                        cam.Render();
+                        byte[] lightPixels = ReadCloudDepthBytes(light, TextureFormat.RGBAHalf);
+                        byte[] momentPixels = ReadCloudDepthBytes(moments, TextureFormat.RGBAHalf);
+                        if (lightPixels.Length != w * h * 8 || momentPixels.Length != w * h * 8)
+                            throw new Exception("Unexpected half-float cloud-depth target size");
+                        int marched = 0;
+                        int attenuated = 0;
+                        for (int i = 0; i < momentPixels.Length; i += 8)
+                        {
+                            int weight = BitConverter.ToUInt16(momentPixels, i + 2);
+                            if (weight > 0x0100 && weight < 0x7c00) marched++;
+                            if (BitConverter.ToUInt16(lightPixels, i + 6) < 0x3bff) attenuated++;
+                        }
+                        if (marched < 24 || attenuated < 24)
+                            throw new Exception($"Cloud-depth {name} produced empty cloud buffers: {marched}/{attenuated}");
+
+                        string file = "cloud-depth-" + name;
+                        File.WriteAllBytes(Path.Combine(outDir, file + "-light.rgba16f"), lightPixels);
+                        File.WriteAllBytes(Path.Combine(outDir, file + "-moments.rgba16f"), momentPixels);
+                        File.WriteAllBytes(Path.Combine(outDir, file + "-composite.rgba8"),
+                            ReadCloudDepthBytes(rt, TextureFormat.RGBA32));
+                        SaveRT(rt, file + ".png", 1);
+                        Debug.Log($"[ReAtmoTest] cloud-depth {name}: {w}x{h}, marched={marched}, attenuated={attenuated}");
+                        return momentPixels;
+                    }
+                    finally
+                    {
+                        cam.RemoveCommandBuffer(CameraEvent.BeforeForwardAlpha, cb);
+                        cb.Release();
+                        cam.targetTexture = null;
+                        foreach (RenderTexture target in new[] { rt, light, moments })
+                        {
+                            target.Release();
+                            UnityEngine.Object.DestroyImmediate(target);
+                        }
+                    }
+                }
+
+                Capture("depth-1", 1, true);
+                byte[] depthMoments = Capture("depth-2", 2, true);
+                Capture("depth-4", 4, true);
+                Capture("mesh-oblate-2", 2, true, mesh: true);
+                byte[] noDepth = Capture("no-depth-2", 2, false);
+                int changed = 0;
+                for (int i = 0; i < depthMoments.Length; i += 8)
+                    if (BitConverter.ToUInt16(depthMoments, i + 2) != BitConverter.ToUInt16(noDepth, i + 2)) changed++;
+                if (changed < 24) throw new Exception("Opaque geometry did not influence coarse cloud depth");
+                Debug.Log($"[ReAtmoTest] cloud-depth depth control changed {changed} coarse moment pixels");
+            }
+            finally
+            {
+                RenderTexture.active = previous;
+                lower.Release();
+                upper.Release();
+            }
+        }
+
+        private static byte[] ReadCloudDepthBytes(RenderTexture target, TextureFormat format)
+        {
+            RenderTexture previous = RenderTexture.active;
+            var pixels = new Texture2D(target.width, target.height, format, false, true);
+            try
+            {
+                RenderTexture.active = target;
+                pixels.ReadPixels(new Rect(0, 0, target.width, target.height), 0, 0, false);
+                return pixels.GetRawTextureData<byte>().ToArray();
+            }
+            finally
+            {
+                RenderTexture.active = previous;
+                UnityEngine.Object.DestroyImmediate(pixels);
             }
         }
 
