@@ -117,6 +117,11 @@ namespace ReAtmo.EditorTools
                 else if (only == "scaled-scissor") TestScaledScissor();
                 else if (only == "cloud-depth") TestCloudDepth();
                 else if (only == "cloud-uniforms") CloudUniformTest.Run(outDir, cloudMaterial, volumeMaterial);
+                else if (only == "earth-weather")
+                {
+                    TestWeatherYear();
+                    DynamicViews("dynamic-cloud");
+                }
                 else if (only == "precip-phase") TestPrecipitationPhase();
                 else if (only == "dynamic-trails") OpticalViews(trailsOnly: true);
                 else if (only == "cloud-decks") CloudDeckViews();
