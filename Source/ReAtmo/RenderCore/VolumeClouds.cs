@@ -507,8 +507,10 @@ namespace ReAtmo.RenderCore
                         ? RenderTextureFormat.R8 : RenderTextureFormat.ARGB32;
                     cb.GetTemporaryRT(ShaftMap, res, res, 0, FilterMode.Bilinear, fmt, RenderTextureReadWrite.Linear);
                     cb.SetRenderTarget(ShaftMap);
-                    PlanetPasses.FillCommon(pv, cam, s);
-                    FillLayer(block, pv, caster, vs);
+                    // SolarTransmittance shares the march's sun, camera and density
+                    // inputs. HairFilament must stay off for this map.
+                    block.SetVector(ShaderIds.VolEnable, Vector4.zero);
+                    if (caster != prepared) FillLayer(block, pv, caster, vs);
                     cb.DrawProcedural(Matrix4x4.identity, material, 3, MeshTopology.Triangles, 3, 1, block);
                     cb.SetGlobalTexture(ShaftMap, ShaftMap);
                     cb.SetGlobalFloat("_RV_ShaftResolution", res);

@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.3.35
+
+- Reuse the camera, sunlight and cloud density bindings when building the crepuscular shaft map. Restore the shadow pass density controls and update only the caster when it differs from the last drawn layer.
+
 ## 1.3.34
 
 - Keep the wind tunnel layout stable while the preview first loads, changes precision, or closes. Update the airflow preview and its force estimate during repaint, and localize the preparation state.
