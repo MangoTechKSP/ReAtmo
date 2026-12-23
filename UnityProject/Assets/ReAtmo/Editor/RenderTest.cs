@@ -112,6 +112,7 @@ namespace ReAtmo.EditorTools
                 else if (only == "cloud-depth") TestCloudDepth();
                 else if (only == "cloud-uniforms") CloudUniformTest.Run(outDir, cloudMaterial, volumeMaterial);
                 else if (only == "precip-phase") TestPrecipitationPhase();
+                else if (only == "dynamic-trails") OpticalViews(trailsOnly: true);
                 else if (only == "cloud-decks") CloudDeckViews();
                 else if (only == "cloud-density") CloudDensityViews();
                 else if (only == "cryogenic") CryogenicViews();
@@ -3124,7 +3125,7 @@ namespace ReAtmo.EditorTools
             }
         }
 
-        private static void OpticalViews()
+        private static void OpticalViews(bool trailsOnly = false)
         {
             if (Mathf.Abs(PlanetPasses.ReflectorPhase(1) - 1) > 0.001f ||
                 PlanetPasses.ReflectorPhase(-1) > 0.001f ||
@@ -3165,6 +3166,12 @@ namespace ReAtmo.EditorTools
                     ShellRadiusM = 6372600f, Coverage = 0.75f, BaseFrequency = 6.5f, Erosion = 0.42f, Seed = 8.41f } };
             try
             {
+                if (trailsOnly)
+                {
+                    view.Volumes.Add(cover);
+                    TrailMotionViews(cam, view);
+                    return;
+                }
                 var lamp = NewLight();
                 lamp.transform.rotation = Quaternion.LookRotation(-view.SunDir);
                 cam.transform.rotation = Quaternion.LookRotation(new Vector3(0,0.13f,1));
@@ -3237,40 +3244,47 @@ namespace ReAtmo.EditorTools
                 view.Surface = Vector4.zero;
                 moon.SetActive(false);
                 view.ReflectedLight = Vector4.zero;
-                view.CameraPosKm = Vector3.up * (medium.GroundRadius + 1.86f);
-                view.SunDir = new Vector3(-0.59f,0.53f,-0.61f).normalized;
-                cam.transform.rotation = Quaternion.Euler(3f,0,0);
-                view.FlightTrails = new TrailSegments();
-                for (int i = 0; i < 10; i++)
-                {
-                    view.Time = 1230 + i * 0.6f;
-                    view.FlightTrails.Clear();
-                    for (int port = -1; port <= 1; port++)
-                    for (int j = 0; j < 12; j++)
-                    {
-                        Vector3 Smoke(float age) => new Vector3(port * 0.034f + 0.56f * Mathf.Pow(age,1.5f),
-                            0.91f - age * 2.48f + 0.023f * i, 2.8f + port * 0.05f + age * 2.86f);
-                        float age0 = j / 12f, age1 = (j + 1) / 12f;
-                        view.FlightTrails.Add(Smoke(age0),Smoke(age1),0.025f + age0 * 0.115f,
-                            0.025f + age1 * 0.115f,2.9f - 1.93f*age0,false,age0*21f,port*13+j);
-                    }
-                    // One contrail is in front of the cloud deck and one crosses into it.
-                    for (int port = 0; port < 2; port++)
-                    for (int j = 0; j < 12; j++)
-                    {
-                        Vector3 Ice(float age) => new Vector3(-1.85f + age * 4.85f,
-                            0.47f - port*0.60f + 0.07f * Mathf.Sin(age * 2 + 0.08f*i), 9.3f + age * 3.8f);
-                        float age0 = j/12f, age1 = (j+1)/12f;
-                        view.FlightTrails.Add(Ice(age0),Ice(age1),0.021f+age0*0.082f,0.021f+age1*0.082f,
-                            1.45f-age0*0.50f,true,age0*85,port*3.7f);
-                    }
-                    Render($"dynamic-trails-{i:00}", cam, view);
-                }
+                TrailMotionViews(cam, view);
             }
             finally
             {
                 testLens = null;
                 cover.Release();
+            }
+        }
+
+        private static void TrailMotionViews(Camera cam, PlanetView view)
+        {
+            drawFlare = false;
+            cam.transform.position = Vector3.zero;
+            view.CameraPosKm = Vector3.up * (medium.GroundRadius + 1.86f);
+            view.SunDir = new Vector3(-0.59f,0.53f,-0.61f).normalized;
+            cam.transform.rotation = Quaternion.Euler(3f,0,0);
+            view.FlightTrails = new TrailSegments();
+            for (int i = 0; i < 10; i++)
+            {
+                view.Time = 1230 + i * 0.6f;
+                view.FlightTrails.Clear();
+                for (int port = -1; port <= 1; port++)
+                for (int j = 0; j < 12; j++)
+                {
+                    Vector3 Smoke(float age) => new Vector3(port * 0.034f + 0.56f * Mathf.Pow(age,1.5f),
+                        0.91f - age * 2.48f + 0.023f * i, 2.8f + port * 0.05f + age * 2.86f);
+                    float age0 = j / 12f, age1 = (j + 1) / 12f;
+                    view.FlightTrails.Add(Smoke(age0),Smoke(age1),0.025f + age0 * 0.115f,
+                        0.025f + age1 * 0.115f,2.9f - 1.93f*age0,false,age0*21f,port*13+j);
+                }
+                // One contrail is in front of the cloud deck and one crosses into it.
+                for (int port = 0; port < 2; port++)
+                for (int j = 0; j < 12; j++)
+                {
+                    Vector3 Ice(float age) => new Vector3(-1.85f + age * 4.85f,
+                        0.47f - port*0.60f + 0.07f * Mathf.Sin(age * 2 + 0.08f*i), 9.3f + age * 3.8f);
+                    float age0 = j/12f, age1 = (j+1)/12f;
+                    view.FlightTrails.Add(Ice(age0),Ice(age1),0.021f+age0*0.082f,0.021f+age1*0.082f,
+                        1.45f-age0*0.50f,true,age0*85,port*3.7f);
+                }
+                Render($"dynamic-trails-{i:00}", cam, view);
             }
         }
 

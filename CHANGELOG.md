@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.3.16
+
+- Reuse the position and radius of shared endpoints when preparing consecutive smoke or contrail segments for each camera. Preserve segment breaks and clipping.
+
 ## 1.3.15
 
 - Match near-camera rain and snow particles to the same local temperature estimate used by the lens and air effects. Remove the separate seasonal temperature calculation from the particle shader.

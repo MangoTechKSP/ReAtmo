@@ -178,12 +178,19 @@ namespace ReAtmo
                 if (stream == null || stream.Count < 2 || (stream.Ice ? !ice : !smoke)) continue;
                 view.FlightTrails = view.FlightTrails ?? new TrailSegments();
                 int segments = 0;
+                // The previous end is this span's start, even after a visibility
+                // rejection. A time gap advances to a different, uncached slot.
+                int cachedSlot = -1;
+                Vector3 b = default;
+                float rb = 0;
                 for (int slot = 0; slot < stream.Count - 1 && segments < allowance;)
                 {
                     Knot young = stream.At(slot);
                     float age = (float)(view.Time - young.Time);
                     if (age < 0 || age > young.Life) break;
-                    Vector3 a = Position(young, age, stream.Ice, cameraBody, rotation, out float ra);
+                    float ra = rb;
+                    Vector3 a = cachedSlot == slot ? b :
+                        Position(young, age, stream.Ice, cameraBody, rotation, out ra);
                     int stride = Mathf.Clamp(Mathf.FloorToInt(a.magnitude * (stream.Ice ? 0.35f : 2.8f)), 1, 18);
                     if (slot >= 3) stride = Mathf.Max(stride, (stream.Count - 1 - slot) / Mathf.Max(1,allowance - segments));
                     if (slot < 3) stride = 1;
@@ -196,7 +203,8 @@ namespace ReAtmo
                     }
                     slot = next;
                     float older = (float)(view.Time - past.Time);
-                    Vector3 b = Position(past, older, stream.Ice, cameraBody, rotation, out float rb);
+                    b = Position(past, older, stream.Ice, cameraBody, rotation, out rb);
+                    cachedSlot = slot;
                     float range = stream.Ice ? 100 : 28;
                     if (Mathf.Min(a.sqrMagnitude,b.sqrMagnitude) > range*range) continue;
                     if (view.TrailNearClipKm > 0 && Mathf.Max(a.magnitude,b.magnitude) + Mathf.Max(ra,rb)*1.6f < view.TrailNearClipKm) continue;
