@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.3.12
+
+- Show the active 3D cloud resolution and march settings in the Overview. When cloud adaptation has current feedback, show its selected frame target and measured whole-frame time.
+- Keep the extra diagnostic frame average in Debug builds.
+
 ## 1.3.11
 
 - Reuse the scene colour copy for consecutive, separated distant planets in the Exact compositor. Restore the usual copy when a draw can read a region that has changed.
