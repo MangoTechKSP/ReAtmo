@@ -159,6 +159,7 @@ namespace ReAtmo.RenderCore
 
         public static void Release()
         {
+            CloudGloryLookup.Release();
             DestroyTexture(Shape);
             DestroyTexture(Detail);
             Shape = null;
@@ -394,6 +395,19 @@ namespace ReAtmo.RenderCore
             return horizon * 1.05f + 1f;
         }
 
+        private static CloudHistoryOptics HistoryOptics(PlanetView planet, FlatCloudLayer layer, PassSettings settings, bool glory)
+        {
+            if (layer.Cirrus)
+            {
+                CloudHistoryOptics ice = settings.IceHalo ? CloudHistoryOptics.IceHalo : CloudHistoryOptics.None;
+                return settings.DisableIcePillars ? ice : ice | CloudHistoryOptics.IcePillars;
+            }
+            if (!layer.WeatherTypes || layer.Jets >= 0.5f) return CloudHistoryOptics.None;
+            CloudHistoryOptics liquid = settings.CloudCorona && planet.SunDiscRadius > 0
+                ? CloudHistoryOptics.Corona : CloudHistoryOptics.None;
+            return glory ? liquid | CloudHistoryOptics.Glory : liquid;
+        }
+
         /// <summary>
         /// Renders every volumetric layer of the planet into the two cloud buffers and leaves the camera
         /// target bound again. Returns false when there was nothing to draw.
@@ -420,10 +434,11 @@ namespace ReAtmo.RenderCore
             int width = Mathf.Max(8, cam.pixelWidth / scale), height = Mathf.Max(8, cam.pixelHeight / scale);
             MaterialPropertyBlock block = PlanetPasses.block;
             PlanetPasses.FillCommon(pv, cam, s);
+            float pixelAngle = PlanetPasses.PixelAngle(cam) * scale;
+            bool glory = CloudGloryLookup.Bind(block, pv, s, pixelAngle);
             pv.PersistentCloudBuffer = vs.History != null && scratch.Count == 1 && scale >= 2
                 && vs.History.Begin(pv,cam,scratch[0],width,height,block,
-                    scratch[0].Flat.Cirrus ? s.IceHalo :
-                    s.CloudCorona && pv.SunDiscRadius > 0 && scratch[0].Flat.WeatherTypes && scratch[0].Flat.Jets < 0.5f);
+                    HistoryOptics(pv, scratch[0].Flat, s, glory));
             if (pv.PersistentCloudBuffer)
             {
                 targets[0]=vs.History.Light;
@@ -442,7 +457,7 @@ namespace ReAtmo.RenderCore
             // DrawProcedural snapshots the block. Keep camera and planet data for the
             // whole march, including the larger pixel angle of the cloud buffers.
             block.SetVector(ShaderIds.VolEnable, new Vector4(0f, 0f, 0f, vs.NearDetail ? 1f : 0f));
-            block.SetVector(ShaderIds.March, new Vector4(s.Steps, Mathf.Clamp01(s.Jitter), PlanetPasses.PixelAngle(cam) * scale, 0f));
+            block.SetVector(ShaderIds.March, new Vector4(s.Steps, Mathf.Clamp01(s.Jitter), pixelAngle, 0f));
             VolumeCloudLayer prepared = null;
             int count = scratch.Count;
             for (int i = 0; i < (splitShells ? 2*count : count); i++)

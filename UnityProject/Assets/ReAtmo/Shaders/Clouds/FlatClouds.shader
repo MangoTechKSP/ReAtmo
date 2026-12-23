@@ -193,11 +193,10 @@ Shader "ReAtmo/Clouds/Flat"
                             float hasAir = step(1e-8, rayleighMax);
                             float3 ambient = skyTint * 0.14 * hasAir * smoothstep(-0.15, 0.25, muSun) * CloudTwilight(rc, muSun);
 
-                            float3 glory = 0;
-                            if (_RA_DropletOptics > 0.5 && !below && _RC_Climate.x > 0 && _RC_Climate.y < 0.5 && _RC_Jets < 0.5)
-                                glory = DropletGlory(dot(ray.dir,sunDir),_RA_March.z) * sunLight *
-                                    (0.040*smoothstep(0.07,0.31,muSun)*core);
-                            float3 radiance = (_RC_Color.rgb * (0.9 / RA_PI) * (direct + ambient) + glory) * _RA_Sun.rgb;
+                            UNITY_BRANCH if (_RA_CloudGloryBlur > 0 && !below && _RC_Climate.x > 0 && _RC_Climate.y < 0.5 && _RC_Jets < 0.5)
+                                direct += direct * DropletGlory(dot(ray.dir,sunDir)) *
+                                    (0.32*smoothstep(0.07,0.31,muSun)*core);
+                            float3 radiance = (_RC_Color.rgb * (0.9 / RA_PI) * (direct + ambient)) * _RA_Sun.rgb;
                             UNITY_BRANCH if (_RA_IcePillars > 0.5 && _RC_Climate.y > 0.5 && _RC_Jets < 0.5)
                             {
                                 float pillar = IcePillarProfile(ray.dir, sunDir, n, _RA_March.z, 0.00465);

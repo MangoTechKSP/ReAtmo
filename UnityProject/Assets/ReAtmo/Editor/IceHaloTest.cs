@@ -18,11 +18,18 @@ namespace ReAtmo.EditorTools
             public Color[] Pixels, Light;
         }
 
-        internal static void Run(string folder, bool reference, bool corona = false, bool lightingHistory = false)
+        internal enum Mode { IceHalo, Corona, LightingHistory, Glory, GloryMotion }
+
+        internal static void Run(string folder, bool reference, Mode mode = Mode.IceHalo)
         {
-            W = corona ? 192 : 320;
-            H = corona ? 108 : 180;
-            string effect = lightingHistory ? "cloud lighting history" : corona ? "cloud corona" : "ice halo";
+            bool lightingHistory = mode == Mode.LightingHistory;
+            bool corona = mode == Mode.Corona || lightingHistory;
+            bool gloryMotion = mode == Mode.GloryMotion;
+            bool glory = mode == Mode.Glory || gloryMotion;
+            bool nativeBuffers = corona || glory;
+            W = gloryMotion ? 384 : nativeBuffers ? 192 : 320;
+            H = gloryMotion ? 216 : nativeBuffers ? 108 : 180;
+            string effect = glory ? "cloud glory" : lightingHistory ? "cloud lighting history" : corona ? "cloud corona" : "ice halo";
             var resources = new List<Object>();
             var cb = new CommandBuffer { name = effect + " HDR comparison" };
             var previous = RenderTexture.active;
@@ -70,13 +77,13 @@ namespace ReAtmo.EditorTools
                 cam.allowHDR = true;
                 cam.allowMSAA = false;
                 cam.renderingPath = RenderingPath.Forward;
-                cam.fieldOfView = corona ? 18 : 60;
+                cam.fieldOfView = nativeBuffers ? 18 : 60;
                 cam.nearClipPlane = 0.2f;
                 cam.farClipPlane = 250000;
                 cam.transform.SetPositionAndRotation(Vector3.up * 200, Quaternion.Euler(-43, 0, 0));
                 var target = Target(W, H, 24);
                 var light = Target(W, H, 0);
-                var moments = corona ? Target(W, H, 0) : null;
+                var moments = nativeBuffers ? Target(W, H, 0) : null;
                 cam.targetTexture = target;
                 var reader = new Texture2D(W, H, TextureFormat.RGBAHalf, false, true);
                 resources.Add(reader);
@@ -121,10 +128,11 @@ namespace ReAtmo.EditorTools
                     var settings = new PassSettings
                     {
                         HdrTarget = true, GammaTarget = false, ExactComposite = true, Steps = 12,
-                        Jitter = 0, Exposure = 10, IceHalo = !corona && enabled,
+                        Jitter = 0, Exposure = 10, IceHalo = !corona && !glory && enabled,
                         DisableIcePillars = true, DisableDropletOptics = true
                     };
                     settings.CloudCorona = corona && enabled;
+                    settings.CloudGlory = glory && enabled;
                     cb.Clear();
                     PlanetPasses.SetCamera(cb, cam, settings);
                     PlanetPasses.DrawClouds(cb, flat, pv, cam, settings);
@@ -140,7 +148,7 @@ namespace ReAtmo.EditorTools
                         if (!temporal)
                         {
                             cb.CopyTexture(new RenderTargetIdentifier(ShaderIds.VolBuffer0), new RenderTargetIdentifier(light));
-                            if (corona) cb.CopyTexture(new RenderTargetIdentifier(ShaderIds.VolBuffer1), new RenderTargetIdentifier(moments));
+                            if (nativeBuffers) cb.CopyTexture(new RenderTargetIdentifier(ShaderIds.VolBuffer1), new RenderTargetIdentifier(moments));
                         }
                     }
                     if (!corona || shell.Tint != Color.black)
@@ -152,13 +160,148 @@ namespace ReAtmo.EditorTools
                     var frame = new Frame { Pixels = Read(target), Raw = reader.GetRawTextureData() };
                     if (frame.Raw.Length != W * H * 8) throw new Exception("Unexpected HDR readback size");
                     if (pv.Volumes.Count > 0) frame.Light = Read(light);
-                    if (corona && frame.Light != null)
+                    if (nativeBuffers && frame.Light != null)
                     {
                         frame.Native = reader.GetRawTextureData();
                         Read(moments);
                         frame.Moments = reader.GetRawTextureData();
                     }
                     return frame;
+                }
+                if (glory)
+                {
+                    shell.Cirrus = false;
+                    shell.AltitudeKm = 2.1f;
+                    shell.ShellRadiusM = 602100;
+                    deck.BottomKm = 1.8f;
+                    deck.Regime = new Vector4(0.04f, 0, 0.5f, 1);
+                    deck.Density = 1.1f;
+                    pv.SunDir = Vector3.up;
+                    pv.SunColor = Color.white;
+                    const float earth = 0.00465f, wide = 0.0192f;
+
+                    void AboveDeck(bool above)
+                    {
+                        float altitude = above ? 4000 : 200;
+                        Vector3 look = above ? Vector3.down : Vector3.up;
+                        cam.transform.SetPositionAndRotation(Vector3.up * altitude, Quaternion.LookRotation(look, Vector3.forward));
+                        pv.CameraPosKm = Vector3.up * (pv.RadiusKm + altitude * 0.001f);
+                    }
+
+                    void Save(string name, Frame frame, bool active)
+                    {
+                        File.WriteAllBytes(Path.Combine(folder, name + ".rgba16f"), frame.Raw);
+                        if (frame.Moments != null)
+                        {
+                            File.WriteAllBytes(Path.Combine(folder, name + "-native.rgba16f"), frame.Native);
+                            File.WriteAllBytes(Path.Combine(folder, name + "-moments.rgba16f"), frame.Moments);
+                        }
+                        if (active) SavePreview(Path.Combine(folder, name + ".png"), frame.Pixels);
+                    }
+
+                    void EqualFrame(string name, Frame a, Frame b)
+                    {
+                        EqualBytes(name, a.Raw, b.Raw);
+                        if (a.Native == null) return;
+                        EqualBytes(name + " native", a.Native, b.Native);
+                        EqualBytes(name + " moments", a.Moments, b.Moments);
+                    }
+
+                    float GloryPair(string label, bool active, bool repeatDisabled = false)
+                    {
+                        string name = "glory-" + label;
+                        var off = Capture(false);
+                        Save(name + "-off", off, false);
+                        if (reference) return 0;
+                        var on = Capture(true);
+                        Save(name + "-on", on, active);
+                        if (!active)
+                        {
+                            EqualFrame(name, off, on);
+                            Debug.Log("[ReAtmoTest] " + name + " exact control");
+                            return 0;
+                        }
+
+                        void EqualAlpha(string channel, byte[] a, byte[] b)
+                        {
+                            for (int i = 6; i < a.Length; i += 8)
+                                if (a[i] != b[i] || a[i + 1] != b[i + 1])
+                                    throw new Exception(channel + " changed transmission at pixel " + i / 8);
+                        }
+
+                        EqualAlpha(name, off.Raw, on.Raw);
+                        float peak = CheckGlory(name, cam, -pv.SunDir, off.Pixels, on.Pixels);
+                        if (off.Native != null)
+                        {
+                            EqualAlpha(name + " native", off.Native, on.Native);
+                            EqualBytes(name + " moments", off.Moments, on.Moments);
+                            peak = CheckGlory(name + " native", cam, -pv.SunDir, off.Light, on.Light);
+                        }
+                        if (repeatDisabled) EqualFrame(name + " disabled repeat", off, Capture(false));
+                        return peak;
+                    }
+
+                    AboveDeck(true);
+                    pv.SunDiscRadius = earth;
+                    if (gloryMotion)
+                    {
+                        pv.Volumes.Add(deck);
+                        for (int frame = 0; frame < 9; frame++)
+                        {
+                            float tilt = Mathf.Lerp(-5f, 5f, frame / 8f);
+                            Vector3 look = Quaternion.AngleAxis(tilt, Vector3.forward) * Vector3.down;
+                            cam.transform.rotation = Quaternion.LookRotation(look, Vector3.forward);
+                            pv.Time = frame * 0.12;
+                            Frame shot = Capture(true);
+                            SavePreview(Path.Combine(folder, $"cloud-glory-motion-{frame:00}.png"), shot.Pixels);
+                        }
+                        Debug.Log("[ReAtmoTest] overhead cloud glory motion captured");
+                        return;
+                    }
+                    GloryPair("clear", false);
+
+                    foreach (bool volumetric in new[] { false, true })
+                    {
+                        string kind = volumetric ? "volume" : "flat";
+                        if (volumetric) pv.Volumes.Add(deck);
+                        else pv.Clouds.Add(shell);
+                        float narrowPeak = GloryPair(kind + "-solar", true, true);
+                        pv.SunDiscRadius = wide;
+                        float widePeak = GloryPair(kind + "-wide", true);
+                        if (!reference && !(widePeak > 0.17f * narrowPeak && widePeak < 0.83f * narrowPeak))
+                            throw new Exception($"{kind} glory did not soften with a wider source ({widePeak / narrowPeak:F3})");
+
+                        pv.SunDiscRadius = earth;
+                        shell.Cirrus = true;
+                        GloryPair(kind + "-cirrus", false);
+                        shell.Cirrus = false;
+                        AboveDeck(false);
+                        GloryPair(kind + "-below", false);
+                        AboveDeck(true);
+                        pv.SunColor = Color.black;
+                        GloryPair(kind + "-eclipse", false);
+                        pv.SunColor = Color.white;
+                        pv.Clouds.Clear();
+                        pv.Volumes.Clear();
+                    }
+
+                    if (!reference)
+                    {
+                        AboveDeck(true);
+                        pv.Volumes.Add(deck);
+                        history.Release();
+                        for (int frame = 0; frame < 5; frame++)
+                        {
+                            Capture(frame == 2 || frame == 3, true);
+                            if (history.Reused != (frame == 1 || frame == 3))
+                                throw new Exception("Cloud glory switch used incompatible cloud history");
+                        }
+                        pv.Volumes.Clear();
+                        Debug.Log("[ReAtmoTest] glory history off/off/on/on/off passed");
+                    }
+                    cam.targetTexture = null;
+                    Debug.Log("[ReAtmoTest] " + effect + (reference ? " reference images captured" : " all image pairs passed"));
+                    return;
                 }
                 float flatCore = 0;
                 void Pair(string name, Vector3 lamp, bool active, bool preview = false)
@@ -418,6 +561,61 @@ namespace ReAtmo.EditorTools
                 CloudNoise.Release();
                 foreach (var r in resources) Object.DestroyImmediate(r);
             }
+        }
+
+        static void EqualBytes(string name, byte[] expected, byte[] actual)
+        {
+            if (expected.Length != actual.Length) throw new Exception(name + " buffer sizes differ");
+            for (int i = 0; i < expected.Length; i++)
+                if (expected[i] != actual[i]) throw new Exception(name + " differs at byte " + i);
+        }
+
+        static float CheckGlory(string name, Camera cam, Vector3 axis, Color[] off, Color[] on)
+        {
+            const float step = 0.2f;
+            const int count = 40;
+            var sum = new Vector3[count];
+            var samples = new int[count];
+            float maxOutside = 0;
+            Matrix4x4 projection = cam.projectionMatrix.inverse, world = cam.cameraToWorldMatrix;
+            for (int i = 0; i < on.Length; i++)
+            {
+                Color delta = on[i] - off[i];
+                float finite = delta.r + delta.g + delta.b;
+                if (delta.a != 0 || float.IsNaN(finite) || float.IsInfinity(finite))
+                    throw new Exception(name + " invalid cloud light or changed alpha at " + i);
+                // The antisolar axis is the exact image centre on either backend orientation.
+                Vector4 plane = projection * new Vector4(2f * (i % W + 0.5f) / W - 1,
+                    2f * (i / W + 0.5f) / H - 1, 0, 1);
+                float cosine = Vector3.Dot(world.MultiplyVector(plane).normalized, axis);
+                float angle = Mathf.Acos(Mathf.Clamp(cosine, -1, 1)) * Mathf.Rad2Deg;
+                if (angle >= 8.3f)
+                    maxOutside = Mathf.Max(maxOutside,
+                        Mathf.Max(Mathf.Abs(delta.r), Mathf.Max(Mathf.Abs(delta.g), Mathf.Abs(delta.b))));
+                int bin = (int)(angle / step);
+                if (bin >= count) continue;
+                sum[bin] += new Vector3(delta.r, delta.g, delta.b);
+                samples[bin]++;
+            }
+            if (maxOutside != 0) throw new Exception(name + " leaked outside the 8° glory cone, peak " + maxOutside);
+            var peak = Vector3.zero;
+            var radii = Vector3.zero;
+            for (int bin = 0; bin < count; bin++)
+            {
+                float radius = (bin + 0.5f) * step;
+                if (radius < 1.3f || radius > 3.3f || samples[bin] < 8) continue;
+                Vector3 mean = sum[bin] / samples[bin];
+                for (int channel = 0; channel < 3; channel++)
+                    if (mean[channel] > peak[channel])
+                    {
+                        peak[channel] = mean[channel];
+                        radii[channel] = radius;
+                    }
+            }
+            Debug.Log($"[ReAtmoTest] {name} peaks B/G/R={radii.z:F2}/{radii.y:F2}/{radii.x:F2}°, RGB gain={peak}");
+            if (!(radii.z < radii.y && radii.y < radii.x && Mathf.Min(peak.x, Mathf.Min(peak.y, peak.z)) > 1e-5f))
+                throw new Exception(name + " missing resolved B/G/R first-ring order");
+            return (peak.x + peak.y + peak.z) / 3;
         }
 
         static float CheckCorona(string name, Camera cam, Vector3 lamp, Color[] off, Color[] on, bool active)

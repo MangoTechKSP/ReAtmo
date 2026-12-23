@@ -209,8 +209,11 @@ Shader "ReAtmo/Clouds/Volume"
                 float3 sunL = mul(toLayer, _RA_SunDir.xyz);
 
                 float cosTheta = dot(ray.dir, _RA_SunDir.xyz);
-                float3 glory = (_RA_DropletOptics > 0.5 && _RV_Morphology > 0.5 && _RV_Morphology < 1.5 && ray.originRadius > rt)
-                    ? DropletGlory(cosTheta,_RA_March.z) : 0;
+                float3 glory = 0;
+                UNITY_BRANCH if (_RA_CloudGloryBlur > 0 && _RV_Morphology > 0.5 && _RV_Morphology < 1.5 &&
+                    _RV_Stream.w < 0.5 && ray.originRadius > rt)
+                    glory = DropletGlory(cosTheta);
+                bool gloryVisible = any(glory != 0);
                 float moonPhase = _RA_Reflected.w > 0
                     ? 0.23+0.64*pow(saturate(dot(ray.dir,_RA_Reflector.xyz)),8) : 0;
                 float sigma = _RV_Shell.w;
@@ -460,8 +463,10 @@ Shader "ReAtmo/Clouds/Volume"
                     float duskSide = (1-smoothstep(0.03,0.21,muSun)) * smoothstep(-0.14,0.012,muSun);
                     indirect *= lerp(1,float3(0.84,0.93,1.08),duskSide * (1-h));
                     indirect+=sun*(0.0048*fill*occlusion)*(0.26+0.74*density);
-                    float3 source = sun * occlusion * (direct * _RV_Light.x +
-                        glory * (0.097 * smoothstep(0.08,0.32,muSun) * exp(-0.56*depth))) + indirect;
+                    float3 source = sun * occlusion * (direct * _RV_Light.x) + indirect;
+                    UNITY_BRANCH if (gloryVisible)
+                        source += sun * occlusion * glory * (0.46 * smoothstep(0.08,0.32,muSun) *
+                            phase.x * attenuation.x * facingGain * _RV_Light.x);
                     UNITY_BRANCH if (solarHalo)
                         source += sun * occlusion * haloPhase * (attenuation.x * _RV_Light.x);
                     source *= _RA_Sun.rgb;

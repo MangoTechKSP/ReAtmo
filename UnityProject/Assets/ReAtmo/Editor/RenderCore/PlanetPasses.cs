@@ -20,6 +20,8 @@ namespace ReAtmo.RenderCore
         public bool DisableOceanSpectrum, DisableSeaReflections;
         public bool DisableDropletOptics, DisableIcePillars;
         public bool IceHalo, CloudCorona;
+        public bool? CloudGlory;
+        internal bool DrawCloudGlory => CloudGlory ?? !DisableDropletOptics;
         /// <summary>Combine through a copy of the scene (accurate) rather than fixed-function blending.</summary>
         public bool ExactComposite;
         public bool FlipRays;
@@ -235,6 +237,7 @@ namespace ReAtmo.RenderCore
             SortLayers(pv, pv.CameraPosKm.magnitude - pv.RadiusKm);
             // DrawProcedural snapshots each layer. The planet and camera stay fixed.
             FillCommon(pv, cam, s);
+            if (s.DrawCloudGlory) CloudGloryLookup.Bind(block, pv, s, PixelAngle(cam));
             bool bounded = BeginScissor(cb, pv, cam, s);
             for (int n = 0; n < scratch.Count; n++)
             {
