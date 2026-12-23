@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.3.42
+
+- Keep the settings panel reachable on short viewports by shrinking the tab contents into a scroll area. Leave normal-height layouts and input focus intact.
+
 ## 1.3.41
 
 - Skip trail weather sampling when no owned engine port can generate an enabled trail, while keeping the same trail cadence and aerodynamic wind.
