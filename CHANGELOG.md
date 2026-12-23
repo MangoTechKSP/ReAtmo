@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.3.33
+
+- Stream interior cells in the CPU airflow solver using precomputed neighbour offsets. Preserve the inlet, outflow, obstacle bounce-back and three grid precisions.
+- Capture a moving airflow preview in Unity on backends that use the CPU solver.
+
 ## 1.3.32
 
 - Precompute the small cyclone calendar and seeded inputs. Storm updates during time warp use the same track, intensity, and wind as before without rerunning the daily scan or random draws.

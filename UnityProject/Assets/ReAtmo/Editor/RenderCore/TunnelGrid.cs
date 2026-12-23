@@ -31,6 +31,7 @@ namespace ReAtmo.RenderCore
         private static readonly int[] Reverse = { 0,3,4,1,2,7,8,5,6 };
         private static readonly float[] W = { 4f/9,1f/9,1f/9,1f/9,1f/9,1f/36,1f/36,1f/36,1f/36 };
         private float[] now, next;
+        private int[] offset;
         internal readonly int[] solid;
         private readonly float[] speed;
         public readonly Color32[] Pixels;
@@ -41,7 +42,12 @@ namespace ReAtmo.RenderCore
             Inlet = Mathf.Clamp(0.045f+speedMetres*0.00032f,0.045f,0.095f);
             Array.Clear(solid, 0, CellCount);
             if (!cpu) return;
-            if(now==null) { now=new float[CellCount*9]; next=new float[CellCount*9]; }
+            if(now==null)
+            {
+                now=new float[CellCount*9]; next=new float[CellCount*9];
+                offset=new int[9];
+                for (int k=0; k<9; ++k) offset[k]=X[k]+Y[k]*Columns;
+            }
             Array.Clear(pressure,0,CellCount);
             Array.Clear(flow,0,CellCount);
             Array.Clear(speed,0,CellCount);
@@ -74,10 +80,11 @@ namespace ReAtmo.RenderCore
             {
                 int i=x+y*Columns;
                 if (solid[i]!=0) continue;
+                int first=9*i;
                 float rho=0, u=0, v=0;
                 for (int k=0; k<9; ++k)
                 {
-                    float q=now[9*i+k];
+                    float q=now[first+k];
                     rho+=q; u+=q*X[k]; v+=q*Y[k];
                 }
                 if (!(rho>0.65f && rho<1.4f) || x==0 || y==0 || y==Rows-1)
@@ -89,16 +96,28 @@ namespace ReAtmo.RenderCore
                     pressure[i] = (rho-1f)*(2f/3f)/(Inlet*Inlet);
                 }
                 float kinetic = 1 - 1.5f*(u*u+v*v);
+                bool edge=x==0 || x==Columns-1 || y==0 || y==Rows-1;
                 for (int k=0; k<9; ++k)
                 {
-                    int xx=x+X[k], yy=y+Y[k];
-                    int j=xx+yy*Columns;
+                    if (edge)
+                    {
+                        int xx=x+X[k], yy=y+Y[k];
+                        if (xx<0 || yy<0 || yy>=Rows)
+                        {
+                            next[first+Reverse[k]]=Equilibrium(Reverse[k],1,Inlet,0);
+                            continue;
+                        }
+                        if (xx>=Columns)
+                        {
+                            next[first+Reverse[k]]=Equilibrium(Reverse[k],1,u,v);
+                            continue;
+                        }
+                    }
+                    int j=i+offset[k];
                     float dot=X[k]*u+Y[k]*v;
                     float e=W[k]*rho*(kinetic+3*dot+4.5f*dot*dot);
-                    float post=e + 0.20f*(e-now[9*i+k]);
-                    if (xx<0 || yy<0 || yy>=Rows) next[9*i+Reverse[k]]=Equilibrium(Reverse[k],1,Inlet,0);
-                    else if (xx>=Columns) next[9*i+Reverse[k]]=Equilibrium(Reverse[k],1,u,v);
-                    else if (solid[j]!=0) next[9*i+Reverse[k]]=post;
+                    float post=e + 0.20f*(e-now[first+k]);
+                    if (solid[j]!=0) next[first+Reverse[k]]=post;
                     else next[9*j+k]=post;
                 }
             }

@@ -2161,7 +2161,13 @@ namespace ReAtmo.EditorTools
                         new Vector2(31.6f,24.5f)*scale, new Vector2(30,20)*scale };
                     if (!(grid.Probe(probes[1].x,probes[1].y).x < 0.98f && grid.Probe(probes[0].x,probes[0].y).z > 0))
                         throw new Exception("Airflow obstacle or wake missing at " + grid.Columns);
-                    if (gpu == null) continue;
+                    bool motion = packed && quality == 2 &&
+                        Environment.GetEnvironmentVariable("REATMO_TEST_ONLY") == "airflow";
+                    if (gpu == null)
+                    {
+                        if (motion) AirflowMotion(grid, null, steps);
+                        continue;
+                    }
                     // SpeedAt on the CPU reference would read flow, not readback data.
                     var preview=new TunnelGrid(quality);
                     preview.Clear(55,false);
@@ -2190,31 +2196,41 @@ namespace ReAtmo.EditorTools
                         imageError=Mathf.Max(imageError,delta);
                     }
                     Debug.Log($"[ReAtmoTest] {grid.Columns}x{grid.Rows} airflow CPU/GPU probe max error={error:F6} image max error={imageError:F6} packed={packed}");
-                    if(packed && quality==2 && Environment.GetEnvironmentVariable("REATMO_TEST_ONLY")=="airflow")
-                    {
-                        var image = new Texture2D(preview.Columns,preview.Rows,TextureFormat.RGB24,false);
-                        try
-                        {
-                            const int stepInterval=18;
-                            for(int frame=0; frame<6; frame++)
-                            {
-                                if(frame>0)
-                                {
-                                    gpu.Advance(stepInterval,true);
-                                    AsyncGPUReadback.WaitAllRequests();
-                                    if(gpu.Failed || gpu.ReadySteps!=steps+frame*stepInterval)
-                                        throw new Exception("Airflow preview motion readback failed");
-                                }
-                                preview.Paint();
-                                image.SetPixels32(preview.Pixels);
-                                image.Apply(false,false);
-                                File.WriteAllBytes(Path.Combine(outDir,$"airflow-preview-{frame:D2}.png"),image.EncodeToPNG());
-                            }
-                        }
-                        finally { UnityEngine.Object.DestroyImmediate(image); }
-                    }
+                    if (motion) AirflowMotion(preview, gpu, steps);
                 }
             }
+        }
+
+        private static void AirflowMotion(TunnelGrid grid, GpuTunnel gpu, int initialSteps)
+        {
+            var image = new Texture2D(grid.Columns, grid.Rows, TextureFormat.RGB24, false);
+            try
+            {
+                const int interval = 18;
+                for (int frame = 0; frame < 6; frame++)
+                {
+                    if (frame > 0)
+                    {
+                        if (gpu == null)
+                        {
+                            for (int step = 0; step < interval; step++) grid.Step(step == interval - 1);
+                        }
+                        else
+                        {
+                            gpu.Advance(interval, true);
+                            AsyncGPUReadback.WaitAllRequests();
+                            if (gpu.Failed || gpu.ReadySteps != initialSteps + frame * interval)
+                                throw new Exception("Airflow preview motion readback failed");
+                        }
+                    }
+                    grid.Paint();
+                    image.SetPixels32(grid.Pixels);
+                    image.Apply(false, false);
+                    File.WriteAllBytes(Path.Combine(outDir, $"airflow-preview-{frame:D2}.png"), image.EncodeToPNG());
+                }
+                Debug.Log("[ReAtmoTest] captured six airflow preview frames using " + (gpu == null ? "CPU" : "GPU"));
+            }
+            finally { UnityEngine.Object.DestroyImmediate(image); }
         }
 
         private static void TestWaterSamples()
