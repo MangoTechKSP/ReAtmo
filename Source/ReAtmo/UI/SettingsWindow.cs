@@ -1,5 +1,6 @@
 using System.Collections.Generic;
 using ReAtmo.Atmosphere;
+using ReAtmo.Clouds;
 using ReAtmo.Compat;
 using ReAtmo.Config;
 #if DEBUG
@@ -232,6 +233,13 @@ namespace ReAtmo.UI
             var atmosphere = FeatureRegistry.Get<AtmosphereFeature>();
             if (atmosphere != null)
                 GUILayout.Label(Loc.T("ov_workBudget") + " " + atmosphere.WorkBudget + "%", dimStyle);
+            var clouds = FeatureRegistry.Get<VolumeCloudFeature>();
+            if (clouds != null && clouds.TryGetBudgetStatus(out VolumeCloudFeature.BudgetStatus status))
+            {
+                GUILayout.Label(Loc.T("ov_cloud_sampling", status.Divisor, status.ViewSteps, status.LightSteps), dimStyle);
+                if (status.FrameMs > 0)
+                    GUILayout.Label(Loc.T("ov_cloud_feedback", status.TargetFps, status.FrameMs.ToString("0.0")), dimStyle);
+            }
             GUILayout.Label(Loc.T("ov_mods") + ": "
                 + (ConflictDetector.Detected.Count > 0 ? string.Join(", ", ConflictDetector.Detected.ToArray()) : Loc.T("none")), dimStyle);
 

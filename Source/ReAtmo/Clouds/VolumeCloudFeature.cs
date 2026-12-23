@@ -18,8 +18,37 @@ namespace ReAtmo.Clouds
         private readonly CloudFrameBudget budget = new CloudFrameBudget();
         private static readonly int[] targets = { 0, 30, 45, 60, 90, 120 };
         private ChoiceSetting targetFps;
-        private int historyFrame = -100;
+        private int lastDrawFrame = -100;
         private int inactiveSince=-1, lastDivisor, lastSteps, lastLight;
+
+        internal readonly struct BudgetStatus
+        {
+            internal readonly int Divisor, ViewSteps, LightSteps, TargetFps;
+            internal readonly float FrameMs;
+
+            internal BudgetStatus(int divisor, int viewSteps, int lightSteps, int targetFps, float frameMs)
+            {
+                Divisor = divisor;
+                ViewSteps = viewSteps;
+                LightSteps = lightSteps;
+                TargetFps = targetFps;
+                FrameMs = frameMs;
+            }
+        }
+
+        internal bool TryGetBudgetStatus(out BudgetStatus status)
+        {
+            status = default(BudgetStatus);
+            if (!IsRunning || !ReAtmoScene.Active || !ReAtmoScene.LocalPassActive ||
+                Time.frameCount - lastDrawFrame > 1 || lastDivisor <= 0) return false;
+            int fps = targets[targetFps.Value];
+            bool feedback = fps > 0 && (efficient.Value || autoSteps.Value) && budget.ObservedFps == fps &&
+                Application.isFocused && Time.timeScale > 0;
+            status = new BudgetStatus(lastDivisor, lastSteps, lastLight, fps, feedback ? budget.MeanMs : 0);
+            return true;
+        }
+
+#if DEBUG
         private float averageMs;
         internal void Describe(System.Text.StringBuilder sb)
         {
@@ -33,23 +62,26 @@ namespace ReAtmo.Clouds
                         if(cloud.LocalTile!=null) coverageBytes+=2048L*2048*bytes*4/3;
                         coverageBytes+=(long)map.width*map.height*bytes*4/3;
                     }
-            sb.AppendLine("localVolume=" + (Time.frameCount-historyFrame<=1) + " economy=" + efficient.Value
+            sb.AppendLine("localVolume=" + (Time.frameCount-lastDrawFrame<=1) + " economy=" + efficient.Value
                 + " lastDivisor=" + lastDivisor + " lastSteps=" + lastSteps + "/" + lastLight
                 + " historyBytes=" + history.Bytes + " lastReused=" + history.Reused
                 + " requestedMap=" + (512<<coverageSize.Value) + " coverageBytesApprox=" + coverageBytes + " wholeFrameEMAms=" + averageMs.ToString("F2")
                 + " targetFps=" + targets[targetFps.Value] + " budgetLevel=" + budget.Level);
         }
+#endif
 
         public void Trim()
         {
+#if DEBUG
             float delta=Time.unscaledDeltaTime*1000;
             averageMs=averageMs==0 ? delta : Mathf.Lerp(averageMs,delta,0.035f);
+#endif
             bool inactive=!IsRunning || !ReAtmoScene.LocalPassActive || !ReAtmoScene.Active;
             bool adapt = (efficient != null && efficient.Value) || (autoSteps != null && autoSteps.Value);
-            if (inactive || !adapt || Time.frameCount - historyFrame > 2) budget.Reset();
+            if (inactive || !adapt || Time.frameCount - lastDrawFrame > 2) budget.Reset();
             else if (Application.isFocused && Time.timeScale > 0)
                 budget.Observe(Time.unscaledDeltaTime, targets[targetFps.Value]);
-            if (history.Bytes > 0 && (inactive || !temporal.Value || Time.frameCount - historyFrame > 2)) history.Release();
+            if (history.Bytes > 0 && (inactive || !temporal.Value || Time.frameCount - lastDrawFrame > 2)) history.Release();
             // Avoid a new coverage bake on short excursions into map view.
             if (!inactive) inactiveSince=-1;
             else if (inactiveSince<0) inactiveSince=Time.frameCount;
@@ -117,7 +149,10 @@ namespace ReAtmo.Clouds
 
         public override void Destroy()
         {
-            inactiveSince=-1; averageMs=0; historyFrame=-100;
+            inactiveSince=-1; lastDrawFrame=-100;
+#if DEBUG
+            averageMs=0;
+#endif
             budget.Reset();
             history.Release();
             CloudNoise.Release();
@@ -208,7 +243,7 @@ namespace ReAtmo.Clouds
                 lastDivisor = current.Downscale;
                 lastSteps = current.Steps;
                 lastLight = current.LightSteps;
-                historyFrame = Time.frameCount;
+                lastDrawFrame = Time.frameCount;
                 if (!air.CanDraw(view))
                     VolumeCloudPass.Composite(cb, volumeMaterial, view, rc.Camera, settings);
             }

@@ -103,6 +103,11 @@ namespace ReAtmo.EditorTools
                     OrbitViews("orbit-mask");
                 }
                 else if (only == "scene-copy") TestSceneCopyReuse();
+                else if (only == "cloud-budget")
+                {
+                    TestCloudBudgetFeedback();
+                    GroundViews("runtime-cloud-pressure");
+                }
                 else if (only == "scaled-scissor") TestScaledScissor();
                 else if (only == "cloud-decks") CloudDeckViews();
                 else if (only == "cloud-density") CloudDensityViews();
@@ -296,6 +301,24 @@ namespace ReAtmo.EditorTools
                 CloudShadows = true,
                 CloudDetail = true
             };
+        }
+
+        private static void TestCloudBudgetFeedback()
+        {
+            var budget = new CloudFrameBudget();
+            budget.Observe(1f / 60, 60);
+            if (budget.ObservedFps != 60 || Mathf.Abs(budget.MeanMs - 1000f / 60) > 0.001f)
+                throw new Exception("Cloud feedback did not record the active frame target");
+            budget.Observe(0.5f, 45);
+            if (budget.ObservedFps != 45 || budget.MeanMs != 0 || budget.Level != 0)
+                throw new Exception("Cloud feedback retained the previous target or accepted a loading hitch");
+            budget.Observe(1f / 45, 45);
+            if (Mathf.Abs(budget.MeanMs - 1000f / 45) > 0.001f)
+                throw new Exception("Cloud feedback did not resume at the new frame target");
+            budget.Observe(1f / 45, 0);
+            if (budget.ObservedFps != 0 || budget.MeanMs != 0)
+                throw new Exception("Cloud feedback was retained after turning off the target");
+            Debug.Log("[ReAtmoTest] cloud budget feedback passed target changes, hitch rejection and Off");
         }
 
         // ------------------------------------------------------------------ orbit: world units of 6 km, like scaled space

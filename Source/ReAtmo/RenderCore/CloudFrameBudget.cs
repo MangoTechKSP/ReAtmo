@@ -8,6 +8,7 @@ namespace ReAtmo.RenderCore
     {
         public int Level { get; private set; }
         public float MeanMs { get; private set; }
+        internal int ObservedFps => target;
         float pressure, recovery, cooldown;
         int target;
 

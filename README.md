@@ -60,6 +60,8 @@ The DLL has fallback atmosphere profiles for Venus, Earth, Mars, Jupiter, Saturn
 
 **Render budget (%)** defaults to 100 and can be reduced to 50. It scales view and light sampling, reflection buffers, short-wave FFT updates and precipitation draw counts. Actual GPU occupancy also depends on the hardware, the frame rate and rendering outside ReAtmo.
 
+The Overview shows the latest 3D cloud resolution and march settings while the local cloud renderer is active. The FPS target and whole-frame measurement appear when adaptive cloud feedback has a current sample.
+
 **Vessel airflow grid** switches the fluid mode and wind-tunnel preview among 48 × 24, 80 × 40 and 128 × 64 cells. The default is 80 × 40. The two-dimensional D2Q9 solver consumes completed GPU snapshots. It uses a CPU fallback and transitions to compressible panel loads near Mach 1.
 
 Reentry plasma has a detached bow-shock layer and a translucent wake. During a ReAtmo reentry effect, the stock heating overlay and its camera shake are suppressed.
