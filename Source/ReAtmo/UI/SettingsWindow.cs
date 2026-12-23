@@ -1,4 +1,5 @@
 using System.Collections.Generic;
+using System.Globalization;
 using ReAtmo.Atmosphere;
 using ReAtmo.Clouds;
 using ReAtmo.Compat;
@@ -21,6 +22,7 @@ namespace ReAtmo.UI
     {
         private const int WindowId = 0x52654174;
         private const string LockId = "ReAtmoSettingsWindow";
+        private const string FeatureFilterControl = "ReAtmoFeatureFilter";
 
         private static bool visible;
         public static bool Visible
@@ -38,6 +40,9 @@ namespace ReAtmo.UI
         private Rect rect = new Rect(140f, 90f, 500f, 620f);
         private int tab;
         private bool tunnelPage;
+        private string featureFilter = "";
+        private string featureQuery = "";
+        private bool filterFocused;
         private Vector2 scroll;
         private bool uiHidden;
         private bool locked;
@@ -61,6 +66,7 @@ namespace ReAtmo.UI
         {
             GameEvents.onHideUI.Remove(OnHideUI);
             GameEvents.onShowUI.Remove(OnShowUI);
+            SetTunnelPage(false);
             SetLock(false);
         }
 
@@ -89,18 +95,19 @@ namespace ReAtmo.UI
         {
             if (!ReAtmoLoader.Ready) return;
             if (!hotkeysLoaded) LoadHotkeys();
-            if (capturing) return;
+            if (!Visible || uiHidden || tab != 1)
+            {
+                filterFocused = false;
+                SetTunnelPage(false);
+            }
+            if (capturing || filterFocused) return;
 
             // Hotkeys work in every scene, including the main menu where there is no application bar.
             // Alt+F9 is the original binding; the second one exists because Alt+F9 is also used by other software.
             bool toggle = altF9 && Input.GetKeyDown(KeyCode.F9) && Hotkey.AltHeld && !Hotkey.CtrlHeld && !Hotkey.ShiftHeld;
             if (second.Pressed()) toggle = true;
             if (toggle) Visible = !Visible;
-            if (tunnelPage && (!Visible || uiHidden || tab!=1))
-            {
-                FeatureRegistry.Get<EnvironmentFeature>()?.ClosePanel();
-                tunnelPage=false;
-            }
+            if (!Visible) SetTunnelPage(false);
         }
 
         /// <summary>While rebinding, the next key press (with whatever modifiers are held) becomes the second hotkey.</summary>
@@ -140,6 +147,8 @@ namespace ReAtmo.UI
             if (!Visible || uiHidden || !ReAtmoLoader.Ready)
             {
                 capturing = false;
+                ReleaseFilterFocus();
+                SetTunnelPage(false);
                 SetLock(false);
                 return;
             }
@@ -159,9 +168,15 @@ namespace ReAtmo.UI
             rect.x = Mathf.Clamp(rect.x, 40f - rect.width, Screen.width - 40f);
             rect.y = Mathf.Clamp(rect.y, 0f, Screen.height - 40f);
 
-            // Stop clicks and scrolling from reaching the game underneath while the pointer is over the window.
+            if (!Visible)
+            {
+                ReleaseFilterFocus();
+                SetTunnelPage(false);
+            }
+
+            // Block game input while the pointer is over the window or the filter has keyboard focus.
             Vector2 mouse = new Vector2(Input.mousePosition.x, Screen.height - Input.mousePosition.y);
-            SetLock(rect.Contains(mouse));
+            SetLock(Visible && (filterFocused || rect.Contains(mouse)));
         }
 
         private void SetLock(bool on)
@@ -188,7 +203,14 @@ namespace ReAtmo.UI
             if (GUILayout.Button("X", GUILayout.Width(28f))) Visible = false;
             GUILayout.EndHorizontal();
 
-            scroll = GUILayout.BeginScrollView(scroll, GUILayout.Height(540f));
+            if (tab == 1) DrawFeatureFilter();
+            else
+            {
+                ReleaseFilterFocus();
+                SetTunnelPage(false);
+            }
+
+            scroll = GUILayout.BeginScrollView(scroll, GUILayout.Height(tab == 1 ? 512f : 540f));
             switch (tab)
             {
                 case 0: DrawOverview(); break;
@@ -267,20 +289,93 @@ namespace ReAtmo.UI
 
         // ------------------------------------------------------------------ features
 
+        private void DrawFeatureFilter()
+        {
+            Event e = Event.current;
+            // Every event using this layout must draw the same controls.
+            if (e.type == EventType.Layout)
+            {
+                string query = featureFilter.Trim();
+                if (query != featureQuery)
+                {
+                    featureQuery = query;
+                    scroll = Vector2.zero;
+                }
+            }
+            if (GUI.GetNameOfFocusedControl() == FeatureFilterControl &&
+                e.type == EventType.KeyDown && e.keyCode == KeyCode.Escape)
+            {
+                ReleaseFilterFocus();
+                e.Use();
+            }
+
+            GUILayout.BeginHorizontal();
+            GUILayout.Label(Loc.T("features_filter"), headerStyle);
+            GUI.SetNextControlName(FeatureFilterControl);
+            featureFilter = GUILayout.TextField(featureFilter, GUILayout.ExpandWidth(true));
+            GUILayout.EndHorizontal();
+
+            filterFocused = GUI.GetNameOfFocusedControl() == FeatureFilterControl;
+        }
+
+        private void ReleaseFilterFocus()
+        {
+            if (GUI.GetNameOfFocusedControl() == FeatureFilterControl) GUI.FocusControl(null);
+            filterFocused = false;
+        }
+
+        private void SetTunnelPage(bool shown)
+        {
+            if (tunnelPage && !shown) FeatureRegistry.Get<EnvironmentFeature>()?.ClosePanel();
+            tunnelPage = shown;
+        }
+
+        private static bool FeatureMatches(string label, string query)
+        {
+            return CultureInfo.InvariantCulture.CompareInfo.IndexOf(label, query,
+                CompareOptions.IgnoreCase | CompareOptions.IgnoreNonSpace) >= 0;
+        }
+
         private void DrawFeatures()
         {
+            string query = featureQuery;
+            bool filtering = query.Length != 0;
+            bool any = false, showTunnel = false;
             foreach (SettingsGroup group in SettingsRegistry.Groups)
             {
                 if (group.Id == "core") continue;
-                GUILayout.Label(Loc.T(group.TitleKey), headerStyle);
-                foreach (SettingDef def in group.Items) def.DrawGUI();
-                if (group.Id == "environment")
+                string title = Loc.T(group.TitleKey);
+                bool wholeGroup = !filtering || FeatureMatches(title, query);
+                bool environment = group.Id == "environment";
+                bool tunnel = environment && (wholeGroup ||
+                    FeatureMatches(Loc.T("tunnel_open"), query) || FeatureMatches(Loc.T("tunnel_close"), query));
+                bool header = wholeGroup || tunnel;
+                if (header) GUILayout.Label(title, headerStyle);
+
+                foreach (SettingDef def in group.Items)
                 {
-                    tunnelPage=true;
+                    if (!wholeGroup && !FeatureMatches(Loc.T(def.TitleKey), query)) continue;
+                    if (!header)
+                    {
+                        GUILayout.Label(title, headerStyle);
+                        header = true;
+                    }
+                    def.DrawGUI();
+                }
+
+                if (tunnel)
+                {
+                    showTunnel = true;
                     FeatureRegistry.Get<EnvironmentFeature>()?.Panel();
                 }
-                GUILayout.Space(8f);
+                if (header)
+                {
+                    any = true;
+                    GUILayout.Space(8f);
+                }
             }
+            SetTunnelPage(showTunnel);
+            if (filtering && !any) GUILayout.Label(Loc.T("features_filter_empty"), dimStyle);
         }
 
         // ------------------------------------------------------------------ profiles
