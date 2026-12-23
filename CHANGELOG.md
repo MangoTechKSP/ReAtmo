@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.3.20
+
+- Reuse the first swell texture sample for broad sun glitter when the coordinates and mip level match. Skip focusing samples when sunlight or the swell contribution is exactly zero.
+
 ## 1.3.19
 
 - Add an optional 22° halo around the Sun or a lit celestial reflector in thin ice clouds. The existing cloud passes handle visibility and lighting, with a red inner edge from ice dispersion.

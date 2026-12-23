@@ -15,7 +15,7 @@ float3 WaterSun(float3 up)
 
 // Trace the light back to the moving surface. A shared pair of wave-slope
 // bands modulates the incident beam, both for caustics and for the volume.
-float FocusedLight(float2 p)
+float FocusedBend(float2 p)
 {
     float bend;
     UNITY_BRANCH if (_RE_SpectralOcean > 0.5)
@@ -30,8 +30,20 @@ float FocusedLight(float2 p)
         float2 other=tex2Dlod(_RE_Waves,float4(uv.yx*2.37+slope*0.092,0,2.0)).zw-0.5;
         bend=slope.x+other.y*0.73;
     }
-    float ridge=1-smoothstep(0.012,0.13,abs(bend));
-    return lerp(1,0.49+ridge*1.27,saturate(length(_RE_Sea.xy)*0.18));
+    return bend;
+}
+
+float FocusedLight(float2 p)
+{
+    // Calm water still scatters the beam, but has no focusing modulation.
+    float drive=saturate(length(_RE_Sea.xy)*0.18);
+    float focus=1;
+    UNITY_BRANCH if (drive!=0)
+    {
+        float ridge=1-smoothstep(0.012,0.13,abs(FocusedBend(p)));
+        focus=lerp(1,0.49+ridge*1.27,drive);
+    }
+    return focus;
 }
 
 float3 SubmergedView(PlanetRay ray,float3 up,float3 east,float3 north,float eye,
@@ -57,7 +69,8 @@ float3 SubmergedView(PlanetRay ray,float3 up,float3 east,float3 north,float eye,
         float4 wake=SampleWaterTrail(edge);
         float3 wakeN=wake.y*_RE_TrailEast+wake.z*_RE_TrailNorth;
         float footprint=max(0.01,metres*_RA_March.z);
-        float2 shortSlope = WindSlope(_RE_Origin.xy+at,footprint,0);
+        float2 unusedSwell;
+        float2 shortSlope = WindSlope(_RE_Origin.xy+at,footprint,0,unusedSwell);
         if (_RE_SpectralOcean > 0.5)
             shortSlope -= SpectrumAt(_RE_Origin.xy+at,footprint).xy*0.48;
         float2 tilt=shortSlope-slope+PatchAt(edge,east,north).yz;
@@ -77,7 +90,8 @@ float3 SubmergedView(PlanetRay ray,float3 up,float3 east,float3 north,float eye,
     {
         float d=max(0,depth-metres*direction);
         source=TargetToLinear(original)*exp(-waterLoss*d*0.53);
-        source*=lerp(1,FocusedLight(start+rate*metres),sun*0.70);
+        UNITY_BRANCH if (sun!=0)
+            source*=lerp(1,FocusedLight(start+rate*metres),sun*0.70);
     }
     float3 transmission=exp(-waterLoss*metres);
     float3 light=float3(0.003,0.048,0.086);
@@ -147,7 +161,7 @@ float3 ThroughWater(PlanetRay ray,float3 off,float3 up,float3 transmitted,float3
         }
     }
     float3 source=TargetToLinear(target);
-    if(path<32)
+    UNITY_BRANCH if(path<32 && sun!=0)
     {
         float depth=max(0,1000*dot(off-endpoint,up));
         float3 light=WaterSun(up);
