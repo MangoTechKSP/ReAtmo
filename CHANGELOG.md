@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.3.18
+
+- Reduce airflow preview GPU-to-CPU image transfers by 75% with the corresponding shader bundle. Preserve full-float speeds, pressure probe records and compatibility with the prior bundle.
+
 ## 1.3.17
 
 - Cull near-camera smoke and contrail spans when their full width lies outside every view ray. Keep the full-screen fallback where a span can contribute to the frame.

@@ -21,12 +21,17 @@ namespace ReAtmo.RenderCore
         public Vector3[] Flow {get; private set;}
         public static bool Supported => SystemInfo.supportsComputeShaders && SystemInfo.supportsAsyncGPUReadback;
 
+        // Keep the original constructor and SampleFlow contract for mixed installs.
+        readonly bool packedPreview;
+        int PreviewRecords => packedPreview ? cells/4 : cells;
+
         public GpuTunnel(ComputeShader shader)
         {
             this.shader=shader;
             init=shader.FindKernel("Initialise");
             step=shader.FindKernel("Advance");
-            sample=shader.FindKernel("SampleFlow");
+            packedPreview=shader.HasKernel("SampleFlowPacked");
+            sample=shader.FindKernel(packedPreview ? "SampleFlowPacked" : "SampleFlow");
             callback=Complete;
         }
 
@@ -46,7 +51,7 @@ namespace ReAtmo.RenderCore
                 b=new ComputeBuffer(9*cells,4);
                 field=new ComputeBuffer(cells,16);
             }
-            int size=count+(preview ? cells : 0);
+            int size=count+(preview ? PreviewRecords : 0);
             if(points==null || points.count<count)
             {
                 points?.Release();
@@ -96,7 +101,7 @@ namespace ReAtmo.RenderCore
             shader.SetBuffer(sample,"Results",result);
             shader.SetInt("Count",count);
             shader.SetInt("Paint",paint ? 1 : 0);
-            int total=count+(paint ? cells : 0);
+            int total=count+(paint ? PreviewRecords : 0);
             shader.Dispatch(sample,(total+63)/64,1,1);
             sentGeneration=generation;
             sentImage=paint;
@@ -121,7 +126,19 @@ namespace ReAtmo.RenderCore
                 if(!(v.sqrMagnitude<100)) { Failed=true; return; }
                 Flow[i]=v;
             }
-            if(sentImage)
+            if(sentImage && packedPreview)
+            {
+                for(int i=0;i<PreviewRecords;i++)
+                {
+                    Vector4 speed=data[count+i];
+                    int cell=i*4;
+                    grid.SetSpeed(cell,speed.x);
+                    grid.SetSpeed(cell+1,speed.y);
+                    grid.SetSpeed(cell+2,speed.z);
+                    grid.SetSpeed(cell+3,speed.w);
+                }
+            }
+            else if(sentImage)
                 for(int i=0;i<cells;i++)
                 {
                     Vector4 v=data[count+i];

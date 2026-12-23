@@ -2044,7 +2044,21 @@ namespace ReAtmo.EditorTools
 
         private static void TestAirflowPrecisions()
         {
-            var compute=AssetDatabase.LoadAssetAtPath<ComputeShader>("Assets/ReAtmo/Shaders/Airflow.compute");
+            const string path="Assets/ReAtmo/Shaders/Airflow.compute";
+            TestAirflowLayout(AssetDatabase.LoadAssetAtPath<ComputeShader>(path),true);
+            string legacy=Environment.GetEnvironmentVariable("REATMO_AIRFLOW_LEGACY_BUNDLE");
+            if(string.IsNullOrEmpty(legacy)) return;
+            var bundle=AssetBundle.LoadFromFile(legacy);
+            if(bundle==null) throw new Exception("Cannot load legacy airflow bundle "+legacy);
+            try { TestAirflowLayout(bundle.LoadAsset<ComputeShader>(path),false); }
+            finally { bundle.Unload(true); }
+        }
+
+        private static void TestAirflowLayout(ComputeShader compute,bool packed)
+        {
+            if(GpuTunnel.Supported && (compute==null || !compute.HasKernel("SampleFlow") ||
+                compute.HasKernel("SampleFlowPacked")!=packed))
+                throw new Exception("Unexpected airflow compute layout, expected packed="+packed);
             using (var gpu = GpuTunnel.Supported ? new GpuTunnel(compute) : null)
             {
                 for(int quality=0; quality<3; quality++)
@@ -2060,11 +2074,15 @@ namespace ReAtmo.EditorTools
                     if (!(grid.Probe(probes[1].x,probes[1].y).x < 0.98f && grid.Probe(probes[0].x,probes[0].y).z > 0))
                         throw new Exception("Airflow obstacle or wake missing at " + grid.Columns);
                     if (gpu == null) continue;
-                    gpu.Reset(grid,probes,false);
+                    // SpeedAt on the CPU reference would read flow, not readback data.
+                    var preview=new TunnelGrid(quality);
+                    preview.Clear(55,false);
+                    preview.Obstacle(30*scale,20*scale,16*scale,5*scale,0.08f);
+                    gpu.Reset(preview,probes,false);
                     gpu.Advance(2,false);
                     // Reset the geometry and grow the preview buffer while
                     // the previous async snapshot is in flight.
-                    gpu.Reset(grid,probes,true);
+                    gpu.Reset(preview,probes,true);
                     gpu.Advance(steps-1,false);
                     AsyncGPUReadback.WaitAllRequests();
                     if(gpu.ReadySteps!=0) throw new Exception("Stale airflow result");
@@ -2074,8 +2092,39 @@ namespace ReAtmo.EditorTools
                     float error=0;
                     for(int i=0; i<probes.Length; i++)
                         error=Mathf.Max(error,Vector3.Distance(gpu.Flow[i],grid.Probe(probes[i].x,probes[i].y)));
-                    if(error>0.009f) throw new Exception("CPU/GPU airflow disagree by " + error);
-                    Debug.Log($"[ReAtmoTest] {grid.Columns}x{grid.Rows} airflow CPU/GPU probe max error={error:F6}");
+                    if(!(error<=0.009f)) throw new Exception("CPU/GPU airflow disagree by " + error);
+                    float imageError=0;
+                    for(int y=0;y<grid.Rows;y++)
+                    for(int x=0;x<grid.Columns;x++)
+                    {
+                        float delta=Mathf.Abs(preview.SpeedAt(x,y)-grid.SpeedAt(x,y));
+                        if(!(delta<0.009f)) throw new Exception($"Airflow preview mismatch at {grid.Columns} ({x},{y}): {delta}");
+                        imageError=Mathf.Max(imageError,delta);
+                    }
+                    Debug.Log($"[ReAtmoTest] {grid.Columns}x{grid.Rows} airflow CPU/GPU probe max error={error:F6} image max error={imageError:F6} packed={packed}");
+                    if(packed && quality==2 && Environment.GetEnvironmentVariable("REATMO_TEST_ONLY")=="airflow")
+                    {
+                        var image = new Texture2D(preview.Columns,preview.Rows,TextureFormat.RGB24,false);
+                        try
+                        {
+                            const int stepInterval=18;
+                            for(int frame=0; frame<6; frame++)
+                            {
+                                if(frame>0)
+                                {
+                                    gpu.Advance(stepInterval,true);
+                                    AsyncGPUReadback.WaitAllRequests();
+                                    if(gpu.Failed || gpu.ReadySteps!=steps+frame*stepInterval)
+                                        throw new Exception("Airflow preview motion readback failed");
+                                }
+                                preview.Paint();
+                                image.SetPixels32(preview.Pixels);
+                                image.Apply(false,false);
+                                File.WriteAllBytes(Path.Combine(outDir,$"airflow-preview-{frame:D2}.png"),image.EncodeToPNG());
+                            }
+                        }
+                        finally { UnityEngine.Object.DestroyImmediate(image); }
+                    }
                 }
             }
         }
