@@ -74,6 +74,7 @@ namespace ReAtmo.Rendering
             pv.Storm=null; pv.StormLayer=null; pv.RainMap=null;
             pv.AirOptics=pv.AirOpticsClimate=Vector4.zero;
             pv.RadiationFog=0;
+            pv.FogBow=0;
             pv.SnowSurface=pv.SnowExclusion=Vector4.zero;
             pv.RadiusKm = (float)(a.RadiusM / 1000.0);
             pv.Aurora = a.AtmosphereHeightM>0 || a.HasAtmosphere ? Aurora.For(a.Body) : default(Aurora);
@@ -101,12 +102,12 @@ namespace ReAtmo.Rendering
         private static void CollectMenu(RenderContext rc, Entry e)
         {
             Camera cam = rc.Camera;
+            bool drawFlat = FeatureRegistry.Get<FlatCloudFeature>().CanDraw;
             foreach (MenuPlanet mp in MenuScene.Planets)
             {
                 if (mp.Renderer == null) continue;
                 PlanetAssets a = PlanetAssetCache.Get(mp.BodyName, mp.RadiusM, mp.AtmosphereHeightM);
                 if (a == null) continue;
-                a.BindSurface(mp.Renderer);
 
                 float radiusUnits = mp.RadiusUnits;
                 if (radiusUnits <= 0f) continue;
@@ -123,9 +124,11 @@ namespace ReAtmo.Rendering
                 if (pv.UseMeshSurface) BindScaledShape(pv, mp.Renderer.sharedMaterial);
                 pv.ApplyBackground = true;
                 pv.Time = Time.time * MenuTimeScale;
-                AddFlatLayers(pv, a.MenuLayers);
-
-                if (PlanetPasses.IsVisible(pv, cam)) e.Views.Add(pv);
+                var layers = drawFlat ? a.MenuLayers : null;
+                if (!PlanetPasses.IsVisible(pv,cam,FlatRadius(pv,layers))) continue;
+                a.BindSurface(mp.Renderer);
+                if (layers != null) AddFlatLayers(pv,layers);
+                e.Views.Add(pv);
             }
         }
 
@@ -135,6 +138,7 @@ namespace ReAtmo.Rendering
             Camera cam = rc.Camera;
             Vector3d camLocal = ScaledSpace.ScaledToLocalSpace(cam.transform.position);
             bool localDrawsMain = ReAtmoScene.LocalPassActive;
+            bool drawFlat = FeatureRegistry.Get<FlatCloudFeature>().CanDraw;
 
             IList<BodyBinding> bodies = BodyRegistry.All;
             for (int i = 0; i < bodies.Count; i++)
@@ -152,8 +156,9 @@ namespace ReAtmo.Rendering
                 pv.ApplyBackground = true;
                 Material surface = b.ScaledRenderer != null ? b.ScaledRenderer.sharedMaterial : null;
                 bool nativeBands = BindScaledShape(pv, surface);
-                if (!nativeBands || !UseNativeBands(a.Config)) AddFlatLayers(pv, a.MenuLayers);
-                if (!PlanetPasses.IsVisible(pv, cam)) continue;
+                var layers = drawFlat && (!nativeBands || !UseNativeBands(a.Config)) ? a.MenuLayers : null;
+                if (!PlanetPasses.IsVisible(pv,cam,FlatRadius(pv,layers))) continue;
+                if (layers != null) AddFlatLayers(pv,layers);
 
                 pv.UseMeshSurface = UsesMirageScaledSurface(b.ScaledRenderer, cam);
                 pv.UseDepth = pv.UseMeshSurface;
@@ -178,6 +183,14 @@ namespace ReAtmo.Rendering
                 }
                 e.Views.Add(pv);
             }
+        }
+
+        private static float FlatRadius(PlanetView pv,List<FlatCloudLayer> layers)
+        {
+            float radius = 0;
+            if (layers != null)
+                foreach (FlatCloudLayer layer in layers) radius = Mathf.Max(radius,pv.RadiusKm+layer.AltitudeKm);
+            return radius;
         }
 
         private static bool UseNativeBands(Config.BodyConfig config)

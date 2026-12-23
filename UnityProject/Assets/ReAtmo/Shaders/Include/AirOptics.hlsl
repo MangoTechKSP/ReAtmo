@@ -1,5 +1,6 @@
 float4 _RE_Air;      // surface heating, condensation, aerosols, rainbow
 float _RE_RadiationFog;
+float _RE_FogBow;    // gain weighted by the liquid fraction of the fog
 float4 _RE_Climate;  // time, altitude, evaporated moisture, refraction enabled
 
 bool RainPath(PlanetRay ray,float ceiling,float range,out float start,out float end)
@@ -97,19 +98,9 @@ float3 RainbowSpectrum(float cosine)
     return spectrum*(primary ? 1.0 : 0.24);
 }
 
-float3 RainBow(FullscreenVaryings i,PlanetRay ray,float cosine,float depth,float distance)
+float BowVisibility(FullscreenVaryings i,PlanetRay ray,float distance)
 {
-    UNITY_BRANCH if(depth<=0.013) return 0;
-    float3 offset=ray.dir*distance;
-    float3 drop=ray.origin+offset;
-    float radius=length(drop);
-    float solar=dot(drop,_RA_SunDir.xyz)/radius;
-    float sunlit=PlanetShadow(radius,solar);
-    UNITY_BRANCH if(sunlit<=0) return 0;
-    sunlit*=CloudBeam(drop,radius)*TerrainLight(offset,radius-_RA_Radii.x);
-    UNITY_BRANCH if(sunlit<=0.001) return 0;
-
-    // Use the cloud moment as a depth test, so a cloud behind the rain
+    // Use the cloud moment as a depth test, so a cloud behind the droplets
     // can supply a dark background without attenuating the bow.
     float visibility=1;
     UNITY_BRANCH if(_RV_Enable.x>0.5)
@@ -126,6 +117,22 @@ float3 RainBow(FullscreenVaryings i,PlanetRay ray,float cosine,float depth,float
             }
         }
     }
+    return visibility;
+}
+
+float3 RainBow(FullscreenVaryings i,PlanetRay ray,float cosine,float depth,float distance)
+{
+    UNITY_BRANCH if(depth<=0.013) return 0;
+    float3 offset=ray.dir*distance;
+    float3 drop=ray.origin+offset;
+    float radius=length(drop);
+    float solar=dot(drop,_RA_SunDir.xyz)/radius;
+    float sunlit=PlanetShadow(radius,solar);
+    UNITY_BRANCH if(sunlit<=0) return 0;
+    sunlit*=CloudBeam(drop,radius)*TerrainLight(offset,radius-_RA_Radii.x);
+    UNITY_BRANCH if(sunlit<=0.001) return 0;
+
+    float visibility=BowVisibility(i,ray,distance);
     float3 direct=_RA_Sun.rgb*TransmittanceToTop(radius,solar)*sunlit;
     float midHeight=length(ray.origin+0.5*offset)-_RA_Radii.x;
     float3 view=exp(-SampleMedium(midHeight).ext*distance);
@@ -141,6 +148,56 @@ float LowLayerPath(float distance,float altitude,float elevation,float radius,fl
     return distance*dot(exp(-h/scale),float4(0.17393,0.32607,0.32607,0.17393));
 }
 
+// Small droplets broaden the primary caustic until its colours overlap.
+// Use cosine space so only rays within the broad rim need any lighting work.
+float3 FogBowLight(FullscreenVaryings i,PlanetRay ray,float distance,float altitude,float elevation,
+    float solar,float fogDepth,float extinction,float scale,float aerosolDepth)
+{
+    bool lunar=solar < -0.045 && _RA_Reflected.w>0;
+    float3 light=lunar ? _RA_Reflected.rgb : _RA_Sun.rgb;
+    float3 toward=lunar ? _RA_Reflector.xyz : _RA_SunDir.xyz;
+    float band=(0.78801+dot(ray.dir,toward))/0.045;
+    UNITY_BRANCH if(abs(band)>=2.0 || max(light.r,max(light.g,light.b))<=0) return 0;
+
+    // On steep sky rays the first quadrature node can already be above
+    // the fog. Blend towards the exponential column once its far end
+    // is negligible. Keep the depth-clipped integral for shorter paths.
+    float rise=distance*elevation/scale;
+    UNITY_BRANCH if(rise>6)
+    {
+        float column=extinction*scale*exp(-altitude/scale)/max(elevation,1e-5);
+        fogDepth=lerp(fogDepth,column,smoothstep(6,18,rise));
+    }
+    UNITY_BRANCH if(fogDepth<=0.0001) return 0;
+    // A representative scattering point within both the visible segment
+    // and one mean free path. Downward rays enter the denser air later.
+    float travel=min(distance*0.5,rcp(extinction));
+    if(elevation>0) travel=min(travel,scale/max(elevation,1e-5));
+    else if(elevation<0) travel=max(travel,distance-scale/max(-elevation,1e-5));
+    float3 offset=ray.dir*travel;
+    float3 drop=ray.origin+offset;
+    float radius=length(drop);
+    float mu=dot(drop,toward)/radius;
+    float sunlit=PlanetShadow(radius,mu);
+    UNITY_BRANCH if(sunlit<=0) return 0;
+    // The terrain and shaft maps are projected along sunlight only.
+    UNITY_BRANCH if(!lunar) sunlit*=CloudBeam(drop,radius)*TerrainLight(offset,radius-_RA_Radii.x);
+    UNITY_BRANCH if(sunlit<=0.001) return 0;
+    float visibility=BowVisibility(i,ray,travel);
+    UNITY_BRANCH if(visibility<=0) return 0;
+
+    float3 beam=light*TransmittanceToTop(radius,mu);
+    float midHeight=length(ray.origin+0.5*offset)-_RA_Radii.x;
+    float3 air=exp(-SampleMedium(midHeight).ext*travel);
+    // Direct illumination is lost in thick fog. The diffuse component
+    // remains in the ordinary haze pass and does not form a bow.
+    float incoming=extinction*scale*exp(-max(0,radius-_RA_Radii.x)/scale)/max(0.05,mu);
+    float single=(1-exp(-fogDepth))*exp(-incoming-0.38*fogDepth-0.5*aerosolDepth);
+    float rim=exp(-band*band)*(1-smoothstep(1.45,2.0,abs(band)));
+    float3 tint=1+band*float3(0.115,0.005,-0.115);
+    return tint*beam*air*(0.075*_RE_FogBow*single*rim*visibility*sunlit);
+}
+
 void ApplyAirOptics(FullscreenVaryings i,PlanetRay ray,float3 up,float daylight,float altitude,
     float2 rainDepth,inout float3 scene,inout float3 lum,inout float3 trans)
 {
@@ -154,11 +211,21 @@ void ApplyAirOptics(FullscreenVaryings i,PlanetRay ray,float3 up,float daylight,
     // was still fully exposed at night, outlining the entire sea horizon.
     if(_RE_Air.z>0 || condensate>0 || _RE_RadiationFog>0)
     {
-        float fog=LowLayerPath(distance,altitude,elevation,_RA_Radii.x,0.14+_RE_Climate.z*0.30);
-        float haze=LowLayerPath(distance,altitude,elevation,_RA_Radii.x,0.78);
-        float depth=(condensate*0.135*fog+aerosols*0.079*haze)*(1-smoothstep(6,9,altitude));
-        if (_RE_RadiationFog>0 && altitude<1.5)
-            depth += _RE_RadiationFog * 0.81 * LowLayerPath(distance,altitude,elevation,_RA_Radii.x,0.079);
+        float fade=1-smoothstep(6,9,altitude);
+        float scale=0.14+_RE_Climate.z*0.30;
+        float fog=0,haze=0;
+        UNITY_BRANCH if(condensate>0 && fade>0)
+            fog=LowLayerPath(distance,altitude,elevation,_RA_Radii.x,scale);
+        UNITY_BRANCH if(aerosols>0 && fade>0)
+            haze=LowLayerPath(distance,altitude,elevation,_RA_Radii.x,0.78);
+        float mist=condensate*0.135*fog;
+        float dust=aerosols*0.079*haze;
+        float depth=(mist+dust)*fade;
+        float ground=altitude<1.5 ? _RE_RadiationFog*0.81 : 0;
+        float groundDepth=0;
+        UNITY_BRANCH if(ground>0)
+            groundDepth=ground*LowLayerPath(distance,altitude,elevation,_RA_Radii.x,0.079);
+        depth+=groundDepth;
         float3 filter=exp(-depth*float3(0.93,1.0,1.07));
         float solar=dot(up,_RA_SunDir.xyz);
         float twilight=smoothstep(-0.155,0.028,solar);
@@ -168,6 +235,13 @@ void ApplyAirOptics(FullscreenVaryings i,PlanetRay ray,float3 up,float daylight,
         // Keep some of the actual sky radiance for the forward lobe.
         lum=lum*filter+(scatter+min(lum,0.16)*0.29)*(1-filter);
         trans*=filter;
+        float liquid=condensate*0.135*fade;
+        UNITY_BRANCH if(_RE_FogBow>0 && liquid+ground>0)
+        {
+            float height=(liquid*scale+ground*0.079)/(liquid+ground);
+            lum+=FogBowLight(i,ray,distance,altitude,elevation,solar,mist*fade+groundDepth,
+                liquid+ground,height,dust*fade);
+        }
     }
 
     // Range-limited bending in the heated boundary layer. n-1 decreases

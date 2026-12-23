@@ -58,9 +58,11 @@ namespace ReAtmo.RenderCore
         }
 
         /// <summary>Whether any part of the planet (with its atmosphere and clouds) can be on screen and is big enough to matter.</summary>
-        public static bool IsVisible(PlanetView pv, Camera cam)
+        public static bool IsVisible(PlanetView pv, Camera cam) => IsVisible(pv,cam,0);
+
+        public static bool IsVisible(PlanetView pv, Camera cam, float flatCloudRadius)
         {
-            float outer = pv.OuterRadiusKm;
+            float outer = Mathf.Max(pv.OuterRadiusKm,flatCloudRadius);
             Vector3 projected = pv.AtmosphereFrame.MultiplyVector(pv.CameraPosKm);
             float dist = pv.CameraPosKm.magnitude;
             if (projected.magnitude <= outer) return true;
@@ -346,6 +348,7 @@ namespace ReAtmo.RenderCore
                 }
                 block.SetVector("_RE_Air",pv.AirOptics);
                 block.SetFloat("_RE_RadiationFog",pv.RadiationFog);
+                block.SetFloat("_RE_FogBow",pv.FogBow);
                 block.SetVector("_RE_Snow",pv.SnowSurface);
                 block.SetVector("_RE_SnowExclusion",pv.SnowExclusion);
                 block.SetVector("_RE_Climate",pv.AirOpticsClimate);

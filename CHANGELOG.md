@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.3.2
+
+- Add optional fog bows from illuminated near-surface fog, with a broad white band and faint spectral fringes.
+- Cull off-screen planets before collecting their flat cloud draw lists.
+
 ## 1.3.1
 
 - Reuse camera render contexts, share camera uniforms within each injection point, and reuse the camera scan array.
