@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.3.34
+
+- Keep the wind tunnel layout stable while the preview first loads, changes precision, or closes. Update the airflow preview and its force estimate during repaint, and localize the preparation state.
+
 ## 1.3.33
 
 - Stream interior cells in the CPU airflow solver using precomputed neighbour offsets. Preserve the inlet, outflow, obstacle bounce-back and three grid precisions.
