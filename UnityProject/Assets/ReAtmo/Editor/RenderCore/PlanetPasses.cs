@@ -418,12 +418,91 @@ namespace ReAtmo.RenderCore
             cb.DrawProcedural(Matrix4x4.identity, material, 0, MeshTopology.Triangles, 3, 1, block);
         }
 
+        // One command buffer and camera per run. The first draw keeps its ordinary
+        // CurrentActive source. Only after it binds CameraTarget can a copy be shared.
+        internal struct SceneCopyRun
+        {
+            readonly bool enabled;
+            bool primed, held, allocated;
+            float left, right;
+            internal int CopyCount { get; private set; }
+
+            internal SceneCopyRun(Camera cam, PassSettings s, int count) : this()
+            {
+                if (count < 3 || !s.ScissorDistantBodies || !s.ExactComposite) return;
+                RenderTexture target = cam.targetTexture;
+                enabled = (!cam.allowMSAA || QualitySettings.antiAliasing <= 1) &&
+                    (target == null || target.antiAliasing == 1);
+            }
+
+            // Exclude shifted scene reads in ApplyEnvironment and all subsequent
+            // writes that could escape the main atmosphere scissor.
+            internal bool Eligible(PlanetView pv, Camera cam, PassSettings s)
+            {
+                return enabled && !pv.CloudBuffer && pv.Storm == null && pv.RainMap == null &&
+                    pv.Surface.Equals(Vector4.zero) && pv.Weather.Equals(Vector4.zero) &&
+                    pv.AirOptics.Equals(Vector4.zero) && pv.AirOpticsClimate.w == 0 &&
+                    pv.RadiationFog == 0 && pv.FogBow == 0 && !pv.MoonBow && pv.Season.y == 0 &&
+                    pv.Lens.x == 0 && pv.WashCount == 0 && pv.TornadoOrigin.w == 0 &&
+                    (pv.FlightTrails == null || pv.FlightTrails.Count == 0) &&
+                    pv.Aurora.SkipDraw(pv, cam, s, out _);
+            }
+
+            internal void Capture(CommandBuffer cb, bool hdr, bool eligible, Rect clip)
+            {
+                // Point samples at LOD 0 preserve X under either vertical flip.
+                // Include every write since the last copy, even for an A,B,A sequence.
+                if (held && (clip.xMax + 2 <= left || clip.xMin >= right + 2))
+                {
+                    left = Mathf.Min(left, clip.xMin);
+                    right = Mathf.Max(right, clip.xMax);
+                    return;
+                }
+
+                int copy = ShaderIds.SceneCopy;
+                if (!allocated)
+                {
+                    cb.GetTemporaryRT(copy, -1, -1, 0, FilterMode.Point,
+                        hdr ? RenderTextureFormat.DefaultHDR : RenderTextureFormat.Default);
+                    allocated = true;
+                }
+                cb.Blit(BuiltinRenderTextureType.CurrentActive, copy);
+                CopyCount++;
+                held = eligible && primed;
+                primed = eligible;
+                left = clip.xMin;
+                right = clip.xMax;
+            }
+
+            internal void FinishDraw(CommandBuffer cb)
+            {
+                if (held) return;
+                cb.ReleaseTemporaryRT(ShaderIds.SceneCopy);
+                allocated = false;
+            }
+
+            internal void Close(CommandBuffer cb)
+            {
+                if (allocated) cb.ReleaseTemporaryRT(ShaderIds.SceneCopy);
+                primed = held = allocated = false;
+            }
+        }
+
         public static void DrawAtmosphere(CommandBuffer cb, Material material, PlanetView pv, Camera cam, PassSettings s,
             Material trails = null)
+        {
+            var run = default(SceneCopyRun);
+            try { DrawAtmosphere(cb, material, pv, cam, s, trails, ref run); }
+            finally { run.Close(cb); }
+        }
+
+        internal static void DrawAtmosphere(CommandBuffer cb, Material material, PlanetView pv, Camera cam, PassSettings s,
+            Material trails, ref SceneCopyRun run)
         {
             if (material == null) return;
             if (!pv.HasAtmosphere)
             {
+                run.Close(cb);
                 // RSS giants may be handled by the stock atmosphere. Leave
                 // that atmosphere alone and add only the magnetic emission.
                 if (pv.Aurora.Top>0 && s.AuroraGain>0)
@@ -434,6 +513,10 @@ namespace ReAtmo.RenderCore
                 return;
             }
 
+            Rect clip = default(Rect);
+            bool clipped = s.ExactComposite && s.ScissorDistantBodies && TryGetScissor(pv, cam, out clip);
+            bool eligible = clipped && run.Eligible(pv, cam, s);
+            if (!eligible) run.Close(cb);
             FillCommon(pv, cam, s);
 
             // Volumetric clouds rendered earlier in this frame are placed inside the air by this pass.
@@ -492,10 +575,7 @@ namespace ReAtmo.RenderCore
                         block.SetTexture("_RE_Ripples",pv.Ripples);
                     }
                 }
-                int copy = ShaderIds.SceneCopy;
-                cb.GetTemporaryRT(copy, -1, -1, 0, FilterMode.Point,
-                    s.HdrTarget ? RenderTextureFormat.DefaultHDR : RenderTextureFormat.Default);
-                cb.Blit(BuiltinRenderTextureType.CurrentActive, copy);
+                run.Capture(cb, s.HdrTarget, eligible, clip);
                 bool reflect=pv.Surface.x>0 || (pv.UseDepth && (pv.Surface.y>0.01f || pv.RainMap!=null));
                 bool nearWater=!s.DisableSeaReflections && !pv.BelowWater && pv.Surface.x>0 && pv.OceanOrigin.z> -8 && pv.OceanOrigin.z<205;
                 block.SetFloat("_RE_SceneReflection", nearWater ? 1 : 0);
@@ -545,12 +625,12 @@ namespace ReAtmo.RenderCore
                     cb.SetGlobalTexture(skyMap,skyMap);
                 }
                 cb.SetRenderTarget(BuiltinRenderTextureType.CameraTarget);
-                bool bounded = BeginScissor(cb, pv, cam, s);
+                if (clipped) cb.EnableScissorRect(clip);
                 cb.DrawProcedural(Matrix4x4.identity, material, 0, MeshTopology.Triangles, 3, 1, block);
-                if (bounded) cb.DisableScissorRect();
+                if (clipped) cb.DisableScissorRect();
                 if(nearWater) cb.ReleaseTemporaryRT(mirrorMap);
                 if(reflect) cb.ReleaseTemporaryRT(skyMap);
-                cb.ReleaseTemporaryRT(copy);
+                run.FinishDraw(cb);
                 if(pv.BelowWater)
                 {
                     if(pv.CloudBuffer) VolumeCloudPass.ReleaseBuffers(cb,pv);

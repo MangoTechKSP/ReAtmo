@@ -102,6 +102,7 @@ namespace ReAtmo.EditorTools
                     TestScaledOcclusion();
                     OrbitViews("orbit-mask");
                 }
+                else if (only == "scene-copy") TestSceneCopyReuse();
                 else if (only == "scaled-scissor") TestScaledScissor();
                 else if (only == "cloud-decks") CloudDeckViews();
                 else if (only == "cloud-density") CloudDensityViews();
@@ -298,6 +299,179 @@ namespace ReAtmo.EditorTools
         }
 
         // ------------------------------------------------------------------ orbit: world units of 6 km, like scaled space
+
+        private static void TestSceneCopyReuse()
+        {
+            const int width = 481, height = 271;
+            var api = SystemInfo.graphicsDeviceType;
+            if (api != GraphicsDeviceType.Direct3D11 && api != GraphicsDeviceType.Vulkan)
+                throw new Exception("Scene-copy fixture requires Direct3D11 or Vulkan");
+
+            var cam = NewCamera(0.3f, 10000);
+            cam.fieldOfView = 47;
+            cam.depthTextureMode = DepthTextureMode.None;
+            var backdrop = new Texture2D(4, 4, TextureFormat.RGBA32, false, true) { filterMode = FilterMode.Point };
+            garbage.Add(backdrop);
+            for (int y = 0; y < 4; y++)
+            for (int x = 0; x < 4; x++)
+                backdrop.SetPixel(x, y, new Color(0.06f + 0.065f * x, 0.025f + 0.085f * y, 0.16f + 0.03f * x * y));
+            backdrop.Apply(false);
+
+            PlanetView Body(string name, float x, float y)
+            {
+                return new PlanetView
+                {
+                    Name = name, RadiusKm = medium.GroundRadius, UnitsToKm = 6,
+                    CameraPosKm = -new Vector3(x, y, 1).normalized * (35 * medium.GroundRadius),
+                    Medium = medium, Luts = luts, ApplyBackground = true, UseDepth = false,
+                    SunDir = new Vector3(-0.4f, 0.55f, -0.73f).normalized
+                };
+            }
+
+            var a = Body("A", -0.56f, -0.16f);
+            var b = Body("B", -0.18f, 0.14f);
+            var c = Body("C", 0.19f, -0.19f);
+            var d = Body("D", 0.55f, 0.21f);
+            var barrier = Body("Ineligible C", 0.19f, -0.19f);
+            barrier.FogBow = 1; // Eligible for scissoring, excluded from reuse even in dry air.
+            int preboundTarget = Shader.PropertyToID("_RE_Test_Prebound");
+
+            void Pair(string name, PlanetView[] views, int expectedCopies, bool hdr = false,
+                bool flip = false, bool prebound = false)
+            {
+                if (hdr && !SystemInfo.SupportsRenderTextureFormat(RenderTextureFormat.ARGBHalf))
+                    throw new Exception("Scene-copy HDR fixture requires ARGBHalf");
+                int stride = hdr ? 8 : 4;
+                var rt = new RenderTexture(width, height, 24,
+                    hdr ? RenderTextureFormat.ARGBHalf : RenderTextureFormat.ARGB32, RenderTextureReadWrite.Linear);
+                var pixels = new Texture2D(width, height, hdr ? TextureFormat.RGBAHalf : TextureFormat.RGBA32, false, true);
+                var previous = RenderTexture.active;
+                try
+                {
+                    rt.Create();
+                    cam.targetTexture = rt;
+                    cam.allowHDR = hdr;
+                    PassSettings settings = Settings();
+                    settings.ExactComposite = true;
+                    settings.ScissorDistantBodies = true;
+                    settings.GammaTarget = false;
+                    settings.HdrTarget = hdr;
+                    settings.FlipRays = settings.FlipCopy = flip;
+                    settings.AuroraGain = 0;
+                    var stripes = new List<Rect>();
+                    foreach (PlanetView view in views)
+                    {
+                        if (!PlanetPasses.IsVisible(view, cam) ||
+                            !PlanetPasses.TryGetScissor(view, cam, out Rect clip) || clip.width <= 0 ||
+                            clip.height <= 0 || clip.width * clip.height >= width * height * 0.3f)
+                            throw new Exception("Invalid scene-copy test scissor for " + view.Name);
+                        foreach (Rect prior in stripes)
+                            if (!prior.Equals(clip) && prior.xMin < clip.xMax + 2 && clip.xMin < prior.xMax + 2)
+                                throw new Exception("Distinct scene-copy stripes must be horizontally disjoint");
+                        stripes.Add(clip);
+                    }
+
+                    byte[] Capture(bool batched, bool drawBodies, bool prebind, string label = null)
+                    {
+                        var cb = new CommandBuffer { name = "ReAtmo scene-copy test" };
+                        try
+                        {
+                            cb.Blit(backdrop, BuiltinRenderTextureType.CameraTarget);
+                            if (prebind)
+                            {
+                                cb.GetTemporaryRT(preboundTarget, width, height, 0, FilterMode.Point,
+                                    hdr ? RenderTextureFormat.ARGBHalf : RenderTextureFormat.ARGB32);
+                                cb.SetRenderTarget(preboundTarget);
+                                cb.ClearRenderTarget(false, true, new Color(0.71f, 0.14f, 0.37f));
+                            }
+                            PlanetPasses.SetCamera(cb, cam, settings);
+                            if (drawBodies && batched)
+                            {
+                                var run = new PlanetPasses.SceneCopyRun(cam, settings, views.Length);
+                                try
+                                {
+                                    foreach (PlanetView view in views)
+                                        PlanetPasses.DrawAtmosphere(cb, atmoMaterial, view, cam, settings, null, ref run);
+                                }
+                                finally { run.Close(cb); }
+                                if (run.CopyCount != expectedCopies)
+                                    throw new Exception($"{name}: expected {expectedCopies} scene copies, recorded {run.CopyCount}");
+                            }
+                            else if (drawBodies)
+                            {
+                                foreach (PlanetView view in views)
+                                    PlanetPasses.DrawAtmosphere(cb, atmoMaterial, view, cam, settings);
+                            }
+                            if (prebind) cb.ReleaseTemporaryRT(preboundTarget);
+
+                            cam.AddCommandBuffer(CameraEvent.BeforeForwardAlpha, cb);
+                            cam.Render();
+                            RenderTexture.active = rt;
+                            pixels.ReadPixels(new Rect(0, 0, width, height), 0, 0, false);
+                            byte[] data = pixels.GetRawTextureData<byte>().ToArray();
+                            RenderTexture.active = previous;
+                            if (data.Length != width * height * stride) throw new Exception("Wrong scene-copy readback size");
+                            if (label != null)
+                            {
+                                string file = "scene-copy-" + name + "-" + label;
+                                File.WriteAllBytes(Path.Combine(outDir, file + (hdr ? ".rgba16f" : ".rgba8")), data);
+                                SaveRT(rt, file + (hdr ? "-hdr" : "") + ".png", 1);
+                            }
+                            return data;
+                        }
+                        finally
+                        {
+                            cam.RemoveCommandBuffer(CameraEvent.BeforeForwardAlpha, cb);
+                            cb.Release();
+                        }
+                    }
+
+                    int ChangedPixels(byte[] first, byte[] second, Rect stripe)
+                    {
+                        int count = 0;
+                        for (int y = 0; y < height; y++)
+                        for (int x = (int)stripe.xMin; x < (int)stripe.xMax; x++)
+                        {
+                            int start = (y * width + x) * stride;
+                            int rgbEnd = start + (hdr ? 6 : 3);
+                            for (int i = start; i < rgbEnd; i++)
+                            {
+                                if (first[i] == second[i]) continue;
+                                count++;
+                                break;
+                            }
+                        }
+                        return count;
+                    }
+
+                    byte[] clear = Capture(false, false, false);
+                    byte[] standalone = Capture(false, true, prebound, "standalone");
+                    byte[] batch = Capture(true, true, prebound, "batch");
+                    foreach (Rect stripe in stripes)
+                        if (ChangedPixels(clear, standalone, stripe) < 24)
+                            throw new Exception(name + ": atmosphere stripe did not visibly render");
+                    if (prebound && ChangedPixels(Capture(false, true, false), standalone, stripes[0]) < 24)
+                        throw new Exception(name + ": prebound target was not distinguishable from CameraTarget");
+                    for (int i = 0; i < standalone.Length; i++)
+                        if (standalone[i] != batch[i])
+                            throw new Exception($"{name}: raw byte {i} differs ({standalone[i]} != {batch[i]})");
+                    Debug.Log($"[ReAtmoTest] scene-copy {name}: {expectedCopies} copies, exact raw match");
+                }
+                finally
+                {
+                    RenderTexture.active = previous;
+                    cam.targetTexture = null;
+                    UnityEngine.Object.DestroyImmediate(pixels);
+                    rt.Release();
+                    UnityEngine.Object.DestroyImmediate(rt);
+                }
+            }
+
+            Pair("disjoint-prebound", new[] { a, b, c, d }, 2, prebound: true);
+            Pair("overlapping-hdr-flipped", new[] { a, b, c, b }, 3, hdr: true, flip: true);
+            Pair("barrier", new[] { a, b, barrier, d }, 4);
+            Pair("two-body-fallback", new[] { a, b }, 2);
+        }
 
         private static void TestScaledScissor()
         {

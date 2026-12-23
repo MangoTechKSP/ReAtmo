@@ -158,38 +158,43 @@ namespace ReAtmo.Atmosphere
             PassSettings s = BuildSettings(rc.Camera);
             s.ScissorDistantBodies = rc.Kind == CameraKind.Menu || rc.Kind == CameraKind.Scaled;
             CommandBuffer cb = null;
-            for (int i = 0; i < views.Count; i++)
+            var run = new PlanetPasses.SceneCopyRun(rc.Camera, s, views.Count);
+            try
             {
-                PlanetView pv = views[i];
-                if (!pv.HasAtmosphere && (pv.Aurora.Top<=0 || s.AuroraGain<=0)) continue;
-                if (pv.HasAtmosphere && pv.Name == "Earth" && reportedEarthCameras.Add(rc.Kind))
+                for (int i = 0; i < views.Count; i++)
                 {
-                    string depth = pv.UseMeshSurface ? "Mirage surface" : pv.UseDepth ? "camera" : "sphere";
-                    Log.Info($"Earth scattering on '{rc.Camera.name}': {rc.Kind}, path={rc.Camera.actualRenderingPath}, " +
-                        $"HDR={s.HdrTarget}, exact={s.ExactComposite}, depth={depth}, background={pv.ApplyBackground}, " +
-                        $"radius={pv.RadiusKm:F1} km, height={pv.Medium.Height:F1} km");
-                }
-                if (pv.UseDepth) rc.RequireDepth();
-                if (cb == null) cb = rc.CameraBuffer(InjectionPoint.AfterOpaque, s);
-                bool localOcean = (rc.Kind == CameraKind.Local || rc.Kind == CameraKind.LocalFar) &&
-                    pv.Surface.x > 0 && pv.OceanOrigin.w > 0 && pv.UseDepth && material.shader.isSupported;
-                PassSettings current = s;
-                if (localOcean)
-                {
-                    // The approximate atmosphere compositor itself remains
-                    // selectable. A local ocean needs depth and scene color.
-                    current.ExactComposite = true;
-                    rc.Hook.ExposeSeabed(pv.OceanOrigin.z);
-                }
-                PlanetPasses.DrawAtmosphere(cb, material, pv, rc.Camera, current, trailMaterial);
-                PlanetPasses.DrawTornado(cb, tornadoMaterial, pv, rc.Camera, current);
-                if (rc.Kind == CameraKind.Local && pv.PlasmaCenter.w > 0 && plasmaMaterial != null && plasmaMaterial.shader.isSupported)
-                {
-                    stockEntry.Suppress();
-                    lastPlasmaFrame = Time.frameCount;
-                    PlanetPasses.DrawPlasma(cb, plasmaMaterial, pv, rc.Camera, s);
+                    PlanetView pv = views[i];
+                    if (!pv.HasAtmosphere && (pv.Aurora.Top<=0 || s.AuroraGain<=0)) continue;
+                    if (pv.HasAtmosphere && pv.Name == "Earth" && reportedEarthCameras.Add(rc.Kind))
+                    {
+                        string depth = pv.UseMeshSurface ? "Mirage surface" : pv.UseDepth ? "camera" : "sphere";
+                        Log.Info($"Earth scattering on '{rc.Camera.name}': {rc.Kind}, path={rc.Camera.actualRenderingPath}, " +
+                            $"HDR={s.HdrTarget}, exact={s.ExactComposite}, depth={depth}, background={pv.ApplyBackground}, " +
+                            $"radius={pv.RadiusKm:F1} km, height={pv.Medium.Height:F1} km");
+                    }
+                    if (pv.UseDepth) rc.RequireDepth();
+                    if (cb == null) cb = rc.CameraBuffer(InjectionPoint.AfterOpaque, s);
+                    bool localOcean = (rc.Kind == CameraKind.Local || rc.Kind == CameraKind.LocalFar) &&
+                        pv.Surface.x > 0 && pv.OceanOrigin.w > 0 && pv.UseDepth && material.shader.isSupported;
+                    PassSettings current = s;
+                    if (localOcean)
+                    {
+                        // The approximate atmosphere compositor itself remains
+                        // selectable. A local ocean needs depth and scene color.
+                        current.ExactComposite = true;
+                        rc.Hook.ExposeSeabed(pv.OceanOrigin.z);
+                    }
+                    PlanetPasses.DrawAtmosphere(cb, material, pv, rc.Camera, current, trailMaterial, ref run);
+                    PlanetPasses.DrawTornado(cb, tornadoMaterial, pv, rc.Camera, current);
+                    if (rc.Kind == CameraKind.Local && pv.PlasmaCenter.w > 0 && plasmaMaterial != null && plasmaMaterial.shader.isSupported)
+                    {
+                        stockEntry.Suppress();
+                        lastPlasmaFrame = Time.frameCount;
+                        PlanetPasses.DrawPlasma(cb, plasmaMaterial, pv, rc.Camera, s);
+                    }
                 }
             }
+            finally { run.Close(cb); }
         }
     }
 }
