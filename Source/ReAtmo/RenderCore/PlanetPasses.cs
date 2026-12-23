@@ -107,15 +107,15 @@ namespace ReAtmo.RenderCore
             if (pv.HasAtmosphere) pv.Luts.Apply(block);
             else AtmosphereLuts.ApplyVacuum(block);
 
-            block.SetInt("_RA_MaskCount",pv.ForegroundCount);
+            block.SetInt(ShaderIds.MaskCount,pv.ForegroundCount);
             if (pv.ForegroundCount>0) block.SetVectorArray("_RA_Masks",pv.Foreground);
-            block.SetMatrix("_RA_AtmosphereFrame", pv.AtmosphereFrame);
-            block.SetVector("_RA_SkyExposure", new Vector4(medium.SkyGain, medium.HdrSkyGain,
+            block.SetMatrix(ShaderIds.AtmosphereFrame, pv.AtmosphereFrame);
+            block.SetVector(ShaderIds.SkyExposure, new Vector4(medium.SkyGain, medium.HdrSkyGain,
                 pv.RestoreMenuDaylight ? 1f : 0f, 0f));
             block.SetVector(ShaderIds.CamPos, pv.AtmosphereFrame.MultiplyVector(pv.CameraPosKm));
             block.SetVector(ShaderIds.SunDir, pv.AtmosphereFrame.MultiplyVector(pv.SunDir).normalized);
             block.SetVector(ShaderIds.Sun, new Vector4(pv.SunColor.r, pv.SunColor.g, pv.SunColor.b, s.Exposure));
-            block.SetFloat("_RA_DropletOptics", s.DisableDropletOptics ? 0 : 1);
+            block.SetFloat(ShaderIds.DropletOptics, s.DisableDropletOptics ? 0 : 1);
             if (pv.ReflectedLight.w > 0)
             {
                 Vector3 reflector = pv.AtmosphereFrame.MultiplyVector(pv.ReflectorDirection).normalized;
@@ -228,10 +228,11 @@ namespace ReAtmo.RenderCore
             if (material == null || pv.Clouds.Count == 0) return;
 
             SortLayers(pv, pv.CameraPosKm.magnitude - pv.RadiusKm);
+            // DrawProcedural snapshots each layer. The planet and camera stay fixed.
+            FillCommon(pv, cam, s);
             bool bounded = BeginScissor(cb, pv, cam, s);
             for (int n = 0; n < scratch.Count; n++)
             {
-                FillCommon(pv, cam, s);
                 FillLayer(pv, scratch[n], s);
                 cb.DrawProcedural(Matrix4x4.identity, material, 0, MeshTopology.Triangles, 3, 1, block);
             }
@@ -251,6 +252,17 @@ namespace ReAtmo.RenderCore
         public static void DrawCloudOcclusion(CommandBuffer cb, Material material, Material volume, PlanetView pv, Camera cam, PassSettings s,
             Vector3 starDirection, float starAngularRadius)
         {
+            // Prepare lazily: all layers can be filtered out. Both passes use the same
+            // star and planet, with separate _RV_ and _RC_ layer properties.
+            bool prepared = false;
+            void PrepareMask()
+            {
+                if (prepared) return;
+                FillCommon(pv, cam, s);
+                block.SetVector(ShaderIds.StarDir, new Vector4(starDirection.x, starDirection.y, starDirection.z, starAngularRadius));
+                prepared = true;
+            }
+
             // The flare must be blocked by the same volumetric deck the camera sees,
             // not by the thin shell that stands in for it at long range.
             if (volume != null && pv.Volumes.Count > 0)
@@ -260,9 +272,8 @@ namespace ReAtmo.RenderCore
                 {
                     VolumeCloudLayer layer = pv.Volumes[n];
                     if (!layer.CoverageReady || layer.Coverage == null) continue;
-                    FillCommon(pv, cam, s);
+                    PrepareMask();
                     VolumeCloudPass.FillLayer(block, pv, layer, vs);
-                    block.SetVector(ShaderIds.StarDir, new Vector4(starDirection.x, starDirection.y, starDirection.z, starAngularRadius));
                     cb.DrawProcedural(Matrix4x4.identity, volume, 4, MeshTopology.Triangles, 3, 1, block);
                 }
             }
@@ -271,9 +282,8 @@ namespace ReAtmo.RenderCore
             {
                 var layer = pv.SunOccluders[n];
                 if (volume != null && pv.Volumes.Count > 0 && layer.VolumeProxy && !pv.FadeVolumeProxies) continue;
-                FillCommon(pv, cam, s);
+                PrepareMask();
                 FillLayer(pv, layer, s);
-                block.SetVector(ShaderIds.StarDir, new Vector4(starDirection.x, starDirection.y, starDirection.z, starAngularRadius));
                 cb.DrawProcedural(Matrix4x4.identity, material, 1, MeshTopology.Triangles, 3, 1, block);
             }
         }
@@ -291,15 +301,15 @@ namespace ReAtmo.RenderCore
         /// <summary>The values that define a layer's large-scale coverage field, independent of any camera.</summary>
         internal static void FillField(MaterialPropertyBlock target, FlatCloudLayer layer, double phase, double time)
         {
-            target.SetFloat("_RC_Jets", layer.Jets);
+            target.SetFloat(ShaderIds.CloudJets, layer.Jets);
             float altitudeKm = layer.AltitudeKm * 6371000f / Mathf.Max(1, layer.ShellRadiusM - layer.AltitudeKm * 1000f);
-            target.SetFloat("_RC_EarthLayerHeight", altitudeKm);
+            target.SetFloat(ShaderIds.CloudEarthLayerHeight, altitudeKm);
             target.SetVector(ShaderIds.CloudNoise, new Vector4(layer.BaseFrequency, layer.DetailFrequency, layer.Warp, layer.Seed));
             target.SetVector(ShaderIds.CloudShape, new Vector4(layer.Bands, layer.Erosion, (float)phase, 0f));
 
             bool hasMap = layer.CoverageMap != null;
             bool surface = layer.SurfaceClimate && layer.SurfaceColor != null && !hasMap;
-            target.SetVector("_RC_Climate", new Vector4(layer.WeatherTypes ? 1 : 0, layer.Cirrus ? 1 : 0,
+            target.SetVector(ShaderIds.CloudClimate, new Vector4(layer.WeatherTypes ? 1 : 0, layer.Cirrus ? 1 : 0,
                 surface ? layer.SurfaceColor.width : 0, layer.AnnualWeather ? 1 : 0));
             if (surface)
             {
@@ -320,13 +330,13 @@ namespace ReAtmo.RenderCore
 
             FillField(block, layer, phase, pv.Time);
             RenderTexture weather = layer.BakedWeather;
-            if (weather != null && weather.IsCreated() && System.Math.Abs(layer.BakedWeatherTime - pv.Time) < 120.0)
-            {
-                block.SetFloat("_RC_WeatherSize", weather.width);
-                block.SetTexture("_RC_WeatherCache", weather);
-            }
+            // Climate.zw gate the optional surface and annual inputs. ShellWeather
+            // has its own gate, which must also switch off after a cached layer.
+            bool cached = weather != null && weather.IsCreated() && System.Math.Abs(layer.BakedWeatherTime - pv.Time) < 120.0;
+            block.SetFloat(ShaderIds.CloudWeatherSize, cached ? weather.width : 0);
+            if (cached) block.SetTexture("_RC_WeatherCache", weather);
             float weight = pv.FadeVolumeProxies && layer.VolumeProxy ? 1f - pv.VolumeWeight : 1f;
-            block.SetFloat("_RC_Weight", weight);
+            block.SetFloat(ShaderIds.CloudWeight, weight);
             block.SetVector(ShaderIds.CloudShell, new Vector4(shell, Mathf.Max(layer.ThicknessKm, 0.01f), Mathf.Clamp01(layer.Coverage), Mathf.Clamp01(layer.Opacity)));
             block.SetVector(ShaderIds.CloudShape, new Vector4(layer.Bands, s.CloudDetail ? layer.Erosion : 0f, (float)phase, s.CloudShadows ? Mathf.Clamp01(layer.ShadowStrength) : 0f));
             block.SetVector(ShaderIds.CloudColor, layer.Tint);
