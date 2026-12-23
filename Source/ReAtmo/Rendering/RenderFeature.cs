@@ -1,3 +1,4 @@
+using ReAtmo.RenderCore;
 using ReAtmo.Settings;
 using UnityEngine;
 using UnityEngine.Rendering;
@@ -47,7 +48,34 @@ namespace ReAtmo.Rendering
         public CameraKind Kind { get { return Hook.Kind; } }
 
         /// <summary>The command buffer for an injection point. It is cleared and refilled every frame.</summary>
-        public CommandBuffer Buffer(InjectionPoint point) { return Hook.GetBuffer(point); }
+        public CommandBuffer Buffer(InjectionPoint point)
+        {
+            // An extension can record arbitrary globals into this buffer.
+            InvalidateCameraState(point);
+            return Hook.GetBuffer(point);
+        }
+
+        // One nibble per injection point. Zero means unprepared, bit 2 marks
+        // valid globals and the low two bits hold the current flip settings.
+        private int cameraState;
+        internal void ResetCameraState() => cameraState = 0;
+        internal void InvalidateCameraState(InjectionPoint point) => cameraState &= ~(0xf << (4 * (int)point));
+
+        // For internal draws that leave the camera globals untouched.
+        internal CommandBuffer DrawBuffer(InjectionPoint point) => Hook.GetDrawBuffer(point);
+
+        internal CommandBuffer CameraBuffer(InjectionPoint point, PassSettings settings)
+        {
+            CommandBuffer buffer = Hook.GetDrawBuffer(point);
+            int shift = 4 * (int)point;
+            int state = 4 | (settings.FlipRays ? 1 : 0) | (settings.FlipCopy ? 2 : 0);
+            if (((cameraState >> shift) & 0xf) != state)
+            {
+                PlanetPasses.SetCamera(buffer, Camera, settings);
+                cameraState = (cameraState & ~(0xf << shift)) | (state << shift);
+            }
+            return buffer;
+        }
 
         /// <summary>Asks the camera to produce a depth texture from now on.</summary>
         public void RequireDepth() { Hook.RequireDepth(); }

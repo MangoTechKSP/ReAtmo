@@ -15,6 +15,8 @@ namespace ReAtmo.UI
                 "Wind und lokale Umgebung", "Vent et environnement local", "Viento y entorno local", "Vento e ambiente local", "Vento e ambiente locale"),
             ["grp_reflections"] = Text("Vessel reflections", "载具反射", "載具反射", "Отражения на аппаратах", "機体の反射",
                 "Fahrzeugreflexionen", "Reflets sur les véhicules", "Reflejos en vehículos", "Reflexos nos veículos", "Riflessi sui veicoli"),
+            ["ov_workBudget"] = Text("ReAtmo rendering budget", "ReAtmo 渲染预算", "ReAtmo 算圖預算", "Бюджет рендеринга ReAtmo", "ReAtmo の描画予算",
+                "ReAtmo-Renderbudget", "Budget de rendu de ReAtmo", "Presupuesto de renderizado de ReAtmo", "Orçamento de renderização do ReAtmo", "Budget di rendering di ReAtmo"),
             ["set_atmosphere_aurora"] = Text("Auroras", "极光", "極光", "Полярные сияния", "オーロラ",
                 "Polarlichter", "Aurores polaires", "Auroras polares", "Auroras polares", "Aurore polari"),
             ["set_atmosphere_auroraBrightness"] = Text("Aurora brightness", "极光亮度", "極光亮度", "Яркость полярного сияния", "オーロラの明るさ",

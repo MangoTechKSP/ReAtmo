@@ -32,6 +32,7 @@ namespace ReAtmo.Atmosphere
         internal float ReflectedLightGain => moonlight.Value ? reflectedLight.Value : 0;
         internal bool MoonShadows => moonShadows.Value;
         internal bool EclipseLighting => eclipseLighting.Value;
+        internal int WorkBudget => gpuBudget.Value;
         private readonly Compat.StockEntryEffects stockEntry = new Compat.StockEntryEffects();
         private int lastPlasmaFrame = -100;
         private readonly HashSet<CameraKind> reportedEarthCameras = new HashSet<CameraKind>();
@@ -107,10 +108,11 @@ namespace ReAtmo.Atmosphere
         public PassSettings BuildSettings(Camera cam)
         {
             bool hdr = cam.allowHDR;
+            int budget = WorkBudget;
             return new PassSettings
             {
-                Steps = Mathf.Max(8, Mathf.RoundToInt(steps.Value * gpuBudget.Value * 0.01f)),
-                WorkFraction = gpuBudget.Value * 0.01f,
+                Steps = Mathf.Max(8, Mathf.RoundToInt(steps.Value * budget * 0.01f)),
+                WorkFraction = budget * 0.01f,
                 Jitter = jitter.Value,
                 Exposure = exposure.Value,
                 AuroraGain = aurora.Value ? auroraBrightness.Value : 0,
@@ -165,11 +167,7 @@ namespace ReAtmo.Atmosphere
                         $"radius={pv.RadiusKm:F1} km, height={pv.Medium.Height:F1} km");
                 }
                 if (pv.UseDepth) rc.RequireDepth();
-                if (cb == null)
-                {
-                    cb = rc.Buffer(InjectionPoint.AfterOpaque);
-                    PlanetPasses.SetCamera(cb, rc.Camera, s);
-                }
+                if (cb == null) cb = rc.CameraBuffer(InjectionPoint.AfterOpaque, s);
                 bool localOcean = (rc.Kind == CameraKind.Local || rc.Kind == CameraKind.LocalFar) &&
                     pv.Surface.x > 0 && pv.OceanOrigin.w > 0 && pv.UseDepth && material.shader.isSupported;
                 PassSettings current = s;

@@ -19,6 +19,7 @@ namespace ReAtmo.Rendering
         private readonly Dictionary<InjectionPoint, CommandBuffer> buffers = new Dictionary<InjectionPoint, CommandBuffer>();
         private readonly Dictionary<InjectionPoint, CameraEvent> attachedAt = new Dictionary<InjectionPoint, CameraEvent>();
         private readonly FrameContext frame = new FrameContext();
+        private RenderContext context;
         private bool depthAdded;
 
         public FrameContext Frame { get { return frame; } }
@@ -48,6 +49,12 @@ namespace ReAtmo.Rendering
         }
 
         public CommandBuffer GetBuffer(InjectionPoint point)
+        {
+            context?.InvalidateCameraState(point);
+            return GetDrawBuffer(point);
+        }
+
+        internal CommandBuffer GetDrawBuffer(InjectionPoint point)
         {
             CommandBuffer cb;
             if (buffers.TryGetValue(point, out cb)) return cb;
@@ -112,7 +119,9 @@ namespace ReAtmo.Rendering
             try
             {
                 frame.Update(Cam, Kind);
-                FeatureRegistry.Render(new RenderContext(this, frame));
+                if (context == null) context = new RenderContext(this, frame);
+                context.ResetCameraState();
+                FeatureRegistry.Render(context);
             }
             catch (System.Exception e)
             {

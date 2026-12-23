@@ -29,6 +29,7 @@ namespace ReAtmo
 #endif
 
         private readonly List<CameraHook> hooks = new List<CameraHook>();
+        private Camera[] scannedCameras = System.Array.Empty<Camera>();
         private float nextScan;
         private bool running;
 
@@ -193,8 +194,16 @@ namespace ReAtmo
                 return;
             }
 
-            foreach (Camera cam in Camera.allCameras)
+            int cameraCount = Camera.allCamerasCount;
+            if (cameraCount == 0) return;
+            if (scannedCameras.Length < cameraCount)
+                scannedCameras = new Camera[Mathf.NextPowerOfTwo(cameraCount)];
+            int found = Camera.GetAllCameras(scannedCameras);
+            for (int i = 0; i < found; i++)
             {
+                Camera cam = scannedCameras[i];
+                scannedCameras[i] = null;
+                if (cam == null) continue;
                 CameraKind kind = Classify(cam);
                 if (kind != CameraKind.Scaled && kind != CameraKind.Local && kind != CameraKind.LocalFar) continue;
                 if (cam.GetComponent<CameraHook>() != null) continue;

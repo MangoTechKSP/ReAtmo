@@ -308,7 +308,7 @@ namespace ReAtmo
                         if (filter == null || !filter.gameObject.activeInHierarchy || filter.sharedMesh == null ||
                             surface.Renderer == null || !surface.Renderer.enabled ||
                             (camera.cullingMask & (1 << filter.gameObject.layer)) == 0) continue;
-                        draw = draw ?? rc.Buffer(InjectionPoint.AfterOpaque);
+                        draw = draw ?? rc.DrawBuffer(InjectionPoint.AfterOpaque);
                         foreach (int submesh in surface.Submeshes)
                             if (submesh < filter.sharedMesh.subMeshCount)
                                 CryogenicPass.Frost(draw,material,props,filter.sharedMesh,filter.transform.localToWorldMatrix,submesh,
@@ -317,7 +317,7 @@ namespace ReAtmo
                 }
                 if (ice.Value && age >= 0 && age < 6.2f && offset.sqrMagnitude < 175*175)
                 {
-                    draw = draw ?? rc.Buffer(InjectionPoint.AfterOpaque);
+                    draw = draw ?? rc.DrawBuffer(InjectionPoint.AfterOpaque);
                     CryogenicPass.Ice(draw,material,props,bottom,up,tank.Part.transform.right,wind,radius,height,age,
                         Mathf.Clamp01(tank.Liquid),sun,quality,(float)vessel.mainBody.GeeASL * 9.81f);
                 }

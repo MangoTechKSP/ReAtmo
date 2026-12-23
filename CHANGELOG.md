@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.3.1
+
+- Reuse camera render contexts, share camera uniforms within each injection point, and reuse the camera scan array.
+- Cache the spectral ocean storage-format checks for the active renderer.
+- Show the current ReAtmo rendering budget next to the active graphics backend in the Overview, with translations in ten languages.
+
 ## 1.3.0
 
 - Corrected the violet Earth limb at high altitude and from orbit while preserving warm twilight.

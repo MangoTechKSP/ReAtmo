@@ -68,11 +68,7 @@ namespace ReAtmo.Clouds
                 PlanetView pv = views[i];
                 if (pv.Clouds.Count == 0) continue;
                 if (pv.UseDepth) rc.RequireDepth();
-                if (cb == null)
-                {
-                    cb = rc.Buffer(InjectionPoint.AfterOpaque);
-                    PlanetPasses.SetCamera(cb, rc.Camera, s);
-                }
+                if (cb == null) cb = rc.CameraBuffer(InjectionPoint.AfterOpaque, s);
                 PlanetPasses.DrawClouds(cb, material, pv, rc.Camera, s);
             }
         }

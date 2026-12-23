@@ -13,6 +13,7 @@ namespace ReAtmo.RenderCore
         ComputeShader shader;
         ComputeBuffer rows, field;
         RenderTexture surface;
+        bool canDispatch;
         int horizontal, vertical, unpack;
         double lastTime;
         Vector4 lastWind;
@@ -23,7 +24,10 @@ namespace ReAtmo.RenderCore
             if (program == shader) return;
             Release();
             shader = program;
-            if (shader == null) return;
+            canDispatch = shader != null && SystemInfo.supportsComputeShaders && SystemInfo.supports2DArrayTextures &&
+                SystemInfo.IsFormatSupported(SurfaceFormat, FormatUsage.LoadStore) &&
+                SystemInfo.IsFormatSupported(SurfaceFormat, FormatUsage.Linear);
+            if (!canDispatch) return;
             horizontal = shader.FindKernel("Rows");
             vertical = shader.FindKernel("Columns");
             unpack = shader.FindKernel("Surface");
@@ -31,9 +35,7 @@ namespace ReAtmo.RenderCore
 
         public RenderTexture Update(CommandBuffer commands, Vector4 wind, double time, float gravity, float workScale = 1f)
         {
-            if (shader == null || !SystemInfo.supportsComputeShaders || !SystemInfo.supports2DArrayTextures ||
-                !SystemInfo.IsFormatSupported(SurfaceFormat, FormatUsage.LoadStore) ||
-                !SystemInfo.IsFormatSupported(SurfaceFormat, FormatUsage.Linear)) return null;
+            if (!canDispatch || shader == null) return null;
 
             bool fresh = surface == null || !surface.IsCreated();
             if (fresh)
