@@ -72,7 +72,7 @@ float3 AuroraSegment(float3 origin, float3 dir, float3 sun, float lo, float hi)
 float4 AuroraFrag(FullscreenVaryings i):SV_Target
 {
     PlanetRay ray=BuildPlanetRay(i);
-    if (BehindBody(ray.dir) || (!ray.geometry && _RA_Flags.y<0.5)) discard;
+    if (BehindBody(ray.worldDir) || (!ray.geometry && _RA_Flags.y<0.5)) discard;
     float a,b,c,d;
     if (!RaySphere(ray.origin,ray.dir,_AU_Shell.y,a,b)) discard;
     a=max(0,a); b=min(b,ray.surfaceT);

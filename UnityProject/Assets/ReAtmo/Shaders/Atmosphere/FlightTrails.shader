@@ -1,0 +1,152 @@
+Shader "ReAtmo/Environment/FlightTrails"
+{
+    SubShader
+    {
+        Cull Off ZWrite Off ZTest Always
+        Pass
+        {
+            Blend One OneMinusSrcAlpha
+            ColorMask RGB
+            CGPROGRAM
+            #pragma target 3.5
+            #pragma vertex TrailVertex
+            #pragma fragment TrailPixel
+            #include "UnityCG.cginc"
+            #include "../Include/Fullscreen.hlsl"
+            #include "../Include/AtmosphereCommon.hlsl"
+            #include "../Include/PlanetRay.hlsl"
+
+            #define TRAIL_CAPACITY 96
+            float4 _RT_Start[TRAIL_CAPACITY], _RT_End[TRAIL_CAPACITY], _RT_Look[TRAIL_CAPACITY];
+            float4 _RT_Params, _RT_Clip;
+            float3 _RT_Light;
+            float4x4 _RT_View, _RT_Projection;
+            float _RT_Time;
+            sampler2D _RV_Buffer0, _RV_Buffer1;
+
+            struct TrailVaryings
+            {
+                float4 position : SV_POSITION;
+                float2 screen : TEXCOORD0;
+                nointerpolation uint span : TEXCOORD1;
+            };
+
+            TrailVaryings TrailVertex(uint vertex : SV_VertexID)
+            {
+                TrailVaryings o;
+                o.span = vertex / 6;
+                uint v = vertex % 6;
+                float2 corner = float2((v == 1 || v == 2 || v == 4), (v == 2 || v == 4 || v == 5));
+                float4 a = _RT_Start[o.span], b = _RT_End[o.span];
+                float3 av = mul((float3x3)_RT_View, a.xyz), bv = mul((float3x3)_RT_View, b.xyz);
+                float radius = max(a.w, b.w) * 1.6;
+                float2 lower = -1;
+                float2 upper = 1;
+                if (-min(av.z,bv.z) + radius <= _RT_Clip.x ||
+                    (_RT_Clip.y > 0 && -max(av.z,bv.z) - radius >= _RT_Clip.y)) lower = upper = 2;
+                else if (max(av.z, bv.z) + radius < -0.0005)
+                {
+                    float4 projectedA = mul(_RT_Projection, float4(av, 0));
+                    float4 projectedB = mul(_RT_Projection, float4(bv, 0));
+                    float2 ca = projectedA.xy / projectedA.w, cb = projectedB.xy / projectedB.w;
+                    float2 scale = float2(_RT_Projection._m00,_RT_Projection._m11);
+                    float2 footprint = radius * (scale + max(abs(ca), abs(cb))) / (-max(av.z,bv.z) - radius);
+                    lower = clamp(min(ca,cb) - footprint, -1, 1);
+                    upper = clamp(max(ca,cb) + footprint, -1, 1);
+                }
+                o.screen = lerp(lower, upper, corner);
+                o.position = float4(o.screen.x, o.screen.y * _ProjectionParams.x * _RA_Flip.x, 0, 1);
+                return o;
+            }
+
+            float4 TrailPixel(TrailVaryings input) : SV_Target
+            {
+                float4 a = _RT_Start[input.span], b = _RT_End[input.span], style = _RT_Look[input.span];
+                float3 axis = b.xyz - a.xyz;
+                float axisSq = max(dot(axis,axis), 1e-9);
+                float3 eye = ViewDirection(input.screen);
+                float3 ray = ViewToWorldDirection(eye);
+                float spanDot = dot(axis,ray);
+                float along = dot(a.xyz,ray);
+                float perpendicularSq = max(0, axisSq - spanDot * spanDot);
+                float fraction = saturate((along * spanDot - dot(a.xyz,axis)) / max(perpendicularSq, 1e-9));
+                float3 nearest = a.xyz + axis * fraction;
+                float axial = dot(nearest,ray);
+                float radius = max(a.w,b.w);
+                float3 radial = nearest - ray * max(0,axial);
+                if (dot(radial,radial) > radius * radius * 2.56) discard;
+
+                float2 uv = input.screen * 0.5 + 0.5;
+                float eyeToRay = rcp(max(-eye.z,0.001));
+                float surface = _RT_Clip.y > 0 ? _RT_Clip.y * eyeToRay : 1e10;
+                if (_RT_Params.z > 0)
+                {
+                    float depth = SAMPLE_DEPTH_TEXTURE(_CameraDepthTexture, uv);
+                    surface = min(surface, SceneEyeDepth(depth) * _RT_Params.z * eyeToRay);
+                }
+                float projected = radius * 1.6 * sqrt(axisSq / max(perpendicularSq, 0.01 * axisSq));
+                float start = max(_RT_Clip.x * eyeToRay,max(min(along,along + spanDot) - radius * 1.6, axial - projected));
+                float end = min(surface,min(max(along,along + spanDot) + radius * 1.6, axial + projected));
+                if (end <= start) discard;
+
+                float cloudT = 1e10;
+                float cloudTransmission = 1;
+                if (_RT_Params.x > 0.5)
+                {
+                    float2 raster = uv;
+                    raster.y = lerp(raster.y,1-raster.y,step(_ProjectionParams.x * _RA_Flip.x,0));
+                #if UNITY_UV_STARTS_AT_TOP
+                    raster.y = 1 - raster.y;
+                #endif
+                    float2 moments = tex2D(_RV_Buffer1,raster).rg;
+                    if (moments.y > 1e-4)
+                    {
+                        cloudT = moments.x / moments.y;
+                        cloudTransmission = lerp(1,tex2D(_RV_Buffer0,raster).a,_RT_Params.y);
+                    }
+                }
+
+                int steps = _RT_Params.w > 0.75 ? 6 : 4;
+                float dt = (end - start) / steps;
+                float tau = 0;
+                float occluded = 0;
+                UNITY_LOOP for (int j = 0; j < steps; j++)
+                {
+                    float distance = start + (0.5 + j) * dt;
+                    float3 p = ray * distance;
+                    float axialFraction = dot(p - a.xyz,axis) / axisSq;
+                    float u = saturate(axialFraction);
+                    float width = lerp(a.w,b.w,u);
+                    float3 offset = (p - a.xyz - axis * axialFraction) / max(width,0.0001);
+                    float beyond = abs(axialFraction-u) * sqrt(axisSq) / max(width,0.0001);
+                    float bend = sin(dot(p,float3(21.8,36.3,26.8)) + style.w + 0.28 * _RT_Time);
+                    float curl = sin(dot(offset,float3(3.1,2.7,5.6)) + bend);
+                    float shape = dot(offset,offset) + 3.1*beyond*beyond + 0.26*curl;
+                    float density = exp(-2.1 * max(0,shape)) * (1 - smoothstep(1.1,2.4,shape));
+                    float raw = density * style.x * dt / max(width,0.0001);
+                    tau += raw;
+                    occluded += raw * smoothstep(cloudT - width,cloudT + width,distance);
+                }
+                float coverage = 1 - exp(-tau);
+                if (coverage < 0.001) discard;
+                float visible = lerp(1,cloudTransmission,saturate(occluded / max(tau,1e-5)));
+
+                float facing = dot(ray,_RT_Light);
+                float3 planetPosition = _RA_CamPos.xyz + mul((float3x3)_RA_AtmosphereFrame,ray * (0.5 * (start + end)));
+                float daylight = smoothstep(-0.06,0.12,dot(normalize(planetPosition),_RA_SunDir.xyz));
+                float forward = 0.75 + 0.4 * saturate(facing) * saturate(facing);
+                float budget = 0.49 + 0.51 * exp(-0.31 * tau);
+                float3 sun = _RA_Sun.rgb * (forward * daylight * budget);
+                float3 air = float3(0.08,0.12,0.19) * daylight + _RA_Reflected.rgb * 0.3;
+                float3 tint = lerp(float3(0.78,0.73,0.68),float3(0.94,0.97,1.0),style.y);
+                float hot = (1 - style.y) * exp(-2.3 * style.z) * 0.12;
+                float3 lit = (sun * 0.9 + air) * tint + hot * float3(1.0,0.36,0.12);
+                if (_RA_Flags.z > 0) lit = sqrt(max(0,lit));
+                float alpha = coverage * visible;
+                return float4(lit * alpha,alpha);
+            }
+            ENDCG
+        }
+    }
+    Fallback Off
+}

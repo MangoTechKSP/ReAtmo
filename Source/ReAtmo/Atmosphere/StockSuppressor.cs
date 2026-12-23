@@ -23,6 +23,8 @@ namespace ReAtmo.Atmosphere
         private static readonly Dictionary<LensFlare, float> savedBrightness = new Dictionary<LensFlare, float>();
         private static readonly List<global::SunFlare> flares = new List<global::SunFlare>();
         private static Texture2D noRim;
+        private const string MirageAtmosphere = "MIRAGE_ATMOSPHERE";
+        private static readonly HashSet<Material> mirageMaterials = new HashSet<Material>();
         // Only the public, local directional sunlight drives vessel specular.
         // Never touch the scaled light, IVA lights or reflection cameras.
         static Light localSun;
@@ -58,6 +60,8 @@ namespace ReAtmo.Atmosphere
             if(dist<1 || position.sqrMagnitude<1) { RestoreSun(); return; }
             float fraction=SunFlarePass.LocalSunlight(position.magnitude,planet.Radius,
                 Vector3d.Dot(position.normalized,toSun)/dist,star.sun.Radius/dist);
+            if (fraction > 0f && Rendering.FeatureRegistry.Get<AtmosphereFeature>()?.EclipseLighting == true)
+                fraction *= PlanetLighting.StarVisibility(origin, star.sun, planet);
             if(fraction>=1) { RestoreSun(); return; }
             if(light!=localSun)
             {
@@ -116,11 +120,36 @@ namespace ReAtmo.Atmosphere
 
                 if (b.Afg != null)
                     foreach (Renderer r in b.Afg.GetComponents<Renderer>()) Hide(r);
-                if (b.ScaledTransform != null) SuppressRim(b.ScaledTransform.GetComponent<Renderer>());
+                if (b.ScaledRenderer != null)
+                {
+                    SuppressRim(b.ScaledRenderer);
+                    SuppressMirageAtmosphere(b.ScaledRenderer.sharedMaterial);
+                }
+                var pqs = b.Body.pqsController;
+                if (pqs != null && pqs.isActive)
+                {
+                    SuppressMirageAtmosphere(pqs.surfaceMaterial);
+                    SuppressMirageAtmosphere(pqs.lowQualitySurfaceMaterial);
+                }
             }
 
             foreach (MenuPlanet p in MenuScene.Planets)
-                if (p.Renderer != null) SuppressRim(p.Renderer);
+                if (p.Renderer != null)
+                {
+                    SuppressRim(p.Renderer);
+                    SuppressMirageAtmosphere(p.Renderer.sharedMaterial);
+                }
+        }
+
+        // Mirage can bind its own optical atlas, while retaining emissive VT
+        // and tessellated depth as independent material features.
+        private static void SuppressMirageAtmosphere(Material material)
+        {
+            if (material == null || material.shader == null ||
+                !material.shader.name.StartsWith("Mirage/", System.StringComparison.Ordinal) ||
+                !material.IsKeywordEnabled(MirageAtmosphere)) return;
+            mirageMaterials.Add(material);
+            material.DisableKeyword(MirageAtmosphere);
         }
 
         private static void Hide(Renderer r)
@@ -161,6 +190,9 @@ namespace ReAtmo.Atmosphere
             foreach (KeyValuePair<Material, Texture> kv in savedRamps)
                 if (kv.Key != null) kv.Key.SetTexture(RimRamp, kv.Value);
             savedRamps.Clear();
+            foreach (var material in mirageMaterials)
+                if (material != null) material.EnableKeyword(MirageAtmosphere);
+            mirageMaterials.Clear();
 
             AtmosphereApplied = false;
         }
@@ -214,6 +246,8 @@ namespace ReAtmo.Atmosphere
         /// </summary>
         public static void BeforeCamera()
         {
+            foreach (var material in mirageMaterials)
+                if (material != null && material.IsKeywordEnabled(MirageAtmosphere)) material.DisableKeyword(MirageAtmosphere);
             if(localSun!=null && !Mathf.Approximately(localSun.intensity,writtenIntensity)) UpdateSun();
             if (!FlareApplied || savedBrightness.Count == 0) return;
             foreach (KeyValuePair<LensFlare, float> kv in savedBrightness)

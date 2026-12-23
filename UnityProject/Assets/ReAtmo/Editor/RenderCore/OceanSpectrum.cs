@@ -9,6 +9,7 @@ namespace ReAtmo.RenderCore
     {
         const int Side = 64;
         const int Cascades = 2;
+        const GraphicsFormat SurfaceFormat = GraphicsFormat.R32G32B32A32_SFloat;
         ComputeShader shader;
         ComputeBuffer rows, field;
         RenderTexture surface;
@@ -28,16 +29,19 @@ namespace ReAtmo.RenderCore
             unpack = shader.FindKernel("Surface");
         }
 
-        public RenderTexture Update(CommandBuffer commands, Vector4 wind, double time, float gravity)
+        public RenderTexture Update(CommandBuffer commands, Vector4 wind, double time, float gravity, float workScale = 1f)
         {
             if (shader == null || !SystemInfo.supportsComputeShaders || !SystemInfo.supports2DArrayTextures ||
-                !SystemInfo.IsFormatSupported(GraphicsFormat.R16G16B16A16_SFloat, FormatUsage.LoadStore)) return null;
+                !SystemInfo.IsFormatSupported(SurfaceFormat, FormatUsage.LoadStore) ||
+                !SystemInfo.IsFormatSupported(SurfaceFormat, FormatUsage.Linear)) return null;
 
             bool fresh = surface == null || !surface.IsCreated();
             if (fresh)
             {
                 Release();
-                surface = new RenderTexture(Side, Side, 0, RenderTextureFormat.ARGBHalf, RenderTextureReadWrite.Linear)
+                // The foam pass reads and writes an RWTexture2DArray<float4>.
+                // GL and Vulkan require its storage format to agree exactly.
+                surface = new RenderTexture(Side, Side, 0, RenderTextureFormat.ARGBFloat, RenderTextureReadWrite.Linear)
                 {
                     name = "ReAtmo short ocean waves",
                     dimension = TextureDimension.Tex2DArray,
@@ -49,14 +53,14 @@ namespace ReAtmo.RenderCore
                     wrapMode = TextureWrapMode.Repeat,
                     hideFlags = HideFlags.HideAndDontSave
                 };
-                if (!surface.Create()) { Release(); return null; }
+                if (surface.graphicsFormat != SurfaceFormat || !surface.Create()) { Release(); return null; }
                 rows = new ComputeBuffer(Side * Side * Cascades, 32);
                 field = new ComputeBuffer(Side * Side * Cascades, 32);
             }
 
             double elapsed = time - lastTime;
-            if (!fresh && elapsed >= 0 && elapsed < 1.0 / 48.0 &&
-                (wind-lastWind).sqrMagnitude < 0.0001f && gravity == lastGravity) return surface;
+            if (!fresh && elapsed >= 0 && elapsed < 1.0 / (48.0 * workScale) &&
+                (wind-lastWind).sqrMagnitude < 0.18f && gravity == lastGravity) return surface;
             bool reset = fresh || elapsed < 0 || elapsed > 0.5 || gravity != lastGravity;
             lastTime = time;
             lastWind = wind;

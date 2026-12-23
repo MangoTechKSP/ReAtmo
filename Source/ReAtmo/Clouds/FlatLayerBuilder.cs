@@ -62,6 +62,7 @@ namespace ReAtmo.Clouds
             var layer = new FlatCloudLayer
             {
                 Name = cfg.Name,
+                VolumeProxy = cfg.Volumetric,
                 ShellRadiusM = (float)shellM,
                 AltitudeKm = (float)(altitudeM / 1000.0),
                 ThicknessKm = (float)(thicknessM / 1000.0),
@@ -70,10 +71,14 @@ namespace ReAtmo.Clouds
             };
 
             string morphology = node.GetValue("morphology");
+            string climate = node.GetValue("climate");
+            // Older procedural Earth presets did not declare their climate.
+            // Imported maps and explicit climate selections retain their parameters.
+            layer.AnnualWeather = climate == "earth" || climate == null && cfg.Volumetric && map == null
+                && owner.StartsWith("Earth@", System.StringComparison.Ordinal);
             layer.Cirrus = morphology == "cirrus";
-            layer.WeatherTypes = layer.Cirrus || morphology == "weather";
-            layer.AnnualWeather = node.GetValue("climate") == "earth";
-            layer.SurfaceClimate = node.GetValue("climate") == "surface" && map == null;
+            layer.WeatherTypes = layer.Cirrus || morphology == "weather" || layer.AnnualWeather && morphology == null;
+            layer.SurfaceClimate = climate == "surface" && map == null;
             if (map == null)
             {
                 layer.Coverage = Mathf.Clamp01(MediumBuilder.Float(procedural.GetValue("coverage"), 0.5f));

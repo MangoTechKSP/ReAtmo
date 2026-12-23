@@ -46,7 +46,8 @@ float2 Initial(uint2 p, uint band, float2 k, float kLength)
     float index = kLength * Domain(band) / TAU;
     float peak = band == 0 ? lerp(3.5, 1.6, saturate(speed/18)) : lerp(6.0, 3.0, saturate(speed/18));
     float frequency = sqrt(index / peak);
-    float peakShape = exp(-0.5 * pow((frequency-1.0)/0.13,2));
+    float peakDistance = (frequency-1.0)/0.13;
+    float peakShape = exp(-0.5 * peakDistance * peakDistance);
     float spectrum = exp(-1.25*pow(peak/max(index,0.01),2)) *
         (1+1.7*peakShape) / max(index*index*index*index,1);
     float directional = pow(saturate(0.5+0.5*heading),5.0) * smoothstep(0.1,1.2,speed);
@@ -145,8 +146,9 @@ void Surface(uint3 p:SV_DispatchThreadID)
     float a=1+1.25*dx.x, b=1+1.25*dz.z, shear=0.625*(dx.z+dz.x);
     float determinant=a*b-shear*shear;
     float2 gradient=float2(b*dx.y-shear*dz.y,a*dz.y-shear*dx.y)/max(0.44,determinant);
-    float prior=_OceanTime.w>0 ? 0.0 : _Ocean[p].w;
+    float prior=0.0;
+    if (_OceanTime.w < 0.5) prior=_Ocean[p].w;
     float foam=prior*exp(-2.7*_OceanTime.z);
-    foam += saturate((0.76-determinant)*2.6)*min(1.0,11.0*_OceanTime.z);
+    foam += saturate((0.81-determinant)*3.0)*min(1.0,11.0*_OceanTime.z);
     _Ocean[p]=float4(clamp(gradient,-0.7,0.7),h,saturate(foam));
 }

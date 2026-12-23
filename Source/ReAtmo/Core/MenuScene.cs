@@ -97,7 +97,7 @@ namespace ReAtmo
         private static string MatchBody(Transform t)
         {
             for (int i = 0; i < 2 && t != null; i++, t = t.parent)
-                if (ConfigDatabase.Resolve(t.name) != null) return t.name;
+                if (BodyRegistry.Get(t.name)?.Config != null || ConfigDatabase.Resolve(t.name) != null) return t.name;
             return null;
         }
 

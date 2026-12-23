@@ -114,7 +114,8 @@ namespace ReAtmo.Rendering
             if (byBody.TryGetValue(body, out a)) return a;
             if (without.Contains(body)) return null;
 
-            BodyConfig cfg = ConfigDatabase.Resolve(body);
+            var binding = BodyRegistry.Get(body);
+            BodyConfig cfg = binding?.Config ?? ConfigDatabase.Resolve(body);
             if (cfg == null || radiusM <= 0.0)
             {
                 without.Add(body);
@@ -145,9 +146,7 @@ namespace ReAtmo.Rendering
                 }
             }
 
-            foreach (var b in BodyRegistry.All)
-                if (b.Name == body && b.ScaledTransform != null)
-                    a.BindSurface(b.ScaledTransform.GetComponent<Renderer>());
+            a.BindSurface(binding?.ScaledRenderer);
             foreach (string p in problems) Log.Warn(cfg.Id + ": " + p);
             Log.Info("planet assets for " + body + " from " + cfg.Id + ": atmosphere=" + (a.Medium != null)
                 + ", 2D cloud layers=" + a.FlatLayers.Count + ", volumetric cloud layers=" + a.VolumeLayers.Count + ", menu layers=" + a.MenuLayers.Count);

@@ -1,0 +1,23 @@
+# Changelog
+
+## 1.3.0
+
+- Corrected the violet Earth limb at high altitude and from orbit while preserving warm twilight.
+- Added scale-aware fallback profiles for the ten atmospheric Sol/RSS bodies and five atmospheric stock worlds, plus generated profiles for atmospheric bodies in other packs. Added Mirage scaled depth and oblateness support while retaining streamed terrain, native gas-giant bands and city lights.
+- Refined orbital cloud relief, thin cloud edges and silver linings. Added liquid-cloud glories and improved the contrast and sampling of sun shafts through cloud gaps. Added a smooth transition from 3D volume clouds to orbital shells. Extended the lifetime and visibility of wind-advected vessel wakes.
+- Added regional tornadoes and used the same seasonal Earth weather field and tropical cyclone tracks in both cloud renderers. Modeled surface wind roughness, altitude-dependent cyclone inflow and seasonal upper-level jets.
+- Made ReAtmo the renderer for local oceans. Increased swell height and length in strong winds, strengthened wakes and foam, and reused short-wave results across cameras.
+- Added reflection-probe gloss to eligible solar panels and glass. ShineFix keeps priority when installed.
+- Added a 50–100% ReAtmo GPU work budget and began reusing volumetric weather maps in the orbital cloud pass during transitions.
+- Added 48 × 24, 80 × 40 and 128 × 64 airflow grids for the CPU solver, compute solver and vessel preview. Limited GPU readback and reused grid buffers while protecting flight forces from stale results.
+- Replaced the previous reentry glow and scene distortion with a detached plasma layer and advecting downstream wake. Firefly keeps priority when installed.
+- Fitted plasma to the visible hull bounds and made the wake spread and blur from the projected outline. Kept shallow submerged geometry visible regardless of the underlying ocean depth.
+- Added phase-dependent moonlight and planetshine, eclipse lighting, optional moonlight shadows, night-cloud illumination and lunar ocean reflections.
+- Rewrote solar and engine flares around a sampled lens response, with terrain, vessel, eclipse and cloud occlusion before the glare and reflections are drawn.
+- Added depth-aware volumetric booster smoke, conditional aircraft contrails, and cryogenic tank frost, vent condensation and ignition ice shedding. Thanks to deltaaero for the entrainment reference and cryogenic demonstration.
+- Added switches for reflected light, light shafts, spectral waves, ocean reflections, booster smoke, aircraft contrails, nozzle flares and all three cryogenic effects.
+- Added physically placed primary and secondary rainbows, shaded by sunlit liquid rain and geometric occlusion. Refined low-light cloud shading from ground and flight references.
+- Added Vulkan variants for Windows and Linux, retained desktop OpenGL Core support, and added verified platform selection to local Release packaging.
+- Matched the spectral ocean compute output to a portable storage texture format and verified wave slopes, height and foam on Direct3D11 and Vulkan.
+- Localized the new settings and related controls in ten languages, with installed KSP translations taking precedence.
+- Added Unity-only regression views and animation sequences for all 15 atmosphere presets, clouds, wakes, waves, tornadoes, reentry, optical effects, flight trails and cryogenic tanks.

@@ -67,7 +67,7 @@ namespace ReAtmo.Clouds
         private IntSetting lightSteps;
         private BoolSetting detail;
         private BoolSetting nearDetail;
-        private BoolSetting groundShadow;
+        private BoolSetting groundShadow, shafts;
         private ChoiceSetting coverageSize, weatherResolution;
         private Material volumeMaterial;
         private Material noiseMaterial;
@@ -87,6 +87,7 @@ namespace ReAtmo.Clouds
             detail = settings.Bool("detail", true, false, true, true, true);
             nearDetail = settings.Bool("nearDetail", true, false, true, true, true);
             groundShadow = settings.Bool("groundShadow", true, false, true, true, true);
+            shafts = settings.Bool("lightShafts", true, false, true, true, true);
             coverageSize = settings.Choice("coverageSize", new[] { "opt_coverage_512", "opt_coverage_1024", "opt_coverage_2048", "opt_coverage_4096", "opt_coverage_8192", "opt_coverage_16384" }, 5, 0, 1, 3, 5);
             weatherResolution = settings.Choice("weatherResolution", new[] { "opt_weather_16", "opt_weather_32", "opt_weather_64" }, 2, 0, 0, 1, 2);
         }
@@ -144,12 +145,15 @@ namespace ReAtmo.Clouds
                         perLayer/=2;
                 // Scaled planets use their shell directly. Keep the large
                 // octahedral weather map only for the local camera's body.
-                if (Time.frameCount - assets.LastVolumeRequest > 3)
+                if (Time.frameCount - assets.LastVolumeRequest > 180)
                 {
                     foreach (var old in assets.VolumeLayers)
                         if (old.CoverageReady) old.Release();
                     continue;
                 }
+                // Keep a short grace window for orbit or map transitions,
+                // without rebaking weather when nothing currently uses it.
+                if (Time.frameCount - assets.LastVolumeRequest > 3) continue;
                 if (!CloudNoise.IsValid) CloudNoise.Build(noiseMaterial);
                 if (!CloudNoise.IsValid) return;
 
@@ -179,7 +183,8 @@ namespace ReAtmo.Clouds
                 LightSteps = lightSteps.Value,
                 Detail = detail.Value,
                 NearDetail = nearDetail.Value,
-                GroundShadow = groundShadow.Value
+                GroundShadow = groundShadow.Value,
+                DisableShafts = !shafts.Value
             };
 
             foreach (PlanetView view in views)
@@ -188,6 +193,13 @@ namespace ReAtmo.Clouds
                 var current = volume;
                 CloudStepPlan.Configure(ref current, view, rc.Camera, efficient.Value, autoSteps.Value,
                     targets[targetFps.Value] > 0, budget);
+                if (settings.WorkScale < 1f)
+                {
+                    current.Steps = Mathf.Max(CloudStepPlan.MinSteps, Mathf.RoundToInt(current.Steps * settings.WorkScale));
+                    current.LightSteps = Mathf.Clamp(Mathf.RoundToInt(current.LightSteps * settings.WorkScale), 1,
+                        settings.WorkScale <= 0.65f ? 2 : 3);
+                    current.StepLength /= settings.WorkScale;
+                }
                 current.History = temporal.Value && rc.Kind == CameraKind.Local ? history : null;
                 if (view.UseDepth) rc.RequireDepth();
                 CommandBuffer cb = rc.Buffer(InjectionPoint.AfterOpaque);

@@ -12,6 +12,12 @@ namespace ReAtmo.RenderCore
         public const int MinSteps = 16;
         public const int MaxSteps = 8192;
 
+        public static float OrbitalVolumeWeight(float altitudeKm, float atmosphereKm)
+        {
+            float unit = Mathf.Max(12f, atmosphereKm);
+            return 1f - Mathf.SmoothStep(0f, 1f, Mathf.InverseLerp(1.75f * unit, 3.75f * unit, altitudeKm));
+        }
+
         /// <param name="baseline">Manual step setting, used as the floor for ordinary views.</param>
         /// <param name="altitudeKm">Camera altitude above the ground radius.</param>
         /// <param name="bottomKm">Bottom of the liquid cloud layer.</param>

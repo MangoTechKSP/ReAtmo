@@ -20,12 +20,38 @@ Shader "ReAtmo/Clouds/Flat"
             #include "../Include/PlanetRay.hlsl"
             #include "../Include/Noise.hlsl"
             #include "../Include/CloudCoverage.hlsl"
+            #include "../Include/CloudOptics.hlsl"
+
+            float _RC_Weight;
+            float _RC_WeatherSize;
+            sampler2D _RC_WeatherCache;
+
+            float2 ShellWeather(float3 n, float footprint)
+            {
+                UNITY_BRANCH if (_RC_WeatherSize > 0)
+                {
+                    n /= abs(n.x) + abs(n.y) + abs(n.z);
+                    float2 uv = n.xz;
+                    if (n.y < 0)
+                        uv = (1.0 - abs(uv.yx)) * float2(uv.x >= 0 ? 1.0 : -1.0, uv.y >= 0 ? 1.0 : -1.0);
+                    float inset = 0.5 / _RC_WeatherSize;
+                    uv = clamp(uv * 0.5 + 0.5, inset, 1.0-inset);
+                    float lod = log2(max(1.0, footprint * _RC_WeatherSize / 2.2));
+                    return tex2Dlod(_RC_WeatherCache, float4(uv, 0, lod)).rg;
+                }
+                return CloudWeather(n, footprint);
+            }
+
+            float ShellField(float3 n, float footprint, bool detail)
+            {
+                return CloudOpacity(n, footprint, detail, ShellWeather(n, footprint).x);
+            }
 
             // Opacity of cloud amount a when the view crosses the shell at a slant: a slanted view
             // passes through more cloud.
             float SlantAlpha(float a, float cosView)
             {
-                return 1.0 - pow(saturate(1.0 - a * _RC_Shell.w), 1.0 / max(cosView, 0.2));
+                return _RC_Weight * (1.0 - pow(saturate(1.0 - a * _RC_Shell.w), 1.0 / max(cosView, 0.2)));
             }
 
             // Match the far-field column in the volume marcher. Development
@@ -41,7 +67,7 @@ Shader "ReAtmo/Clouds/Flat"
                 float a,b;
                 if (!RaySphere(s,sun,radius,a,b) || b<=0) return 0;
                 float3 dir = mul((float3x3)_RC_WorldToLayer,(s+sun*b)/radius);
-                float2 weather = CloudWeather(dir,footprint);
+                float2 weather = ShellWeather(dir,footprint);
                 float depth = smoothstep(0.83-_RC_Shell.z,1.43-_RC_Shell.z,weather.x);
                 return depth*smoothstep(h-0.14,h+0.14,CloudTop(weather));
             }
@@ -61,7 +87,7 @@ Shader "ReAtmo/Clouds/Flat"
             float4 Frag(FullscreenVaryings i) : SV_Target
             {
                 PlanetRay ray = BuildPlanetRay(i);
-                if (BehindBody(ray.dir)) discard;
+                if (BehindBody(ray.worldDir)) discard;
                 bool background = _RA_Flags.y > 0.5;
                 if (!ray.geometry && !background) discard;
 
@@ -83,8 +109,19 @@ Shader "ReAtmo/Clouds/Flat"
                         float cosView = abs(dot(n, ray.dir));
                         float footprint = tc * _RA_March.z / (rc * max(cosView, 0.08));
                         float3 dir = mul(toLayer,n);
-                        float2 weather = CloudWeather(dir,footprint);
+                        float2 weather = ShellWeather(dir,footprint);
                         float a = CloudOpacity(dir,footprint,true,weather.x);
+                        if (_RC_Climate.y > 0.5 && a > 0.002)
+                        {
+                            float frequency = _RC_Noise.y * 0.67;
+                            float resolved = 1.0-smoothstep(0.07,0.42,footprint*frequency);
+                            if (resolved > 0.001)
+                            {
+                                float3 advected = dir * frequency * float3(0.52,1.64,0.52) + _RC_Shape.z * 0.58;
+                                float fibers = PerlinFbm(advected,float(footprint*frequency),3);
+                                a *= lerp(1.0,smoothstep(-0.31,0.27,fibers),0.53*resolved);
+                            }
+                        }
 
                         if (a > 0.002)
                         {
@@ -102,16 +139,19 @@ Shader "ReAtmo/Clouds/Flat"
                                     float h=CloudTop(weather);
                                     float reach = _RC_Shell.y / rc * 0.51 / max(muSun,0.14);
                                     float3 n2 = normalize(n + tangent * reach);
-                                    float2 neighbour = CloudWeather(mul(toLayer,n2),footprint);
+                                    float2 neighbour = ShellWeather(mul(toLayer,n2),footprint);
                                     float rise = CloudTop(neighbour)-h + 0.54*(neighbour.x-weather.x);
                                     float tau = smoothstep(-0.04,0.47,rise)*saturate(tl*1.7);
-                                    relief = exp(-tau*1.18);
+                                    // A taller windward neighbour masks direct light;
+                                    // the same gradient lifts the exposed sunward slope.
+                                    float sunwardSlope = smoothstep(0.02, 0.41, -rise);
+                                    relief = exp(-tau*1.52) * lerp(1.0, 1.16, sunwardSlope);
                                 }
                                 else
                                 {
                                     float reach = _RC_Shell.y / rc * 2.5 / max(muSun + 0.2, 0.25);
                                     float3 n2 = normalize(n + tangent * reach);
-                                    float a2 = CloudField(mul(toLayer, n2), footprint, false);
+                                    float a2 = ShellField(mul(toLayer, n2), footprint, false);
                                     relief = 1.0 - 0.6 * saturate(a2 * 1.4 - a * 0.5) * saturate(tl * 1.5);
                                 }
                             }
@@ -119,16 +159,45 @@ Shader "ReAtmo/Clouds/Flat"
                             float wrap = saturate((muSun + 0.3) / 1.3);
                             float3 direct = sunLight * wrap * relief;
 
+                            if (_RC_Shape.y > 0 && !below && _RC_Jets < 0.5)
+                            {
+                                float frequency = _RC_Noise.y * 2.8;
+                                float resolved = 1.0 - smoothstep(0.06, 0.38, footprint * frequency);
+                                if (resolved > 0.001)
+                                {
+                                    float top = CloudTop(weather);
+                                    float sculpt = PerlinFbm(dir * frequency + _RC_Noise.w, footprint * frequency, 3);
+                                    float contrast = lerp(0.17, 0.34, top);
+                                    direct *= 1.0 + (sculpt - 0.48) * contrast * resolved;
+                                }
+                            }
+
                             // From underneath, thick cloud lets little sunlight through; from above it is bright.
                             float through = exp(-a * 2.2) * 0.9 + 0.1;
-                            direct *= below ? through : lerp(0.8, 1.0, a);
+                            float slant = rcp(max(0.18, cosView));
+                            float core = 1.0 - exp(-2.8*a*slant);
+                            float forward = pow(saturate(dot(ray.dir, sunDir)), 12.0);
+                            float silver = forward * (exp(-1.3*a*slant) - exp(-5.2*a*slant));
+                            direct *= below ? through : lerp(0.54, 0.92, core);
+                            direct += sunLight * silver * 0.27;
 
                             float rayleighMax = max(max(_RA_Rayleigh.r, _RA_Rayleigh.g), max(_RA_Rayleigh.b, 1e-9));
                             float3 skyTint = lerp(float3(1.0, 1.0, 1.0), _RA_Rayleigh.rgb / rayleighMax, 0.55);
                             float hasAir = step(1e-8, rayleighMax);
                             float3 ambient = skyTint * 0.14 * hasAir * smoothstep(-0.15, 0.25, muSun) * CloudTwilight(rc, muSun);
 
-                            float3 radiance = _RC_Color.rgb * (0.9 / RA_PI) * (direct + ambient) * _RA_Sun.rgb;
+                            float3 glory = 0;
+                            if (_RA_DropletOptics > 0.5 && !below && _RC_Climate.x > 0 && _RC_Climate.y < 0.5 && _RC_Jets < 0.5)
+                                glory = DropletGlory(dot(ray.dir,sunDir),_RA_March.z) * sunLight *
+                                    (0.040*smoothstep(0.07,0.31,muSun)*core);
+                            float3 radiance = (_RC_Color.rgb * (0.9 / RA_PI) * (direct + ambient) + glory) * _RA_Sun.rgb;
+                            if (_RA_Reflected.w > 0)
+                            {
+                                float moonUp = dot(n,_RA_Reflector.xyz);
+                                float rim = 0.34 + 0.68*saturate(dot(ray.dir,_RA_Reflector.xyz));
+                                radiance += _RC_Color.rgb * _RA_Reflected.rgb *
+                                    smoothstep(-0.08,0.48,moonUp) * lerp(0.24,0.78,1-a) * rim;
+                            }
                             if (_RC_Jets>0.5)
                             {
                                 float lat=asin(clamp(mul(toLayer,n).y,-1,1));
@@ -169,7 +238,7 @@ Shader "ReAtmo/Clouds/Flat"
                             opacity = 1-exp(-tau*(_RC_Climate.y>0 ? 0.55 : 2.55)/max(0.16,muSurf));
                         }
                         else opacity = CloudField(mul(toLayer, q), footprint, true);
-                        shadow = 1.0 - _RC_Shape.w * opacity * _RC_Shell.w * smoothstep(0.02, 0.2, muSurf);
+                        shadow = 1.0 - _RC_Weight * _RC_Shape.w * opacity * _RC_Shell.w * smoothstep(0.02, 0.2, muSurf);
                     }
                 }
 
@@ -228,7 +297,7 @@ Shader "ReAtmo/Clouds/Flat"
                         float cosView = abs(dot(n, dir));
                         // Judge the cloud at the scale of the star's disc, not of a screen pixel.
                         float footprint = tc * max(_RS_Dir.w, _RA_March.z) / (rc * max(cosView, 0.08));
-                        float a = CloudField(mul((float3x3)_RC_WorldToLayer, n), footprint, true);
+                        float a = ShellField(mul((float3x3)_RC_WorldToLayer, n), footprint, true);
                         through = 1.0 - SlantAlpha(a, cosView);
                     }
                 }

@@ -72,7 +72,7 @@ namespace ReAtmo.Rendering
             pv.WakeCount=pv.JetCount=pv.WashCount=0;
             pv.Weather = pv.Surface = pv.WaterOrigin = pv.OceanOrigin = Vector4.zero;
             pv.Storm=null; pv.StormLayer=null; pv.RainMap=null;
-            pv.AirOptics=pv.AirOpticsClimate=pv.Shock=pv.ShockAxis=Vector4.zero;
+            pv.AirOptics=pv.AirOpticsClimate=Vector4.zero;
             pv.RadiationFog=0;
             pv.SnowSurface=pv.SnowExclusion=Vector4.zero;
             pv.RadiusKm = (float)(a.RadiusM / 1000.0);
@@ -80,13 +80,19 @@ namespace ReAtmo.Rendering
             pv.Medium = a.Medium;
             pv.Luts = a.LutsReady ? a.Luts : null;
             pv.SunColor = Color.white;
+            pv.ReflectorDirection = pv.ReflectedLight = Vector4.zero;
             pv.AtmosphereFrame = Matrix4x4.identity;
             pv.UseMeshSurface = false;
             pv.RestoreMenuDaylight = false;
+            pv.TornadoOrigin = pv.TornadoMotion = Vector4.zero;
+            pv.PlasmaCenter = Vector4.zero;
+            pv.FlightTrails?.Clear();
+            pv.TrailNearClipKm = pv.TrailFarClipKm = 0;
             pv.Clouds.Clear();
             pv.Volumes.Clear();
             pv.SunOccluders.Clear();
-            pv.CloudBuffer = false;
+            pv.CloudBuffer = pv.FadeVolumeProxies = false;
+            pv.VolumeWeight = 1f;
             pv.ShadowLayer = null;
             pv.ShadowSettings = default(VolumeSettings);
             return pv;
@@ -113,7 +119,8 @@ namespace ReAtmo.Rendering
                 pv.WorldToBody = Matrix4x4.Rotate(Quaternion.Inverse(mp.Renderer.transform.rotation));
                 pv.UseDepth = true;
                 pv.UseMeshSurface = UsesMirageScaledSurface(mp.Renderer, cam);
-                pv.RestoreMenuDaylight = pv.UseMeshSurface;
+                pv.RestoreMenuDaylight = mp.Renderer.sharedMaterial.shader.name == "Mirage/Scaled";
+                if (pv.UseMeshSurface) BindScaledShape(pv, mp.Renderer.sharedMaterial);
                 pv.ApplyBackground = true;
                 pv.Time = Time.time * MenuTimeScale;
                 AddFlatLayers(pv, a.MenuLayers);
@@ -143,16 +150,24 @@ namespace ReAtmo.Rendering
                 FillFromBody(pv, a, b, camLocal, rc.Frame.UniversalTime);
                 pv.UnitsToKm = (float)(ScaledSpace.ScaleFactor / 1000.0);
                 pv.ApplyBackground = true;
-                AddFlatLayers(pv, a.MenuLayers);
+                Material surface = b.ScaledRenderer != null ? b.ScaledRenderer.sharedMaterial : null;
+                bool nativeBands = BindScaledShape(pv, surface);
+                if (!nativeBands || !UseNativeBands(a.Config)) AddFlatLayers(pv, a.MenuLayers);
                 if (!PlanetPasses.IsVisible(pv, cam)) continue;
 
                 pv.UseMeshSurface = UsesMirageScaledSurface(b.ScaledRenderer, cam);
                 pv.UseDepth = pv.UseMeshSurface;
+                if (b.Body == rc.Frame.MainBody)
+                {
+                    var lighting = FeatureRegistry.Get<Atmosphere.AtmosphereFeature>();
+                    if (lighting != null && lighting.IsRunning)
+                        lighting.Lighting.Apply(pv,b.Body,camLocal,lighting.ReflectedLightGain,lighting.EclipseLighting);
+                }
                 var scaledEnv = FeatureRegistry.Get<EnvironmentFeature>();
                 if (!localDrawsMain && b.Body == rc.Frame.MainBody &&
                     scaledEnv != null && scaledEnv.IsRunning && b.AuroraOnly == null)
                 {
-                    try { scaledEnv.Populate(pv, b.Body, a, (Vector3)camLocal); }
+                    try { scaledEnv.Populate(pv, b.Body, a, (Vector3)camLocal, cam); }
                     catch (System.Exception ex) { scaledEnv.Faulted=true; Log.Exception("environment",ex); }
                 }
                 for(int j=0;j<bodies.Count;j++)
@@ -165,13 +180,33 @@ namespace ReAtmo.Rendering
             }
         }
 
+        private static bool UseNativeBands(Config.BodyConfig config)
+        {
+            return config?.Profile == "SolarSystem" || config?.Profile == "Automatic";
+        }
+
+        private static readonly int Oblateness = Shader.PropertyToID("_Oblateness");
+
+        private static bool BindScaledShape(PlanetView view, Material material)
+        {
+            if (material == null || material.shader == null || !material.HasProperty(Oblateness)) return false;
+            string shader = material.shader.name;
+            if (shader != "Mirage/ScaledGasGiant" && shader != "Mirage/ScaledGasGiantSimple") return false;
+            float polar = 1f - Mathf.Clamp(material.GetFloat(Oblateness), 0f, 0.25f);
+            var stretch = Matrix4x4.Scale(new Vector3(polar, 1f, polar));
+            view.AtmosphereFrame = view.WorldToBody.transpose * stretch * view.WorldToBody;
+            return true;
+        }
+
         private static bool UsesMirageScaledSurface(Renderer renderer, Camera cam)
         {
             if (renderer == null || !renderer.enabled || !renderer.gameObject.activeInHierarchy ||
                 (cam.cullingMask & (1 << renderer.gameObject.layer)) == 0) return false;
 
             Material material = renderer.sharedMaterial;
-            return material != null && material.shader != null && material.shader.name == "Mirage/Scaled";
+            if (material == null || material.shader == null) return false;
+            string shader = material.shader.name;
+            return shader == "Mirage/Scaled" || shader == "Mirage/ScaledGasGiant" || shader == "Mirage/ScaledGasGiantSimple";
         }
 
         private static void CollectLocal(RenderContext rc, Entry e)
@@ -187,41 +222,61 @@ namespace ReAtmo.Rendering
             FillFromBody(pv, a, b, rc.Camera.transform.position, rc.Frame.UniversalTime);
             pv.UnitsToKm = 0.001f;
             pv.UseDepth = true;
+            var farCamera = ReAtmoScene.FarCamera;
+            if (farCamera != null)
+            {
+                float split = farCamera.nearClipPlane * pv.UnitsToKm;
+                if (rc.Kind == CameraKind.LocalFar) pv.TrailNearClipKm = split;
+                else pv.TrailFarClipKm = split;
+            }
+            var atmosphere = FeatureRegistry.Get<Atmosphere.AtmosphereFeature>();
+            if (atmosphere != null && atmosphere.IsRunning)
+                atmosphere.Lighting.Apply(pv,b.Body,rc.Camera.transform.position,atmosphere.ReflectedLightGain,atmosphere.EclipseLighting);
             var env = FeatureRegistry.Get<EnvironmentFeature>();
             if (env != null && env.IsRunning && b.AuroraOnly == null)
             {
-                try { env.Populate(pv, b.Body, a, rc.Camera.transform.position); }
+                try { env.Populate(pv, b.Body, a, rc.Camera.transform.position, rc.Camera); }
                 catch (System.Exception ex) { env.Faulted=true; Log.Exception("environment",ex); }
             }
+            FeatureRegistry.Get<CryogenicEffects>()?.AddVents(pv,b.Body,rc.Camera);
             // When the local scene is split across two cameras, the far one handles the sky and everything
             // without local geometry; the near one only treats what it drew itself.
             pv.ApplyBackground = rc.Kind == CameraKind.LocalFar || !ReAtmoScene.FarCameraActive;
-            // Select one representation for the whole body, including flare occlusion.
             var volume = FeatureRegistry.Get<VolumeCloudFeature>();
+            var flat = FeatureRegistry.Get<FlatCloudFeature>();
             double heightM = a.Medium != null ? a.Medium.Height * 1000.0 : a.AtmosphereHeightM;
-            // Request before testing CanDraw: building the first noise volume
-            // and coverage texture is what makes the feature ready.
-            if (volume != null && volume.IsRunning && (heightM <= 0 || rc.Frame.CameraAltitude < 6.0 * heightM))
-                a.LastVolumeRequest = Time.frameCount;
-            if (volume != null && volume.CanDraw)
+            float altitudeKm = (float)(rc.Frame.CameraAltitude * 0.001);
+            bool hasVolumes = a.VolumeLayers.Count != 0;
+            float blend = flat.CanDraw ? CloudStepPlan.OrbitalVolumeWeight(altitudeKm, (float)(heightM * 0.001)) : 1f;
+            if (hasVolumes && blend > 0 && volume != null && volume.IsRunning)
             {
-                foreach (VolumeCloudLayer layer in a.VolumeLayers)
+                a.LastVolumeRequest = Time.frameCount;
+                bool ready = volume.CanDraw;
+                foreach (var layer in a.VolumeLayers) ready &= layer.CoverageReady;
+                if (ready)
                 {
-                    double limit = heightM > 0.0 ? 6.0 * heightM : 6000.0 * (layer.BottomKm + layer.ThicknessKm);
-                    if (rc.Frame.CameraAltitude >= limit || !layer.CoverageReady) continue;
-                    pv.Volumes.Add(layer);
-                    pv.SunOccluders.Add(layer.Flat);
+                    pv.VolumeWeight = blend;
+                    pv.FadeVolumeProxies = blend < 1f;
+                    pv.Volumes.AddRange(a.VolumeLayers);
+                    foreach (var layer in a.VolumeLayers) pv.SunOccluders.Add(layer.Flat);
                 }
             }
-            if (pv.Volumes.Count == 0) AddFlatLayers(pv, a.MenuLayers);
+            bool nativeBands = b.Body.pqsController == null && b.ScaledRenderer != null &&
+                BindScaledShape(pv, b.ScaledRenderer.sharedMaterial);
+            if (!nativeBands || !UseNativeBands(a.Config))
+            {
+                if (pv.Volumes.Count == 0 || pv.FadeVolumeProxies) AddFlatLayers(pv, a.MenuLayers, pv.Volumes.Count == 0);
+                else AddFlatLayers(pv, a.FlatLayers);
+            }
             e.Views.Add(pv);
         }
 
-        private static void AddFlatLayers(PlanetView pv, List<FlatCloudLayer> layers)
+        private static void AddFlatLayers(PlanetView pv, List<FlatCloudLayer> layers, bool addProxyOccluders = true)
         {
             if (!FeatureRegistry.Get<FlatCloudFeature>().CanDraw) return;
             pv.Clouds.AddRange(layers);
-            pv.SunOccluders.AddRange(layers);
+            foreach (var layer in layers)
+                if (addProxyOccluders || !layer.VolumeProxy) pv.SunOccluders.Add(layer);
         }
 
         /// <param name="camLocal">Camera position in the local (unscaled) world, metres.</param>

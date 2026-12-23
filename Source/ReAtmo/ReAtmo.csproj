@@ -22,6 +22,10 @@
     <Reference Include="$(KspManaged)\UnityEngine.*.dll" Private="false" />
   </ItemGroup>
 
+  <ItemGroup>
+    <EmbeddedResource Include="Config/SolarSystem.cfg" LogicalName="ReAtmo.SolarSystem.cfg" />
+  </ItemGroup>
+
   <ItemGroup Condition="'$(Configuration)' != 'Debug'">
     <Compile Remove="Diagnostics/**/*.cs;Core/DevConfig.cs" />
   </ItemGroup>

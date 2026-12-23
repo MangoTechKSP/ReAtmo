@@ -13,11 +13,11 @@ namespace ReAtmo.RenderCore
         {
             float speed=wind.magnitude;
             if(speed<0.025f) { System.Array.Clear(waves,0,Count); return; }
-            float wavelength=Mathf.Clamp(0.65f*speed*speed*9.81f/gravity,5,120);
+            float wavelength=Mathf.Clamp(0.78f*speed*speed*9.81f/gravity,5,235);
             float k=2*Mathf.PI/wavelength;
             // A more pronounced swell in moderate winds, still bounded by
             // steepness and by an absolute cap in storms.
-            float height=Mathf.Min(1.8f,Mathf.Min(0.0076f*speed*speed,0.105f/k));
+            float height=Mathf.Min(4.8f,Mathf.Min(0.0105f*speed*speed,0.134f/k));
             var side=new Vector2(-wind.y,wind.x);
             for(int i=0;i<Count;i++)
             {

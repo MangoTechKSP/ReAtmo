@@ -1,15 +1,21 @@
 float4 _RE_Air;      // surface heating, condensation, aerosols, rainbow
 float _RE_RadiationFog;
-float4 _RE_Climate;  // time, reentry heating, evaporated moisture, refraction enabled
-float4 _RE_Shock;    // camera-relative km and characteristic length
-float4 _RE_ShockAxis;
+float4 _RE_Climate;  // time, altitude, evaporated moisture, refraction enabled
 
-float2 RainDepth(PlanetRay ray,float3 up,float altitude)
+bool RainPath(PlanetRay ray,float ceiling,float range,out float start,out float end)
 {
-    float2 limit;
-    if(!RaySphere(ray.origin,ray.dir,_RA_Radii.x+_RW_Parameters.y,limit.x,limit.y)) return 0;
-    float start=max(0,limit.x),end=min(ray.surfaceT,min(limit.y,52));
-    if(end<=start) return 0;
+    float entry,exit;
+    bool hit=RaySphere(ray.origin,ray.dir,_RA_Radii.x+ceiling,entry,exit);
+    start=max(0,entry);
+    end=min(ray.surfaceT,min(exit,range));
+    return hit && end>start;
+}
+
+float2 RainDepth(PlanetRay ray,float3 up,float altitude,bool locateRain,out float rainDistance)
+{
+    rainDistance=0;
+    float start,end;
+    if(!RainPath(ray,_RW_Parameters.y,52,start,end)) return 0;
     // Sample fixed view intervals. Moving the ground or the cloud bottom
     // clips only the last interval, instead of relocating the entire rain field.
     float vertical=dot(ray.dir,up);
@@ -30,10 +36,13 @@ float2 RainDepth(PlanetRay ray,float3 up,float altitude)
         float dissolve=smoothstep(0.0,0.38,level);
         float profile=(0.71+0.29*dissolve)*(1-smoothstep(0.56,1.0,level));
         float visibility=1-smoothstep(19,50,t);
-        water+=sampleRain*profile*visibility*(hi-lo);
+        float depth=sampleRain*profile*visibility*(hi-lo);
+        water+=depth;
+        UNITY_BRANCH if(locateRain) rainDistance+=depth*t;
         lo=hi;
         span=min(span*1.33,5.75);
     }
+    UNITY_BRANCH if(locateRain) rainDistance/=max(water,1e-5);
     return water*float2(1-_RW_Parameters.z,_RW_Parameters.z);
 }
 
@@ -59,17 +68,69 @@ float RainImpact(float3 hit,float3 normal,float3 up,float time,float rain,float 
     return (ring*0.36*upward+splash*0.62)*wetness*fade;
 }
 
-// Primary bow near the antisolar direction. Water dispersion increases
-// the angular radius from violet (40.6 degrees) to red (42.3 degrees).
-float3 RainBow(float3 dir,float3 up,float daylight,float rainbowRain)
+// Broad dot-product bounds avoid evaluating the spectrum or looking up
+// the position of the droplets for rays outside the two caustics.
+float RainbowCosine(float3 dir,float rainFraction)
 {
-    if(rainbowRain<=0.013 || dot(up,_RA_SunDir.xyz)<0) return 0;
-    float c=dot(dir,-_RA_SunDir.xyz);
-    if(c<0.725 || c>0.782) return 0;
-    float angle=acos(clamp(c,-1,1));
-    float3 delta=(angle-float3(0.7383,0.7248,0.7090))*220;
-    float3 arc=exp(-delta*delta);
-    return arc*(0.095*daylight*(1-exp(-0.25*rainbowRain)));
+    UNITY_BRANCH if(_RE_Air.w<=0.5 || rainFraction<=0 || max(_RA_Sun.r,max(_RA_Sun.g,_RA_Sun.b))<=0)
+        return 0;
+    float cosine=dot(dir,-_RA_SunDir.xyz);
+    return ((cosine>0.724 && cosine<0.773) || (cosine>0.573 && cosine<0.660)) ? cosine : 0;
+}
+
+float3 RainbowSpectrum(float cosine)
+{
+    float angle=acos(cosine)*(180.0/RA_PI);
+    bool primary=cosine>0.70;
+    // One internal reflection puts red at the outer edge. Two reflections
+    // reverse the order and broaden the weaker secondary bow.
+    float4 shortWave=(angle-(primary ? float4(40.60,40.96,41.30,41.57) :
+        float4(53.20,52.57,52.03,51.55)))*(primary ? 4.1 : 2.65);
+    float3 longWave=(angle-(primary ? float3(41.83,42.07,42.30) :
+        float3(51.15,50.77,50.36)))*(primary ? 4.1 : 2.65);
+    shortWave=exp(-shortWave*shortWave);
+    longWave=exp(-longWave*longWave);
+    float3 spectrum=shortWave.x*float3(0.34,0.02,0.83)+shortWave.y*float3(0.03,0.20,1)+
+        shortWave.z*float3(0.01,0.68,0.71)+shortWave.w*float3(0.07,0.89,0.06)+
+        longWave.x*float3(0.69,0.62,0.02)+longWave.y*float3(0.79,0.26,0.01)+
+        longWave.z*float3(0.91,0.04,0.01);
+    return spectrum*(primary ? 1.0 : 0.24);
+}
+
+float3 RainBow(FullscreenVaryings i,PlanetRay ray,float cosine,float depth,float distance)
+{
+    UNITY_BRANCH if(depth<=0.013) return 0;
+    float3 offset=ray.dir*distance;
+    float3 drop=ray.origin+offset;
+    float radius=length(drop);
+    float solar=dot(drop,_RA_SunDir.xyz)/radius;
+    float sunlit=PlanetShadow(radius,solar);
+    UNITY_BRANCH if(sunlit<=0) return 0;
+    sunlit*=CloudBeam(drop,radius)*TerrainLight(offset,radius-_RA_Radii.x);
+    UNITY_BRANCH if(sunlit<=0.001) return 0;
+
+    // Use the cloud moment as a depth test, so a cloud behind the rain
+    // can supply a dark background without attenuating the bow.
+    float visibility=1;
+    UNITY_BRANCH if(_RV_Enable.x>0.5)
+    {
+        float2 moments=tex2Dlod(_RV_Buffer1,float4(i.uv,0,0)).rg;
+        if(moments.y>1e-4)
+        {
+            float cloudDistance=moments.x/moments.y;
+            if(cloudDistance<ray.surfaceT)
+            {
+                float transition=0.25+0.09*distance;
+                float foreground=smoothstep(-transition,transition,distance-cloudDistance);
+                visibility=1-foreground*(1-tex2Dlod(_RV_Buffer0,float4(i.uv,0,0)).a)*_RV_Weight;
+            }
+        }
+    }
+    float3 direct=_RA_Sun.rgb*TransmittanceToTop(radius,solar)*sunlit;
+    float midHeight=length(ray.origin+0.5*offset)-_RA_Radii.x;
+    float3 view=exp(-SampleMedium(midHeight).ext*distance);
+    float rainLight=0.14*(1-exp(-0.31*depth));
+    return RainbowSpectrum(cosine)*direct*view*(visibility*rainLight);
 }
 
 float LowLayerPath(float distance,float altitude,float elevation,float radius,float scale)
@@ -140,27 +201,6 @@ void ApplyAirOptics(FullscreenVaryings i,PlanetRay ray,float3 up,float daylight,
         twinkle=random*0.15*saturate(airMass)*smoothstep(0.06,0.18,elevation)*smoothstep(0.03,0.27,max(scene.r,max(scene.g,scene.b)));
     }
 
-    if(_RE_Shock.w>0)
-    {
-        float t=dot(_RE_Shock.xyz,ray.dir);
-        if(t>0 && t<ray.surfaceT+_RE_Shock.w)
-        {
-            float3 front=ray.dir*t-_RE_Shock.xyz;
-            float axis=dot(front,_RE_ShockAxis.xyz);
-            float mach=_RE_ShockAxis.w;
-            float heatFlux=_RE_Climate.y;
-            float3 side=front-_RE_ShockAxis.xyz*axis;
-            float radius=length(side);
-            float cone=_RE_Shock.w*0.29+max(0,-axis)/sqrt(max(0.1,mach*mach-1));
-            float belt=(1-smoothstep(0.0,0.25,abs(radius-cone)/_RE_Shock.w))*
-                smoothstep(-3.7,-0.16,axis/_RE_Shock.w)*(1-smoothstep(0.09,0.47,axis/_RE_Shock.w));
-            float billow=Noise2(float2(radius,axis)*284+float2(clock*9,-clock*12))-0.5;
-            bend+=belt*(_RE_Shock.w/max(t,0.02))*0.026*(billow+0.24);
-            horizontal-=belt*billow*0.002;
-            float outside=smoothstep(t,t+_RE_Shock.w*0.65,ray.surfaceT);
-            lum+=float3(1,0.28,0.075)*heatFlux*belt*outside*0.023;
-        }
-    }
     if(abs(bend)+abs(horizontal)>0.00006)
     {
         float eye;
@@ -176,7 +216,7 @@ void ApplyAirOptics(FullscreenVaryings i,PlanetRay ray,float3 up,float daylight,
             float originalDepth=SceneEyeDepth(SAMPLE_DEPTH_TEXTURE_LOD(_CameraDepthTexture,float4(uv,0,0)));
             float eyeDepth=SceneEyeDepth(SAMPLE_DEPTH_TEXTURE_LOD(_CameraDepthTexture,float4(shifted,0,0)));
             bool clear=originalDepth>1e18 && eyeDepth>1e18;
-            bool same=originalDepth>max(45.0,1000*(_RE_Shock.w+length(_RE_Shock.xyz))) &&
+            bool same=originalDepth>45.0 &&
                 abs(eyeDepth-originalDepth)<0.035*originalDepth;
             if(clear || same) scene=tex2Dlod(_RA_SceneCopy,float4(CopyUV(shifted),0,0)).rgb;
         }

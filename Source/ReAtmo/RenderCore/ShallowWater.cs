@@ -48,7 +48,7 @@ namespace ReAtmo.RenderCore
         }
 
         internal static int ExpandedGrid(int grid,int range) => grid*(2+range)/2;
-        public static float ResponseGain(int response) => response<=0 ? 1f : response==1 ? 1.40f : 1.82f;
+        public static float ResponseGain(int response) => response<=0 ? 1f : response==1 ? 1.64f : 2.12f;
 
         public float Height(int x,int y) => state[y*N+x].x;
 
@@ -74,7 +74,7 @@ namespace ReAtmo.RenderCore
         // Centres are in grid indices; all lengths and heights are metres.
         public void Downwash(Vector2 centre,Vector2 forward,float width,float strength)
         {
-            Footprint(centre,forward,Mathf.Clamp(width,2.5f,14),1.36f,0.44f*strength);
+            Footprint(centre,forward,Mathf.Clamp(width,2.5f,14),1.36f,0.54f*strength);
         }
 
         // A depressed core with an elevated rim. Integral of (4q-1)(1-q)^2
@@ -145,7 +145,7 @@ namespace ReAtmo.RenderCore
                 pixels[k]=new Color32((byte)(128.5f+state[k].x*(127/0.55f)),
                     (byte)Mathf.Clamp(128.5f+slope*(state[k-1].x-state[k+1].x),1,255),
                     (byte)Mathf.Clamp(128.5f+slope*(state[k-N].x-state[k+N].x),1,255),
-                    (byte)(255*Mathf.Clamp01(1.9f*compression)));
+                    (byte)(255*Mathf.Clamp01(2.35f*compression)));
             }
         }
     }

@@ -28,6 +28,7 @@ namespace ReAtmo
     {
         private static readonly List<BodyBinding> all = new List<BodyBinding>();
         private static readonly Dictionary<CelestialBody, BodyBinding> byBody = new Dictionary<CelestialBody, BodyBinding>();
+        private static readonly Dictionary<string, BodyBinding> byName = new Dictionary<string, BodyBinding>();
 
         public static IList<BodyBinding> All { get { return all; } }
 
@@ -37,11 +38,17 @@ namespace ReAtmo
             return body != null && byBody.TryGetValue(body, out b) ? b : null;
         }
 
+        public static BodyBinding Get(string name)
+        {
+            return name != null && byName.TryGetValue(name, out var body) ? body : null;
+        }
+
         /// <summary>Rebuilds all bindings. Called on scene start and whenever configs or profile selection change.</summary>
         public static void Rebind()
         {
             all.Clear();
             byBody.Clear();
+            byName.Clear();
 
             List<CelestialBody> bodies = FlightGlobals.fetch != null ? FlightGlobals.Bodies : null;
             if (bodies == null) return;
@@ -61,7 +68,7 @@ namespace ReAtmo
                     AtmosphereHeight = body.atmosphere ? body.atmosphereDepth : 0.0,
                     ScaledTransform = body.scaledBody != null ? body.scaledBody.transform : null,
                     Afg = body.afg,
-                    Config = ConfigDatabase.Resolve(body.bodyName)
+                    Config = ConfigDatabase.ResolveForBody(body)
                 };
                 if (b.Config != null) configured++;
                 else if (b.HasStockAtmosphere && RenderCore.Aurora.For(b.Name).Top>0)
@@ -70,6 +77,7 @@ namespace ReAtmo
                     b.ScaledRenderer = b.ScaledTransform.GetComponent<Renderer>();
                 all.Add(b);
                 byBody[body] = b;
+                byName[b.Name] = b;
             }
 
             var orphans = new List<string>();

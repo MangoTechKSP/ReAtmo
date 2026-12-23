@@ -1,7 +1,6 @@
 using System;
 using System.Collections.Generic;
 using ReAtmo.Atmosphere;
-using ReAtmo.Clouds;
 using ReAtmo.Config;
 using ReAtmo.RenderCore;
 using ReAtmo.Rendering;
@@ -11,313 +10,228 @@ using UnityEngine.Rendering;
 
 namespace ReAtmo.Flares
 {
-    /// <summary>Reads the SUN_FLARE node of a star's config.</summary>
     public static class SunFlareStyles
     {
-        private static readonly Dictionary<BodyConfig, SunFlareStyle> cache = new Dictionary<BodyConfig, SunFlareStyle>();
+        private static readonly Dictionary<BodyConfig, SunFlareStyle> profiles = new Dictionary<BodyConfig, SunFlareStyle>();
 
-        public static void Clear() { cache.Clear(); }
+        public static void Clear() => profiles.Clear();
 
-        /// <returns>Null when the body's active config does not describe a flare.</returns>
-        public static SunFlareStyle For(BodyConfig cfg)
+        public static SunFlareStyle For(BodyConfig config)
         {
-            if (cfg == null) return null;
-            SunFlareStyle style;
-            if (cache.TryGetValue(cfg, out style)) return style;
+            if (config?.SunFlare == null) return null;
+            if (profiles.TryGetValue(config, out var profile)) return profile;
 
-            ConfigNode n = cfg.SunFlare;
-            if (n != null)
+            ConfigNode root = config.SunFlare;
+            profile = new SunFlareStyle();
+            float Read(string section, string key, float fallback, float low = 0, float high = 8)
             {
-                style = new SunFlareStyle();
-                Vector3 c = MediumBuilder.Vec3(n.GetValue("color"), new Vector3(style.Color.r, style.Color.g, style.Color.b));
-                style.Color = new Color(c.x, c.y, c.z);
-                style.Intensity = Math.Max(0f, MediumBuilder.Float(n.GetValue("intensity"), style.Intensity));
-                style.Size = Mathf.Clamp(MediumBuilder.Float(n.GetValue("size"), style.Size), 0.05f, 10f);
-                style.DistanceFalloff = Mathf.Clamp01(MediumBuilder.Float(n.GetValue("distanceFalloff"), style.DistanceFalloff));
-
-                ConfigNode glow = n.GetNode("GLOW");
-                if (glow != null)
-                {
-                    style.Glow = Math.Max(0f, MediumBuilder.Float(glow.GetValue("strength"), style.Glow));
-                    style.Rays = Math.Max(0f, MediumBuilder.Float(glow.GetValue("rays"), style.Rays));
-                }
-                ConfigNode spikes = n.GetNode("SPIKES");
-                if (spikes != null)
-                {
-                    style.Spikes = Mathf.Clamp(Mathf.RoundToInt(MediumBuilder.Float(spikes.GetValue("count"), style.Spikes)), 0, 32);
-                    style.SpikeIntensity = Math.Max(0f, MediumBuilder.Float(spikes.GetValue("strength"), style.SpikeIntensity));
-                    style.SpikeLength = Math.Max(0.01f, MediumBuilder.Float(spikes.GetValue("length"), style.SpikeLength));
-                    style.SpikeRotation = MediumBuilder.Float(spikes.GetValue("rotation"), style.SpikeRotation);
-                }
-                ConfigNode ghosts = n.GetNode("GHOSTS");
-                if (ghosts != null)
-                {
-                    style.Ghosts = Math.Max(0f, MediumBuilder.Float(ghosts.GetValue("strength"), style.Ghosts));
-                    style.GhostSize = Mathf.Clamp(MediumBuilder.Float(ghosts.GetValue("size"), style.GhostSize), 0.05f, 10f);
-                    style.Blades = Mathf.Clamp(Mathf.RoundToInt(MediumBuilder.Float(ghosts.GetValue("blades"), style.Blades)), 0, 16);
-                }
-                ConfigNode halo = n.GetNode("HALO");
-                if (halo != null)
-                {
-                    style.Halo = Math.Max(0f, MediumBuilder.Float(halo.GetValue("strength"), style.Halo));
-                    style.HaloRadius = Mathf.Clamp(MediumBuilder.Float(halo.GetValue("radius"), style.HaloRadius), 0.02f, 2f);
-                }
-                ConfigNode streak = n.GetNode("STREAK");
-                if (streak != null)
-                {
-                    style.Streak = Math.Max(0f, MediumBuilder.Float(streak.GetValue("strength"), style.Streak));
-                    style.StreakLength = Mathf.Clamp(MediumBuilder.Float(streak.GetValue("length"), style.StreakLength), 0.02f, 5f);
-                }
+                ConfigNode node = section == null ? root : root.GetNode(section);
+                return Mathf.Clamp(MediumBuilder.Float(node?.GetValue(key), fallback), low, high);
             }
-            cache[cfg] = style;
-            return style;
+
+            var color = MediumBuilder.Vec3(root.GetValue("color"), (Vector4)profile.Color);
+            profile.Color = new Color(color.x, color.y, color.z);
+            profile.Intensity = Read(null, "intensity", profile.Intensity);
+            profile.Size = Read(null, "size", profile.Size, 0.05f, 6);
+            profile.DistanceFalloff = Read(null, "distanceFalloff", profile.DistanceFalloff, 0, 1);
+            profile.Glow = Read("GLOW", "strength", profile.Glow);
+            profile.Rays = Read("GLOW", "rays", profile.Rays);
+            profile.Spikes = Mathf.RoundToInt(Read("SPIKES", "count", profile.Spikes, 0, 32));
+            profile.SpikeIntensity = Read("SPIKES", "strength", profile.SpikeIntensity);
+            profile.SpikeLength = Read("SPIKES", "length", profile.SpikeLength, 0.01f, 1.2f);
+            profile.SpikeRotation = Read("SPIKES", "rotation", profile.SpikeRotation, -360, 360);
+            profile.Ghosts = Read("GHOSTS", "strength", profile.Ghosts);
+            profile.GhostSize = Read("GHOSTS", "size", profile.GhostSize, 0.05f, 6);
+            profile.Blades = Mathf.RoundToInt(Read("GHOSTS", "blades", profile.Blades, 0, 16));
+            profile.Halo = Read("HALO", "strength", profile.Halo);
+            profile.HaloRadius = Read("HALO", "radius", profile.HaloRadius, 0.02f, 0.9f);
+            profile.Streak = Read("STREAK", "strength", profile.Streak);
+            profile.StreakLength = Read("STREAK", "length", profile.StreakLength, 0.02f, 1.2f);
+            profiles.Add(config, profile);
+            return profile;
         }
 
-        /// <summary>The flare of the system's main star, for scenes that have no planetary system (the main menu).</summary>
         public static SunFlareStyle Primary()
         {
-            if (Planetarium.fetch != null && Planetarium.fetch.Sun != null)
-            {
-                SunFlareStyle s = For(ConfigDatabase.Resolve(Planetarium.fetch.Sun.bodyName));
-                if (s != null) return s;
-            }
-            return For(ConfigDatabase.Resolve("Sun"));
+            string star = Planetarium.fetch?.Sun?.bodyName;
+            return (star == null ? null : For(ConfigDatabase.Resolve(star))) ?? For(ConfigDatabase.Resolve("Sun"));
         }
     }
 
-    /// <summary>
-    /// The glare of the stars: replaces the game's sun flare with one that reddens at sunset, dims behind
-    /// clouds and is cut off by terrain, vessels, planets and moons (eclipses included).
-    /// Any body whose config has a SUN_FLARE node gets one, so systems with several stars work.
-    /// </summary>
     public sealed class SunFlareFeature : RenderFeature
     {
-        public override string Id { get { return "sunflare"; } }
-        public override int Order { get { return 900; } }
-
-        /// <summary>The main star's angular radius seen from Kerbin, used where no planetary system exists.</summary>
-        private const float MenuAngularRadius = 0.0192f;
-
-        private FloatSetting intensity;
-        private ChoiceSetting ghosts;
-        private BoolSetting spikes;
-        private BoolSetting rays;
-        private BoolSetting halo;
-        private BoolSetting streak;
-        private BoolSetting cloudOcclusion;
-        private IntSetting depthTaps;
-
-        private Material material;
-        private Material cloudMaterial;
-        private Material volumeMaterial;
-        private readonly List<SunFlareView> pool = new List<SunFlareView>();
-
-        public override void DeclareSettings(SettingsBuilder settings)
+        public override string Id => "sunflare";
+        public override int Order => 900;
+        private FloatSetting gain;
+        private IntSetting taps;
+        private ChoiceSetting reflections;
+        private BoolSetting diffraction, fineRings, irisHalo, sensorBloom, clouds, exhaustFlare;
+        private Material lens, flatClouds, volumetricClouds;
+        private readonly SunFlareView emitter = new SunFlareView();
+        internal bool NeedsEngineSnapshot => IsRunning && exhaustFlare.Value && lens != null && ReAtmoScene.LocalPassActive;
+        private readonly SunFlareStyle nozzleLens = new SunFlareStyle
         {
-            intensity = settings.Float("intensity", 1f, 0.1f, 2.5f);
-            ghosts = settings.Choice("ghosts", new[] { "opt_ghosts_off", "opt_ghosts_few", "opt_ghosts_all" }, 2, 0, 1, 2, 2);
-            spikes = settings.Bool("spikes", true);
-            rays = settings.Bool("rays", true, false, true, true, true);
-            halo = settings.Bool("halo", true, false, true, true, true);
-            streak = settings.Bool("streak", true, false, false, true, true);
-            cloudOcclusion = settings.Bool("cloudOcclusion", true, false, true, true, true);
-            depthTaps = settings.Int("depthTaps", 12, 1, 16, 4, 8, 12, 16);
+            Color = new Color(1, 0.64f, 0.39f), Glow = 0.82f, Size = 0.48f,
+            Ghosts = 0.15f, SpikeIntensity = 0.14f, Streak = 0.15f, Halo = 0.1f
+        };
+
+        public override void DeclareSettings(SettingsBuilder builder)
+        {
+            gain = builder.Float("intensity", 1, 0.1f, 2.5f);
+            taps = builder.Int("depthTaps", 12, 1, 16, 4, 8, 12, 16);
+            reflections = builder.Choice("ghosts", new[] { "opt_ghosts_off", "opt_ghosts_few", "opt_ghosts_all" }, 2, 0, 1, 2, 2);
+            diffraction = builder.Bool("spikes", true);
+            fineRings = builder.Bool("rays", true, false, true, true, true);
+            irisHalo = builder.Bool("halo", true, false, true, true, true);
+            sensorBloom = builder.Bool("streak", true, false, false, true, true);
+            clouds = builder.Bool("cloudOcclusion", true, false, true, true, true);
+            exhaustFlare = builder.Bool("exhaustFlare", true, false, true, true, true);
         }
 
         public override void Create()
         {
-            material = ShaderLibrary.CreateMaterial(SunFlarePass.FlareShader);
-            cloudMaterial = ShaderLibrary.CreateMaterial(PlanetPasses.FlatCloudShader);
-            volumeMaterial = ShaderLibrary.CreateMaterial(VolumeCloudPass.ShaderName);
-        }
-
-        public override void OnShadersReloaded()
-        {
-            DestroyMaterials();
-            Create();
+            lens = ShaderLibrary.CreateMaterial(SunFlarePass.FlareShader);
+            flatClouds = ShaderLibrary.CreateMaterial(PlanetPasses.FlatCloudShader);
+            volumetricClouds = ShaderLibrary.CreateMaterial(VolumeCloudPass.ShaderName);
         }
 
         public override void Destroy()
         {
-            DestroyMaterials();
-            SunFlarePass.Release();
+            UnityEngine.Object.Destroy(lens);
+            UnityEngine.Object.Destroy(flatClouds);
+            UnityEngine.Object.Destroy(volumetricClouds);
+            emitter.Clouds.Clear();
             SunFlareStyles.Clear();
         }
 
-        private void DestroyMaterials()
+        public override void OnShadersReloaded()
         {
-            if (material != null) UnityEngine.Object.Destroy(material);
-            if (cloudMaterial != null) UnityEngine.Object.Destroy(cloudMaterial);
-            if (volumeMaterial != null) UnityEngine.Object.Destroy(volumeMaterial);
-            material = null;
-            cloudMaterial = null;
-            volumeMaterial = null;
+            Destroy();
+            Create();
         }
 
-        public override bool AcceptsCamera(CameraKind kind)
+        public override bool AcceptsCamera(CameraKind kind) =>
+            kind == CameraKind.Menu || kind == CameraKind.Scaled || kind == CameraKind.Local;
+
+        public override void Render(RenderContext context)
         {
-            return kind == CameraKind.Menu || kind == CameraKind.Scaled || kind == CameraKind.Local;
-        }
+            CameraKind kind = context.Kind;
+            bool local = kind == CameraKind.Local;
+            bool menu = kind == CameraKind.Menu;
+            if (lens == null || (!menu && local != ReAtmoScene.LocalPassActive)) return;
+            Camera camera = context.Camera;
+            var planets = PlanetCollector.For(context);
+            if (local && planets.Count > 0 && planets[0].BelowWater) return;
 
-        public override void Render(RenderContext rc)
-        {
-            // The flare goes on top of the finished scene, so it belongs to whichever camera draws last.
-            if (rc.Kind == CameraKind.Local && !ReAtmoScene.LocalPassActive) return;
-            if (rc.Kind == CameraKind.Scaled && ReAtmoScene.LocalPassActive) return;
-
-            List<PlanetView> planets = PlanetCollector.For(rc);
-            bool underwater = rc.Kind == CameraKind.Local && planets.Count > 0 && planets[0].BelowWater;
-            int count = 0;
-            if (material != null && !underwater)
-                count = rc.Kind == CameraKind.Menu ? CollectMenu(rc, planets) : CollectStars(rc, planets);
-
-            if (count == 0) return;
-
-            AtmosphereFeature atmosphere = FeatureRegistry.Get<AtmosphereFeature>();
-            PassSettings s = atmosphere != null
-                ? atmosphere.BuildSettings(rc.Camera)
-                : new PassSettings { Steps = 16, Exposure = 10f, GammaTarget = QualitySettings.activeColorSpace == ColorSpace.Gamma, HdrTarget = rc.Camera.allowHDR };
-            bool airRunning = atmosphere != null && atmosphere.IsRunning;
-
-            bool cloudsRunning = cloudOcclusion.Value && (cloudMaterial != null || volumeMaterial != null);
-
-            var fs = new FlareSettings
+            var atmosphere = FeatureRegistry.Get<AtmosphereFeature>();
+            PassSettings settings = atmosphere != null ? atmosphere.BuildSettings(camera) : new PassSettings
             {
-                Intensity = intensity.Value,
-                GhostCount = ghosts.Value == 0 ? 0 : (ghosts.Value == 1 ? 4 : 8),
-                Spikes = spikes.Value,
-                Rays = rays.Value,
-                Halo = halo.Value,
-                Streak = streak.Value,
-                DepthTaps = depthTaps.Value,
-                HdrGain = 1f
+                Steps = 16, Exposure = 10, HdrTarget = camera.allowHDR,
+                GammaTarget = QualitySettings.activeColorSpace == ColorSpace.Gamma
             };
-
-            CommandBuffer cb = rc.Buffer(InjectionPoint.AfterTransparent);
-            PlanetPasses.SetCamera(cb, rc.Camera, s);
-
-            for (int i = 0; i < count; i++)
+            var controls = new FlareSettings
             {
-                SunFlareView view = pool[i];
-                Vector2 ndc;
-                if (view.Visibility <= 0f || !SunFlarePass.Project(rc.Camera, view.Direction, out ndc) || SunFlarePass.EdgeFade(ndc) <= 0f) continue;
-
-                view.Air = airRunning ? SunFlarePass.FindAir(planets, view.Direction) : null;
-                view.Clouds.Clear();
-                if (cloudsRunning)
-                    for (int p = 0; p < planets.Count; p++)
-                        if (planets[p].SunOccluders.Count > 0) view.Clouds.Add(planets[p]);
-
-                if (view.UseDepth) rc.RequireDepth();
-                SunFlarePass.Draw(cb, material, cloudsRunning ? cloudMaterial : null, cloudsRunning ? volumeMaterial : null, view, rc.Camera, s, fs);
-            }
-        }
-
-        private SunFlareView Rent(int index)
-        {
-            while (pool.Count <= index) pool.Add(new SunFlareView());
-            SunFlareView v = pool[index];
-            v.Visibility = 1f;
-            v.Brightness = 1f;
-            v.Air = null;
-            v.Clouds.Clear();
-            return v;
-        }
-
-        /// <summary>The main menu has no planetary system: the star is wherever the backdrop's sunlight comes from.</summary>
-        private int CollectMenu(RenderContext rc, List<PlanetView> planets)
-        {
-            Light sun = MenuScene.SunLight;
-            SunFlareStyle style = SunFlareStyles.Primary();
-            if (sun == null || style == null) return 0;
-
-            SunFlareView v = Rent(0);
-            v.Style = style;
-            v.Direction = -sun.transform.forward;
-            v.AngularRadius = MenuAngularRadius;
-            v.UseDepth = true;
-
-            // The backdrop planets may or may not be in the depth texture, so they are also tested by shape.
-            for (int i = 0; i < planets.Count && v.Visibility > 0f; i++)
+                Intensity = gain.Value, GhostCount = reflections.Value * 4, Spikes = diffraction.Value,
+                Rays = fineRings.Value, Halo = irisHalo.Value, Streak = sensorBloom.Value,
+                DepthTaps = Mathf.Max(1, Mathf.RoundToInt(taps.Value * settings.WorkScale)), HdrGain = 1
+            };
+            CommandBuffer buffer = null;
+            void Submit()
             {
-                PlanetView planet = planets[i];
-                Vector3 centre = planet.AtmosphereFrame.MultiplyVector(-planet.CameraPosKm);
-                Vector3 direction = planet.AtmosphereFrame.MultiplyVector(v.Direction).normalized;
-                v.Visibility *= BodyVisibility(centre, planet.RadiusKm, direction, v.AngularRadius);
+                if (emitter.Visibility < 0.0001f ||
+                    !SunFlarePass.Project(camera, emitter.Direction, out Vector2 screen) ||
+                    SunFlarePass.EdgeFade(screen) <= 0) return;
+                emitter.Air = atmosphere?.IsRunning == true ? SunFlarePass.FindAir(planets, emitter.Direction) : null;
+                emitter.Clouds.Clear();
+                if (clouds.Value && emitter.EyeDepth <= 0)
+                    foreach (PlanetView planet in planets)
+                        if (planet.SunOccluders.Count > 0 || planet.Volumes.Count > 0) emitter.Clouds.Add(planet);
+                if (emitter.UseDepth) context.RequireDepth();
+                if (buffer == null)
+                {
+                    buffer = context.Buffer(InjectionPoint.AfterTransparent);
+                    PlanetPasses.SetCamera(buffer, camera, settings);
+                }
+                SunFlarePass.Draw(buffer, lens, flatClouds, volumetricClouds, emitter, camera, settings, controls);
             }
-            return 1;
-        }
 
-        private int CollectStars(RenderContext rc, List<PlanetView> planets)
-        {
-            IList<BodyBinding> bodies = BodyRegistry.All;
-            if (bodies.Count == 0) return 0;
+            emitter.UseDepth = menu || local;
+            emitter.EyeDepth = 0;
+            emitter.SourceDistance = 0;
+            emitter.Visibility = emitter.Brightness = 1;
+            if (menu)
+            {
+                var sun = MenuScene.SunLight;
+                emitter.Style = SunFlareStyles.Primary();
+                if (sun == null || emitter.Style == null) return;
+                emitter.Direction = -sun.transform.forward;
+                emitter.AngularRadius = 0.0192f;
+                foreach (var planet in planets)
+                {
+                    Vector3 direction = planet.AtmosphereFrame.MultiplyVector(emitter.Direction).normalized;
+                    emitter.Visibility *= Occlusion(-planet.CameraPosKm, direction, planet.RadiusKm, emitter.AngularRadius);
+                }
+                Submit();
+                return;
+            }
 
-            bool scaled = rc.Kind == CameraKind.Scaled && ScaledSpace.Instance != null;
-            Vector3d cam = scaled
-                ? ScaledSpace.ScaledToLocalSpace(rc.Camera.transform.position)
-                : (Vector3d)rc.Camera.transform.position;
-            double reference = ReferenceDistance();
-
-            int count = 0;
+            Vector3d position = local || ScaledSpace.Instance == null ? (Vector3d)camera.transform.position
+                : ScaledSpace.ScaledToLocalSpace(camera.transform.position);
+            CelestialBody sunBody = Planetarium.fetch?.Sun;
+            CelestialBody home = FlightGlobals.GetHomeBody();
+            var bodies = BodyRegistry.All;
             for (int i = 0; i < bodies.Count; i++)
             {
-                BodyBinding star = bodies[i];
-                if (star.Body == null) continue;
-                SunFlareStyle style = SunFlareStyles.For(star.Config);
-                if (style == null) continue;
-
-                Vector3d toStar = star.Body.position - cam;
-                double dist = toStar.magnitude;
-                if (dist <= star.Radius * 1.02) continue;       // inside the star
-
-                SunFlareView v = Rent(count);
-                v.Style = style;
-                Vector3d dir = toStar / dist;
-                v.Direction = new Vector3((float)dir.x, (float)dir.y, (float)dir.z);
-                v.AngularRadius = (float)Math.Asin(Math.Min(1.0, star.Radius / dist));
-                // Depth is only meaningful on the local camera; in scaled space bodies are tested by shape below.
-                v.UseDepth = rc.Kind == CameraKind.Local;
-
-                if (reference > 0.0 && style.DistanceFalloff > 0f)
-                    v.Brightness = Mathf.Clamp((float)Math.Pow(reference / dist, 2.0 * style.DistanceFalloff), 0.02f, 6f);
-
-                // Every other body that is nearer than the star can cover it: the ground at sunset, a moon in an eclipse.
-                for (int j = 0; j < bodies.Count && v.Visibility > 0f; j++)
+                var body = bodies[i];
+                if (body.Body == null) continue;
+                var profile = SunFlareStyles.For(body.Config);
+                if (profile == null) continue;
+                Vector3d vector = body.Body.position - position;
+                double distance = vector.magnitude;
+                if (distance <= body.Radius) continue;
+                Vector3d direction = vector / distance;
+                emitter.Style = profile;
+                emitter.Direction = direction;
+                emitter.AngularRadius = (float)Math.Asin(body.Radius / distance);
+                if (!SunFlarePass.Project(camera, emitter.Direction, out Vector2 project) ||
+                    SunFlarePass.EdgeFade(project) <= 0) continue;
+                double baseline = home == null || sunBody == null ? distance : (home.position - sunBody.position).magnitude;
+                emitter.Brightness = Mathf.Clamp((float)Math.Pow(Math.Max(1, baseline) / distance, 2 * profile.DistanceFalloff), 0.015f, 8);
+                emitter.Visibility = 1;
+                for (int n = 0; n < bodies.Count && emitter.Visibility > 0; n++)
                 {
-                    BodyBinding other = bodies[j];
-                    if (j == i || other.Body == null) continue;
-                    Vector3d rel = other.Body.position - cam;
-                    double d = rel.magnitude;
-                    if (d >= dist) continue;
-
-                    double bodyAngle = d > other.Radius ? Math.Asin(other.Radius / d) : Math.PI * 0.5;
-                    double cos = Vector3d.Dot(rel, toStar) / Math.Max(d * dist, 1e-9);
-                    double separation = Math.Acos(Math.Max(-1.0, Math.Min(1.0, cos)));
-                    v.Visibility *= SunFlarePass.DiscVisibility(separation, v.AngularRadius, bodyAngle);
+                    if (n == i || bodies[n].Body == null) continue;
+                    Vector3d rel = bodies[n].Body.position - position;
+                    if (rel.sqrMagnitude >= distance * distance) continue;
+                    emitter.Visibility *= Occlusion(rel, direction, bodies[n].Radius, emitter.AngularRadius);
                 }
-                count++;
+                Submit();
             }
-            return count;
+
+            if (!local || !exhaustFlare.Value) return;
+            var engine = FeatureRegistry.Get<EnvironmentFeature>()?.ActiveEngines;
+            if (engine == null || engine.Owner == null || engine.Thrust < 2) return;
+            Vector3d offset = engine.Owner.GetWorldPos3D() - position + (Vector3d)(engine.Nozzle + engine.Direction * 1.1f);
+            float length = (float)offset.magnitude;
+            if (length < 0.8f || length > 5000) return;
+            emitter.Style = nozzleLens;
+            emitter.Direction = offset / length;
+            emitter.EyeDepth = Vector3.Dot(offset, camera.transform.forward);
+            emitter.SourceDistance = length;
+            emitter.AngularRadius = Mathf.Clamp(Mathf.Sqrt(engine.Thrust) * 0.036f / length, 0.0005f, 0.05f);
+            emitter.Brightness = Mathf.Clamp01(engine.Thrust / (engine.Thrust + length * length * 0.06f)) * 0.72f;
+            emitter.Visibility = Mathf.SmoothStep(0.08f, 1f, Mathf.Clamp01(0.52f - 0.6f * Vector3.Dot(engine.Direction, emitter.Direction)));
+            Submit();
         }
 
-        /// <param name="toBody">Body centre relative to the camera, any length unit shared with radius.</param>
-        private static float BodyVisibility(Vector3 toBody, float radius, Vector3 starDirection, float starAngle)
+        private static float Occlusion(Vector3d center, Vector3d towardLight, double radius, double lightRadius)
         {
-            float d = toBody.magnitude;
-            if (d <= 1e-6f) return 1f;
-            double bodyAngle = d > radius ? Math.Asin(radius / d) : Math.PI * 0.5;
-            double separation = Math.Acos(Mathf.Clamp(Vector3.Dot(toBody / d, starDirection), -1f, 1f));
-            return SunFlarePass.DiscVisibility(separation, starAngle, bodyAngle);
-        }
-
-        /// <summary>How far the home planet is from the system's main star: the distance at which a flare has its designed brightness.</summary>
-        private static double ReferenceDistance()
-        {
-            CelestialBody home = FlightGlobals.GetHomeBody();
-            CelestialBody root = Planetarium.fetch != null ? Planetarium.fetch.Sun : null;
-            if (home == null || root == null || home == root) return 0.0;
-            return (home.position - root.position).magnitude;
+            double ahead = Vector3d.Dot(center, towardLight);
+            if (ahead <= 0) return 1;
+            double distance = center.magnitude;
+            if (distance <= radius) return 0;
+            double angle = Math.Atan2(Vector3d.Cross(center, towardLight).magnitude, ahead);
+            return SunFlarePass.DiscVisibility(angle, lightRadius, Math.Asin(radius / distance));
         }
     }
 }

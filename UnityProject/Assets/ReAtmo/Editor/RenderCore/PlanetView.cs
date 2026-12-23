@@ -32,12 +32,15 @@ namespace ReAtmo.RenderCore
 
         /// <summary>Optional coverage map (equirectangular). Null means the coverage is generated.</summary>
         public Texture CoverageMap;
+        internal RenderTexture BakedWeather;
+        internal double BakedWeatherTime;
         public Vector4 MapChannel = new Vector4(1f, 0f, 0f, 0f);
         public float MapLongitudeOffset;
         public float MapGain = 1f;
 
         // Weather maps store coverage and convective development separately.
         public bool WeatherTypes, Cirrus, AnnualWeather, SurfaceClimate;
+        public bool VolumeProxy;
         public float ShellRadiusM;
         public Texture SurfaceColor;
         // (longitude scale, offset, latitude scale, offset), angles in turns.
@@ -76,6 +79,7 @@ namespace ReAtmo.RenderCore
         /// <summary>Unit vector from the planet towards its sun, world orientation.</summary>
         public Vector3 SunDir = Vector3.up;
         public Color SunColor = Color.white;
+        public Vector4 ReflectorDirection, ReflectedLight;
 
         public float RadiusKm;
         /// <summary>Kilometres per world unit of the camera; converts depth-buffer distances.</summary>
@@ -130,6 +134,10 @@ namespace ReAtmo.RenderCore
 
         /// <summary>Set by the volumetric cloud pass: the cloud buffers hold this planet's clouds for the current camera.</summary>
         public bool CloudBuffer, PersistentCloudBuffer;
+        public TrailSegments FlightTrails;
+        public float TrailNearClipKm, TrailFarClipKm;
+        public float VolumeWeight = 1f;
+        public bool FadeVolumeProxies;
         /// <summary>The volumetric layer whose shadow the atmosphere pass draws on the ground, if any.</summary>
         public VolumeCloudLayer ShadowLayer;
         public VolumeSettings ShadowSettings;
@@ -158,6 +166,7 @@ namespace ReAtmo.RenderCore
             WakeBounds=new Vector4(center.x,center.y,center.z,extent);
         }
         public float SeaGravity = 9.81f;
+        public Vector4 TornadoOrigin, TornadoMotion;
         public Vector4 Weather, Surface, WaterOrigin, WaterAxis, WaterEast,Strike,SurfaceAnchor,SeaState,WaveOffset;
         // Body-space camera velocity (m/s). Used only for streak direction;
         // drop positions stay on the planet lattice through SurfaceAnchor.
@@ -178,7 +187,8 @@ namespace ReAtmo.RenderCore
         // visible fall above that ground, but never above the source layer.
         public float PrecipitationCeilingKm => StormLayer == null ? 1.7f :
             Mathf.Clamp(SnowSurface.w + 0.32f, StormLayer.BottomKm, StormLayer.BottomKm + StormLayer.ThicknessKm);
-        public Vector4 Shock, ShockAxis;
+        public Vector4 PlasmaCenter, PlasmaWind, PlasmaBounds;
+        public Matrix4x4 PlasmaFrame;
         public readonly Vector4[] Swell=new Vector4[WindSwell.Count];
         public Texture Ripples;
         public Texture WaterTrail;

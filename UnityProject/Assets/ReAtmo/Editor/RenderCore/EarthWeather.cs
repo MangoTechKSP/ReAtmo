@@ -188,6 +188,55 @@ namespace ReAtmo.RenderCore
             return centers[index];
         }
 
+        // Each region describes a seasonal severe-weather corridor. Slots are
+        // deterministic across saves and time warp. The caller checks actual
+        // terrain and the local column before drawing a funnel.
+        static readonly Vector4[] tornadoRegions =
+        {
+            new Vector4(35, 46, -104, -91),  // US Great Plains and Canadian prairies
+            new Vector4(29, 37, -93, -81),   // Southeastern US
+            new Vector4(-37, -23, -65, -50), // La Plata basin
+            new Vector4(21, 29, 85, 93),    // Bengal and adjoining plains
+            new Vector4(43, 53, 1, 24),     // Temperate European lowlands
+            new Vector4(-34, -23, 144, 152),// Eastern Australian interior
+            new Vector4(-32, -23, 23, 31)   // South African Highveld
+        };
+
+        public static bool TryTornado(double time, float latitude, float longitude, out Vector4 re)
+        {
+            re = Vector4.zero;
+            int y = Mathf.FloorToInt(latitude * 4f);
+            int x = Mathf.FloorToInt(longitude * 4f);
+            float solarDay = (float)Phase(time);
+            for (int dy = -1; dy <= 1; dy++)
+            for (int dx = -1; dx <= 1; dx++)
+            {
+                int cellX = x + dx, cellY = y + dy;
+                float lat = (cellY + 0.5f) * 0.25f;
+                float lon = (cellX + 0.5f) * 0.25f;
+                foreach (var region in tornadoRegions)
+                {
+                    if (lat < region.x || lat > region.y || lon < region.z || lon > region.w) continue;
+                    float localSeason = Mathf.Cos(2f * Mathf.PI * (solarDay - (lat < 0 ? 0.94f : 0.425f)));
+                    if (localSeason < 0.28f) break;
+                    double day = Math.Floor((time + lon * 240d) / 86400.0);
+                    uint state = unchecked((uint)(cellX * 198491317 ^ cellY * 6542989 ^ (int)day * 357239));
+                    state ^= state >> 16;
+                    if (Random01(ref state) > 0.032f * localSeason) break;
+                    float localHour = 13.25f + 5.6f * Random01(ref state);
+                    float duration = 560f + 1410f * Random01(ref state);
+                    double start = day * 86400 + localHour * 3600 - lon * 240;
+                    float age = (float)(time - start) / duration;
+                    if (age <= 0f || age >= 1f) break;
+                    float strength = Mathf.SmoothStep(0f, 1f, Mathf.Min(age, 1f - age) * 4f);
+                    re = new Vector4(lat + (age - 0.5f) * 0.07f, lon + (age - 0.5f) * 0.22f,
+                        strength, Random01(ref state));
+                    return true;
+                }
+            }
+            return false;
+        }
+
         static Vector2 Background(Vector3 p, float blend)
         {
             float x = (Mathf.Atan2(p.z, p.x) / (2 * Mathf.PI) + 0.5f) * Width - 0.5f;
@@ -201,8 +250,24 @@ namespace ReAtmo.RenderCore
             return new Vector2(Mathf.Lerp(pair.x, pair.z, blend), Mathf.Lerp(pair.y, pair.w, blend));
         }
 
-        /// <summary>Horizontal wind in body-local m/s, including cyclone inflow.</summary>
-        public static Vector3 Sample(Vector3 bodyDirection, double time)
+        // Upper winds depend on latitude, height and season. Keep the
+        // same parameters in EarthFlow so the cirrus drifts with the jet.
+        public static float UpperJet(float latitude, float heightKm, float summer)
+        {
+            float north = Mathf.Sign(latitude);
+            float magnitude = Mathf.Abs(latitude);
+            float polar = Belt((magnitude - (48f + 6f*north*summer)) / 12f) *
+                Belt((heightKm - (9.8f + 1.3f*north*summer))/3.0f);
+            float subtropical = Belt((magnitude - (28f + 3.5f*north*summer)) / 9.5f) *
+                Belt((heightKm - 12.6f)/3.1f);
+            float season = 1f - 0.22f*north*summer;
+            return season * (34f*polar + 24f*subtropical) * Mathf.SmoothStep(0,1,Mathf.InverseLerp(3f,7f,heightKm));
+        }
+
+        /// <summary>Wind in body-local metres per second, referenced to 10 m.</summary>
+        public static Vector3 Sample(Vector3 bodyDirection, double time) => Sample(bodyDirection,time,10f,10f,false);
+
+        public static Vector3 Sample(Vector3 bodyDirection, double time, float altitude, float agl, bool overWater)
         {
             if (!WindField.Enabled) return Vector3.zero;
             Vector3 p = bodyDirection.normalized;
@@ -210,7 +275,17 @@ namespace ReAtmo.RenderCore
             if (east.sqrMagnitude == 0) return Vector3.zero;
             double phase = Phase(time);
             Vector2 en = Background(p, PrepareWind(phase));
-            Vector3 velocity = en.x * east + en.y * Vector3.Cross(east, p);
+            Vector3 north = Vector3.Cross(east, p);
+            float lat = Mathf.Asin(Mathf.Clamp(p.y,-1,1)) * Mathf.Rad2Deg;
+            float heightKm = Mathf.Max(0, altitude) * 0.001f;
+            float surface = WindField.SurfaceShear(agl, overWater);
+            float lowLevel = 1f - 0.47f*Mathf.SmoothStep(0,1,Mathf.InverseLerp(2.1f,8.5f,heightKm));
+            Vector3 velocity = (en.x * east + en.y * north) * (surface * lowLevel);
+            // Gradual veer above the friction layer, with opposite rotation
+            // in the southern hemisphere. No instability is added at sea level.
+            float turn = Mathf.Sign(lat) * 0.19f * Mathf.SmoothStep(0,1,Mathf.InverseLerp(10f,850f,agl));
+            velocity = velocity * Mathf.Cos(turn) + Vector3.Cross(p,velocity) * Mathf.Sin(turn);
+            velocity += east * UpperJet(lat,heightKm,Summer(phase));
             PrepareCyclones(phase);
             for (int i = 0; i < count; i++)
             {
@@ -220,8 +295,12 @@ namespace ReAtmo.RenderCore
                 float r = details[i].x;
                 float fade = 1 - Mathf.SmoothStep(0, 1, (d2 - 0.0064f) / 0.0192f);
                 Vector3 inward = c - p * Vector3.Dot(p, c);
-                velocity += (Vector3.Cross(p, c) * details[i].w + 0.2f * inward)
-                          * (2 * r * centers[i].w / (d2 + r * r) * fade);
+                float rotor = 2 * r * centers[i].w / (d2 + r * r) * fade;
+                float decay = Mathf.Exp(-0.16f * Mathf.Max(0,heightKm-0.8f));
+                float inflow = 0.23f * (1 - Mathf.SmoothStep(0,1,Mathf.InverseLerp(0.15f,3.2f,heightKm)));
+                float outflow = 0.27f * Belt((heightKm - 10.9f) / 2.6f);
+                velocity += ((Vector3.Cross(p, c) * details[i].w + inflow * inward) * (surface * decay)
+                    - outflow * inward) * rotor;
             }
             return velocity;
         }

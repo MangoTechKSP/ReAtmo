@@ -5,25 +5,47 @@ $version = ([xml](Get-Content -Raw (Join-Path $root 'Directory.Build.props'))).P
 if ($version -notmatch '^\d+\.\d+\.\d+$') { throw 'Invalid release version.' }
 $mod = Join-Path $root 'GameData\ReAtmo'
 $dll = Join-Path $root 'build\out\Release\ReAtmo.dll'
-$shader = Join-Path $root 'build\shaders\reatmo-windows.bundle'
-$manifest = Join-Path $root 'build\shaders\StandaloneWindows64\reatmo-windows.bundle.manifest'
 if ([Reflection.AssemblyName]::GetAssemblyName($dll).Version -ne [version]($version+'.0')) {
     throw "Build the Release assembly for $version before packaging."
 }
-if (!(Test-Path -LiteralPath $manifest -PathType Leaf) -or
-    (Select-String -LiteralPath $manifest -Pattern '/Debug/' -SimpleMatch -Quiet) -or
-    !(Select-String -LiteralPath $manifest -Pattern '/Airflow.compute' -SimpleMatch -Quiet)) {
-    throw 'Build the release Windows shader bundle before packaging.'
-}
-$platformBundle = Join-Path (Split-Path $manifest -Parent) 'reatmo-windows.bundle'
-if ((Get-FileHash -LiteralPath $platformBundle).Hash -ne (Get-FileHash -LiteralPath $shader).Hash) {
-    throw 'Shader bundle does not match the release manifest.'
-}
-
 $files = [ordered]@{
     'Plugins/ReAtmo.dll' = $dll
-    'Shaders/reatmo-windows.bundle' = $shader
     'LICENSE' = Join-Path $root 'LICENSE'
+    'THIRD_PARTY_NOTICES.md' = Join-Path $root 'THIRD_PARTY_NOTICES.md'
+}
+$targets = @{
+    StandaloneWindows64 = 'reatmo-windows.bundle'
+    StandaloneLinux64 = 'reatmo-linux.bundle'
+    StandaloneOSX = 'reatmo-macos.bundle'
+}
+$receipt = Join-Path $PSScriptRoot 'logs\shader-build.json'
+if (!(Test-Path -LiteralPath $receipt -PathType Leaf)) { throw 'Run build-shaders.ps1 before packaging.' }
+$build = Get-Content -LiteralPath $receipt -Raw | ConvertFrom-Json
+if ($build.dev -ne $false -or 'StandaloneWindows64' -notin @($build.bundles.target)) {
+    throw 'Build the release Windows shader bundle before packaging.'
+}
+foreach ($record in $build.bundles) {
+    $name = $targets[$record.target]
+    if (!$name -or $name -cne $record.name -or $files.Contains("Shaders/$name")) {
+        throw "Unexpected or duplicate shader build record for $($record.target)."
+    }
+    $shader = Join-Path $PSScriptRoot "shaders\$name"
+    $platformBundle = Join-Path $PSScriptRoot "shaders\$($record.target)\$name"
+    $manifest = "$platformBundle.manifest"
+    if (!(Test-Path -LiteralPath $manifest -PathType Leaf) -or
+        (Select-String -LiteralPath $manifest -Pattern '/Debug/' -SimpleMatch -Quiet) -or
+        !(Select-String -LiteralPath $manifest -Pattern '/Airflow.compute' -SimpleMatch -Quiet) -or
+        !(Select-String -LiteralPath $manifest -Pattern '/Cryogenic.shader' -SimpleMatch -Quiet) -or
+        !(Select-String -LiteralPath $manifest -Pattern '/FlightTrails.shader' -SimpleMatch -Quiet)) {
+        throw "Missing release assets or debug shader present in $manifest."
+    }
+    if ((Get-FileHash -LiteralPath $platformBundle).Hash -ne $record.sha256 -or
+        (Get-FileHash -LiteralPath $shader).Hash -ne $record.sha256 -or
+        (Get-FileHash -LiteralPath $manifest).Hash -ne $record.manifestSha256) {
+        throw "Bundle or manifest differs from the last successful shader build for $name."
+    }
+    Write-Output "Packaging $name ($($record.graphicsAPIs -join ', '))"
+    $files["Shaders/$name"] = $shader
 }
 foreach ($folder in 'Configs','Localization') {
     $base = Join-Path $mod $folder

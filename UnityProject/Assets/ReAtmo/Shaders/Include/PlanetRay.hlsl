@@ -10,6 +10,9 @@ float4x4 _RA_AtmosphereFrame;
 float4 _RA_CamPos;  // xyz camera position relative to the planet centre
 float4 _RA_SunDir;  // xyz unit vector towards the sun
 float4 _RA_Sun;     // rgb sunlight colour and strength, a exposure
+float4 _RA_Reflector; // direction to the strongest reflecting body, angular radius
+float4 _RA_Reflected; // night-adapted colour of the reflecting body, strength in w
+float _RA_DropletOptics;
 float4 _RA_Flags;   // x 1 = read the depth texture, y 1 = also treat pixels without geometry, z 1 = target stores gamma-encoded colour, w 1 = target is HDR
 float4 _RA_March;   // x step count, y jitter, z pixel angle in radians, w prefer actual scaled surface
 
@@ -32,6 +35,7 @@ struct PlanetRay
 {
     float3 origin;
     float3 dir;
+    float3 worldDir;
     float originRadius;
     bool geometry;      // the depth texture has something on this pixel
     float sceneT;       // distance to that geometry
@@ -45,7 +49,8 @@ PlanetRay BuildPlanetRay(FullscreenVaryings i)
 {
     PlanetRay ray;
     float3 viewDir = ViewDirection(ScreenNdc(i));
-    float3 raw = mul((float3x3)_RA_AtmosphereFrame, ViewToWorldDirection(viewDir));
+    ray.worldDir = ViewToWorldDirection(viewDir);
+    float3 raw = mul((float3x3)_RA_AtmosphereFrame, ray.worldDir);
     float pathScale = length(raw);
     ray.dir = raw / max(pathScale, 1e-6);
 

@@ -55,6 +55,7 @@ namespace ReAtmo.RenderCore
         public void Release()
         {
             DropTile();
+            if (Flat != null) Flat.BakedWeather = null;
             CloudNoise.DestroyTexture(Coverage);
             Coverage = null;
             BakedPhase = double.NaN;
@@ -64,6 +65,7 @@ namespace ReAtmo.RenderCore
     /// <summary>Per-frame options of the volumetric cloud pass.</summary>
     public struct VolumeSettings
     {
+        public bool DisableShafts;
         /// <summary>The clouds are rendered at 1 / Downscale of the screen resolution.</summary>
         public CloudHistory History;
         public int Downscale;
@@ -263,6 +265,8 @@ namespace ReAtmo.RenderCore
             }
             layer.BakedPhase = phase;
             layer.BakedTime = time;
+            layer.Flat.BakedWeather = layer.Coverage;
+            layer.Flat.BakedWeatherTime = time;
             layer.BakedWind = WindField.Enabled;
             layer.TilePhase = double.NaN;
             layer.BakedAt = Time.realtimeSinceStartup;
@@ -372,6 +376,7 @@ namespace ReAtmo.RenderCore
             block.SetVector(ShaderIds.VolLight, new Vector4(2.4f * layer.Brightness, layer.Ambient, Mathf.Clamp(vs.Downscale, 1, 8), Mathf.Clamp01(layer.ShadowStrength)));
             block.SetVector(ShaderIds.VolOffset, new Vector4(drift, drift * 0.37f + cross * 0.8f, drift * 0.21f - cross * 0.62f, 0f));
             block.SetVector(ShaderIds.VolTint, flat.Tint);
+            block.SetFloat("_RV_Weight", pv.VolumeWeight);
             block.SetVector(ShaderIds.VolCovSize, new Vector4(layer.Coverage.width, 4f, layer.Wisps, layer.Waves));
             block.SetMatrix(ShaderIds.VolWorldToLayer, PlanetPasses.LayerMatrix(pv, flat));
             block.SetTexture(ShaderIds.VolCoverageMap, layer.Coverage);
@@ -409,8 +414,7 @@ namespace ReAtmo.RenderCore
                 splitShells = scratch[i-1].BottomKm + scratch[i-1].ThicknessKm <= scratch[i].BottomKm;
             if (!splitShells) scratch.Sort(FarToNear);
             foreach(var l in scratch)
-                PrepareTile(cb,material,pv,l,l.Flat.WeatherTypes ?
-                    (vs.WeatherSize == 16384 || vs.WeatherSize == 32768 ? vs.WeatherSize : 65536) : vs.CoverageSize);
+                PrepareTile(cb,material,pv,l,l.Flat.WeatherTypes ? vs.WeatherSize : vs.CoverageSize);
 
             int scale = Mathf.Clamp(vs.Downscale, 1, 8);
             int width = Mathf.Max(8, cam.pixelWidth / scale), height = Mathf.Max(8, cam.pixelHeight / scale);
@@ -467,12 +471,12 @@ namespace ReAtmo.RenderCore
             pv.ShadowLayer = vs.GroundShadow ? HeaviestLayer() : null;
             pv.ShaftStrength = 0f;
             var caster = pv.ShadowLayer;
-            if (caster != null && caster.Shafts > 0f && pv.HasAtmosphere)
+            if (!vs.DisableShafts && caster != null && caster.Shafts > 0f && pv.HasAtmosphere && pv.ApplyBackground)
             {
                 float altitude = pv.CameraPosKm.magnitude - pv.RadiusKm;
                 float daylight = Vector3.Dot(pv.CameraPosKm.normalized, pv.SunDir.normalized);
                 float ceiling = caster.BottomKm + caster.ThicknessKm;
-                pv.ShaftStrength = caster.Shafts * Mathf.InverseLerp(0.015f, 0.12f, daylight)
+                pv.ShaftStrength = caster.Shafts * Mathf.SmoothStep(0, 1, Mathf.InverseLerp(-0.027f, 0.096f, daylight))
                     * Mathf.InverseLerp(ceiling + 12f, ceiling, altitude);
                 if (pv.ShaftStrength > 0f)
                 {
@@ -485,6 +489,7 @@ namespace ReAtmo.RenderCore
                     FillLayer(block, pv, caster, vs);
                     cb.DrawProcedural(Matrix4x4.identity, material, 3, MeshTopology.Triangles, 3, 1, block);
                     cb.SetGlobalTexture(ShaftMap, ShaftMap);
+                    cb.SetGlobalFloat("_RV_ShaftResolution", res);
                 }
             }
             cb.SetRenderTarget(BuiltinRenderTextureType.CameraTarget);
@@ -549,6 +554,7 @@ namespace ReAtmo.RenderCore
             else block.SetVector("_RV_SkyIce", Vector4.zero);
             bool shadow = pv.CloudBuffer && pv.ShadowLayer != null && pv.ShadowLayer.CoverageReady;
             block.SetVector(ShaderIds.VolEnable, new Vector4(pv.CloudBuffer ? 1f : 0f, shadow ? 1f : 0f, shadow ? pv.ShaftStrength : 0f, 0f));
+            block.SetFloat("_RV_Weight", pv.VolumeWeight);
             if (shadow) FillLayer(block, pv, pv.ShadowLayer, pv.ShadowSettings);
             else if (!climate) block.SetTexture(ShaderIds.VolCoverageMap, Texture2D.blackTexture);
             // Orbital snowfall reads the same coverage the deck was built from,
