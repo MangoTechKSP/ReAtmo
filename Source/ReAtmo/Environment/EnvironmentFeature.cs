@@ -24,7 +24,7 @@ namespace ReAtmo
         readonly StormField stormField=new StormField();
         readonly WheelWeather wheels=new WheelWeather();
         readonly WaterTrail waterTrail=new WaterTrail();
-        BoolSetting jetWind,optics,haze,rainbow,evaporation,wetGrip,airWash,shipFoam,lens,tornadoes,reentryPlasma;
+        BoolSetting jetWind,optics,haze,rainbow,fogBow,evaporation,wetGrip,airWash,shipFoam,lens,tornadoes,reentryPlasma;
         Vector4 tornado;
         int tornadoFrame = -1;
         double tornadoSampleTime = double.NaN;
@@ -86,6 +86,7 @@ namespace ReAtmo
             optics=b.Bool("optics",true);
             haze=b.Bool("haze",true);
             rainbow=b.Bool("rainbow",true);
+            fogBow=b.Bool("fogBow",true);
             evaporation=b.Bool("evaporation",true);
             wetGrip=b.Bool("wetGrip",false);
             airWash=b.Bool("airWash",true);
@@ -365,7 +366,7 @@ namespace ReAtmo
             if(sound.Value) audio.Tick(view.Weather.x,cycle,age,range,strikeStrength);
         }
 
-        float radiationFog;
+        float radiationFog, liquidFog;
         void PopulateOptics(PlanetView view,CelestialBody body,Vessel craft,Vector3 camera,
             Vector3 up,Vector3 air,float altitude,Vector4 column)
         {
@@ -384,6 +385,8 @@ namespace ReAtmo
                 float land=body.ocean && ground<=0 ? 0 : 1;
                 groundHeightKm=Mathf.Max(0,(float)ground*0.001f);
                 float temp=(float)body.GetFullTemperature((Vector3d)camera);
+                liquidFog = body.ocean && body.atmosphereContainsOxygen
+                    ? Mathf.SmoothStep(0,1,Mathf.InverseLerp(253f,273f,temp)) : 0;
                 groundTemperature=(float)body.GetFullTemperature(body.position+(Vector3d)up*(body.Radius+System.Math.Max(0,ground)));
                 float wind=air.magnitude;
                 float amount=Mathf.Max(column.x,column.w*0.6f);
@@ -397,6 +400,7 @@ namespace ReAtmo
                     ? BoundaryAir.RadiationFog(temp,wind,amount,Vector3.Dot(up,view.SunDir),land,vapour) : 0;
             }
             view.RadiationFog=haze.Value ? radiationFog : 0;
+            view.FogBow = fogBow.Value && haze.Value ? liquidFog : 0;
             view.AirOptics=new Vector4(optics.Value ? climate.x*0.033f : 0,
                 haze.Value ? climate.y*(evaporation.Value ? 1 : 0.62f) : 0,haze.Value ? 0.085f+climate.z : 0,
                 rainbow.Value ? 1 : 0);

@@ -88,6 +88,11 @@ namespace ReAtmo.EditorTools
                     OpticalViews();
                     if (only == "detail") CryogenicViews();
                 }
+                else if (only == "fogbow")
+                {
+                    TestFlatCloudBounds();
+                    FogBowViews();
+                }
                 else if (only == "cryogenic") CryogenicViews();
                 else if (only == "references") ReferenceViews();
                 else if (only == "water-probes")
@@ -1730,6 +1735,124 @@ namespace ReAtmo.EditorTools
             }
         }
 
+        private static void TestFlatCloudBounds()
+        {
+            var camera = NewCamera(0.2f,2000000);
+            camera.fieldOfView = 58;
+            var target = new RenderTexture(480,270,0);
+            camera.targetTexture = target;
+            garbage.Add(target);
+            var view = new PlanetView { RadiusKm = medium.GroundRadius, Medium = medium, Luts = luts };
+            var highest = new FlatCloudLayer { AltitudeKm = medium.Height * 1.18f };
+            var lower = new FlatCloudLayer { AltitudeKm = 0.6f };
+            int visible = 0;
+            for (int i = 0; i < 384; i++)
+            {
+                Vector3 bearing = Quaternion.Euler((i % 30) * 7, i * 17, 0) * Vector3.forward;
+                view.CameraPosKm = bearing * (view.RadiusKm + medium.Height + (i % 12) * 97);
+                view.AtmosphereFrame = Matrix4x4.Scale(i % 2 == 0 ? Vector3.one : new Vector3(0.84f,1,0.84f));
+                camera.transform.rotation = Quaternion.LookRotation(Quaternion.AngleAxis(i % 119,Vector3.up) * -bearing);
+                view.Clouds.Add(lower);
+                view.Clouds.Add(highest);
+                bool populated = PlanetPasses.IsVisible(view,camera);
+                view.Clouds.Clear();
+                bool early = PlanetPasses.IsVisible(view,camera,view.RadiusKm+highest.AltitudeKm);
+                if (populated != early) throw new Exception("Flat cloud pre-cull changed visibility");
+                if (early) visible++;
+            }
+            if (visible == 0 || visible == 384) throw new Exception("Flat cloud pre-cull fixture has no boundary cases");
+            camera.targetTexture = null;
+            Debug.Log($"[ReAtmoTest] flat cloud pre-cull matched populated bounds in 384 cases ({visible} visible)");
+        }
+
+        private static void FogBowViews()
+        {
+            var cam = NewCamera(0.2f, 250000f);
+            cam.fieldOfView = 55;
+            cam.transform.rotation = Quaternion.Euler(-8, 0, 0);
+            var view = new PlanetView
+            {
+                Name = "Kerbin",
+                RadiusKm = medium.GroundRadius,
+                CameraPosKm = Vector3.up * (medium.GroundRadius + 0.015f),
+                Medium = medium,
+                Luts = luts,
+                ApplyBackground = true,
+                SunDir = Quaternion.Euler(-22, 180, 0) * Vector3.forward,
+                AirOptics = new Vector4(0, 0.65f, 0.06f, 0),
+                AirOpticsClimate = new Vector4(0, 0, 0.5f, 0),
+                RadiationFog = 0.15f,
+            };
+
+            // Keep all scene inputs fixed within each pair. Only the fogbow switch changes.
+            bool previousFlare = drawFlare;
+            drawFlare = false;
+            try
+            {
+                Color32[] Capture(string name, float fogBow)
+                {
+                    view.FogBow = fogBow;
+                    Color32[] pixels = null;
+                    Render(name, cam, view, capture: values => pixels = values);
+                    return pixels;
+                }
+
+                Color32[] wet = Capture("fogbow-wet", 1);
+                Color32[] wetDisabled = Capture("fogbow-wet-disabled", 0);
+                view.SunColor = Color.black;
+                Color32[] eclipse = Capture("fogbow-eclipse", 1);
+                Color32[] eclipseDisabled = Capture("fogbow-eclipse-disabled", 0);
+                view.SunColor = Color.white;
+                view.AirOptics.y = 0;
+                view.RadiationFog = 0;
+                Color32[] dry = Capture("fogbow-dry", 1);
+                Color32[] dryDisabled = Capture("fogbow-dry-disabled", 0);
+
+                float tanV = Mathf.Tan(cam.fieldOfView * 0.5f * Mathf.Deg2Rad);
+                int arcPixels = 0;
+                int centerPeak = 0;
+                int arcPeak = 0;
+                for (int y = 0; y < Height; y += 3)
+                for (int x = 0; x < Width; x += 3)
+                {
+                    Vector3 ray = cam.transform.rotation * new Vector3(
+                        (2f * (x + 0.5f) - Width) / Height * tanV,
+                        (2f * (y + 0.5f) / Height - 1f) * tanV, 1f).normalized;
+                    if (ray.y < 0.025f) continue; // Keep the measurement above the ground and horizon.
+                    float angle = Mathf.Acos(Mathf.Clamp(Vector3.Dot(ray, -view.SunDir), -1f, 1f)) * Mathf.Rad2Deg;
+                    int i = y * Width + x;
+                    int increase = wet[i].r + wet[i].g + wet[i].b -
+                        wetDisabled[i].r - wetDisabled[i].g - wetDisabled[i].b;
+                    if (angle >= 31 && angle <= 45)
+                    {
+                        arcPeak = Math.Max(arcPeak, increase);
+                        if (increase >= 3) arcPixels++;
+                    }
+                    else if (angle <= 26) centerPeak = Math.Max(centerPeak, increase);
+                }
+                Debug.Log($"[ReAtmoTest] fogbow angular probe: arc pixels={arcPixels}, arc peak={arcPeak}, center peak={centerPeak}");
+                if (arcPixels < 12 || arcPeak <= centerPeak + 2)
+                    throw new Exception("Fogbow did not brighten the sky along the expected antisolar arc");
+
+                AssertFogBowControl("eclipse", eclipse, eclipseDisabled);
+                AssertFogBowControl("dry", dry, dryDisabled);
+            }
+            finally
+            {
+                drawFlare = previousFlare;
+            }
+        }
+
+        private static void AssertFogBowControl(string condition, Color32[] enabled, Color32[] disabled)
+        {
+            for (int i = 0; i < enabled.Length; i++)
+            {
+                Color32 a = enabled[i], b = disabled[i];
+                if (Math.Abs(a.r - b.r) > 1 || Math.Abs(a.g - b.g) > 1 || Math.Abs(a.b - b.b) > 1)
+                    throw new Exception("Fogbow changed the " + condition + " control image");
+            }
+        }
+
         private static void OpticalViews()
         {
             if (Mathf.Abs(PlanetPasses.ReflectorPhase(1) - 1) > 0.001f ||
@@ -2103,7 +2226,7 @@ namespace ReAtmo.EditorTools
 
         // ------------------------------------------------------------------ helpers
 
-        private static void Render(string name, Camera cam, PlanetView pv, bool warmup=false)
+        private static void Render(string name, Camera cam, PlanetView pv, bool warmup=false, Action<Color32[]> capture=null)
         {
             bool runtimeCloud = name.StartsWith("runtime-cloud-");
             bool perf=runtimeCloud || name.StartsWith("perf-");
@@ -2333,7 +2456,7 @@ namespace ReAtmo.EditorTools
                 cam.targetTexture = null;
 
                 if(warmup) return;
-                SaveRT(rt, name + ".png", 1f,cam.fieldOfView);
+                SaveRT(rt, name + ".png", 1f,cam.fieldOfView,capture);
                 Debug.Log("[ReAtmoTest] rendered " + name + " (" + watch.ElapsedMilliseconds + " ms incl. readback)");
             }
             finally
@@ -2414,7 +2537,7 @@ namespace ReAtmo.EditorTools
         private static bool sampledAscent;
         private static float lastWaterline=float.NaN;
         private static float zoomCentre;
-        private static void SaveRT(RenderTexture rt, string file, float gain, float fov=0)
+        private static void SaveRT(RenderTexture rt, string file, float gain, float fov=0, Action<Color32[]> capture=null)
         {
             RenderTexture previous = RenderTexture.active;
             RenderTexture.active = rt;
@@ -2494,6 +2617,7 @@ namespace ReAtmo.EditorTools
             png.SetPixels32(px32);
             png.Apply(false);
             File.WriteAllBytes(Path.Combine(outDir, file), png.EncodeToPNG());
+            capture?.Invoke(px32);
             UnityEngine.Object.DestroyImmediate(tex);
             UnityEngine.Object.DestroyImmediate(png);
         }
