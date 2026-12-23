@@ -147,11 +147,7 @@ namespace ReAtmo.Flares
                     foreach (PlanetView planet in planets)
                         if (planet.SunOccluders.Count > 0 || planet.Volumes.Count > 0) emitter.Clouds.Add(planet);
                 if (emitter.UseDepth) context.RequireDepth();
-                if (buffer == null)
-                {
-                    buffer = context.Buffer(InjectionPoint.AfterTransparent);
-                    PlanetPasses.SetCamera(buffer, camera, settings);
-                }
+                if (buffer == null) buffer = context.CameraBuffer(InjectionPoint.AfterTransparent, settings);
                 SunFlarePass.Draw(buffer, lens, flatClouds, volumetricClouds, emitter, camera, settings, controls);
             }
 

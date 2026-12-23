@@ -226,6 +226,9 @@ namespace ReAtmo.UI
             GUILayout.Label(Loc.T("ov_status"), headerStyle);
             GUILayout.Label(Loc.T("ov_shaders") + ": " + ShaderLibrary.Status, dimStyle);
             GUILayout.Label(Loc.T("ov_platform") + ": " + PlatformCaps.Summary, dimStyle);
+            var atmosphere = FeatureRegistry.Get<AtmosphereFeature>();
+            if (atmosphere != null)
+                GUILayout.Label(Loc.T("ov_workBudget") + " " + atmosphere.WorkBudget + "%", dimStyle);
             GUILayout.Label(Loc.T("ov_mods") + ": "
                 + (ConflictDetector.Detected.Count > 0 ? string.Join(", ", ConflictDetector.Detected.ToArray()) : Loc.T("none")), dimStyle);
 

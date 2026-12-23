@@ -202,8 +202,7 @@ namespace ReAtmo.Clouds
                 }
                 current.History = temporal.Value && rc.Kind == CameraKind.Local ? history : null;
                 if (view.UseDepth) rc.RequireDepth();
-                CommandBuffer cb = rc.Buffer(InjectionPoint.AfterOpaque);
-                PlanetPasses.SetCamera(cb, rc.Camera, settings);
+                CommandBuffer cb = rc.CameraBuffer(InjectionPoint.AfterOpaque, settings);
 
                 if (!VolumeCloudPass.Draw(cb, volumeMaterial, view, rc.Camera, settings, current)) continue;
                 lastDivisor = current.Downscale;
