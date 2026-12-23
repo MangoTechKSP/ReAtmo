@@ -19,7 +19,7 @@ namespace ReAtmo.RenderCore
         public bool HdrTarget;
         public bool DisableOceanSpectrum, DisableSeaReflections;
         public bool DisableDropletOptics, DisableIcePillars;
-        public bool IceHalo;
+        public bool IceHalo, CloudCorona;
         /// <summary>Combine through a copy of the scene (accurate) rather than fixed-function blending.</summary>
         public bool ExactComposite;
         public bool FlipRays;
@@ -114,7 +114,10 @@ namespace ReAtmo.RenderCore
             block.SetVector(ShaderIds.SkyExposure, new Vector4(medium.SkyGain, medium.HdrSkyGain,
                 pv.RestoreMenuDaylight ? 1f : 0f, 0f));
             block.SetVector(ShaderIds.CamPos, pv.AtmosphereFrame.MultiplyVector(pv.CameraPosKm));
-            block.SetVector(ShaderIds.SunDir, pv.AtmosphereFrame.MultiplyVector(pv.SunDir).normalized);
+            Vector4 sunDir = pv.AtmosphereFrame.MultiplyVector(pv.SunDir).normalized;
+            // The extra component carries the source radius only for cloud diffraction.
+            sunDir.w = s.CloudCorona ? pv.SunDiscRadius : 0;
+            block.SetVector(ShaderIds.SunDir, sunDir);
             block.SetVector(ShaderIds.Sun, new Vector4(pv.SunColor.r, pv.SunColor.g, pv.SunColor.b, s.Exposure));
             block.SetFloat(ShaderIds.DropletOptics, s.DisableDropletOptics ? 0 : 1);
             if (s.IceHalo) block.SetFloat(ShaderIds.IceHalo, 1);

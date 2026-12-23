@@ -83,6 +83,7 @@ namespace ReAtmo.Rendering
             pv.Medium = a.Medium;
             pv.Luts = a.LutsReady ? a.Luts : null;
             pv.SunColor = Color.white;
+            pv.SunDiscRadius = 0;
             pv.ReflectorDirection = pv.ReflectedLight = Vector4.zero;
             pv.AtmosphereFrame = Matrix4x4.identity;
             pv.UseMeshSurface = false;
@@ -119,6 +120,7 @@ namespace ReAtmo.Rendering
                 pv.AtmosphereFrame = mp.AtmosphereFrame;
                 pv.CameraPosKm = (cam.transform.position - mp.Renderer.bounds.center) * pv.UnitsToKm;
                 pv.SunDir = MenuScene.SunLight != null ? -MenuScene.SunLight.transform.forward : cam.transform.up;
+                pv.SunDiscRadius = 0.0192f;
                 pv.WorldToBody = Matrix4x4.Rotate(Quaternion.Inverse(mp.Renderer.transform.rotation));
                 pv.UseDepth = true;
                 pv.UseMeshSurface = UsesMirageScaledSurface(mp.Renderer, cam);

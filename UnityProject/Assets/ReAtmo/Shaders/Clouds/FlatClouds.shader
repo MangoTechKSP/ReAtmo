@@ -180,6 +180,13 @@ Shader "ReAtmo/Clouds/Flat"
                             float silver = forward * (exp(-1.3*a*slant) - exp(-5.2*a*slant));
                             direct *= below ? through : lerp(0.54, 0.92, core);
                             direct += sunLight * silver * 0.27;
+                            alpha = SlantAlpha(a, cosView);
+                            bool corona = _RA_SunDir.w > 0 && _RC_Climate.x > 0 && _RC_Climate.y < 0.5 && _RC_Jets < 0.5;
+                            bool sunCorona = corona && dot(ray.dir, sunDir) > 0.99;
+                            float thin = saturate(1 - alpha / max(_RC_Weight, 1e-4));
+                            UNITY_BRANCH if (sunCorona)
+                                direct += sunLight * (silver * 0.27 * saturate(relief) * thin)
+                                    * CloudCorona(dot(ray.dir, sunDir), _RA_SunDir.w, _RA_March.z);
 
                             float rayleighMax = max(max(_RA_Rayleigh.r, _RA_Rayleigh.g), max(_RA_Rayleigh.b, 1e-9));
                             float3 skyTint = lerp(float3(1.0, 1.0, 1.0), _RA_Rayleigh.rgb / rayleighMax, 0.55);
@@ -209,8 +216,12 @@ Shader "ReAtmo/Clouds/Flat"
                             {
                                 float moonUp = dot(n,_RA_Reflector.xyz);
                                 float rim = 0.34 + 0.68*saturate(dot(ray.dir,_RA_Reflector.xyz));
-                                radiance += _RC_Color.rgb * _RA_Reflected.rgb *
+                                float3 moonLight = _RC_Color.rgb * _RA_Reflected.rgb *
                                     smoothstep(-0.08,0.48,moonUp) * lerp(0.24,0.78,1-a) * rim;
+                                radiance += moonLight;
+                                UNITY_BRANCH if (corona && !sunCorona && dot(ray.dir,_RA_Reflector.xyz) > 0.99)
+                                    radiance += moonLight * (0.42 * thin) *
+                                        CloudCorona(dot(ray.dir,_RA_Reflector.xyz), _RA_Reflector.w, _RA_March.z);
                             }
                             if (_RC_Jets>0.5)
                             {
@@ -219,8 +230,6 @@ Shader "ReAtmo/Clouds/Flat"
                                 radiance *= lerp(float3(0.035,0.16,0.043),float3(0.56,0.99,0.32),band);
                             }
                             color = _RA_Flags.w > 0.5 ? radiance * _RA_Sun.a * 0.1 : Tonemap(radiance);
-
-                            alpha = SlantAlpha(a, cosView);
                         }
                     }
                 }

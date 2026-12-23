@@ -68,6 +68,29 @@ float3 LunarPillar(float3 view, float3 up, float radius, float pixelAngle)
     return _RA_Reflected.rgb * SunTransmittance(radius, dot(up, _RA_Reflector.xyz)) * glints;
 }
 
+// Approximate the first diffraction lobe for a narrow distribution of
+// 15 micrometre water droplets. The Airy first zero is 1.22 lambda / D.
+// q = squared chord distance has solid angle measure pi dq. Both quartic
+// kernels have equal area, so the narrow peak borrows from the broad rim.
+float3 CloudCorona(float cosine, float discRadius, float pixelAngle)
+{
+    float q = max(0, 2 * (1 - cosine));
+    float3 radius = (1.22 / 15.0) * float3(0.64, 0.55, 0.46);
+    float3 area = radius * radius;
+    // Axis variance of this kernel is radius^2 / 10.8. Add a uniform disc
+    // and a square pixel by their variance, preserving integrated energy.
+    float blur = 2.7 * discRadius * discRadius + 0.9 * pixelAngle * pixelAngle;
+    float3 sharp = rcp(area + blur);
+    float wide = rcp(0.12 * 0.12 + blur);
+    float3 core = saturate(1 - q * sharp);
+    float skirt = saturate(1 - q * wide);
+    core = core * core * core * (0.5 + 0.5 * core);
+    skirt = skirt * skirt * skirt * (0.5 + 0.5 * skirt);
+    float resolve = (1 - smoothstep(0.025, 0.040, discRadius)) *
+                    (1 - smoothstep(0.010, 0.022, pixelAngle));
+    return resolve * area * (sharp * core - wide * skirt);
+}
+
 // A weak, wavelength-separated backscatter feature in liquid droplets. The
 // red ring is wider than blue. Evaluate once per viewing ray, away from ice.
 float3 DropletGlory(float cosine, float pixelAngle)

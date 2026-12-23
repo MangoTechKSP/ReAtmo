@@ -12,13 +12,14 @@ namespace ReAtmo.Atmosphere
         float cachedGain;
         bool cachedEclipses;
         Vector4 direction, reflected;
-        float direct = 1f;
+        float direct = 1f, sunDisc;
         Light localLight;
 
         public void Apply(PlanetView view, CelestialBody planet, Vector3d observer, float gain, bool eclipses)
         {
             Read(planet, observer, gain, eclipses);
             view.SunColor = Color.white * direct;
+            view.SunDiscRadius = sunDisc;
             view.ReflectorDirection = direction;
             view.ReflectedLight = reflected;
         }
@@ -33,6 +34,7 @@ namespace ReAtmo.Atmosphere
             cachedGain = gain;
             cachedEclipses = eclipses;
             direct = 1f;
+            sunDisc = 0;
             reflected = direction = Vector4.zero;
             var star = Sun.Instance?.sun;
             if (star == null || planet == null || star == planet) return;
@@ -42,6 +44,8 @@ namespace ReAtmo.Atmosphere
             double starDistance = toStar.magnitude;
             double distance = relative.magnitude;
             if (distance < 1 || starDistance < star.Radius) return;
+            // sin(radius) is sufficiently accurate in the narrow corona cone.
+            sunDisc = (float)(star.Radius / starDistance);
             Vector3d up = relative / distance;
             Vector3d sun = toStar / starDistance;
             float elevation = (float)Vector3d.Dot(up, sun);

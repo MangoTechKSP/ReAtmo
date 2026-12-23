@@ -344,7 +344,7 @@ namespace ReAtmo.RenderCore
             // the main deck, without changing the giant-planet presets.
             bool terrestrial = pv.Name=="Kerbin" || pv.Name=="Earth" || flat.AnnualWeather;
             float flow = WindField.Enabled ? Mathf.Clamp(flat.WindSpeed/14f,-1,1) : 0;
-            block.SetVector("_RV_Stream",new Vector4(terrestrial?1:0,flow,flat.AnnualWeather?1:0,0));
+            block.SetVector("_RV_Stream",new Vector4(terrestrial?1:0,flow,flat.AnnualWeather?1:0,flat.Jets));
             block.SetVector("_RV_Regime",layer.Regime);
             if(layer.LocalTile!=null)
             {
@@ -421,7 +421,9 @@ namespace ReAtmo.RenderCore
             MaterialPropertyBlock block = PlanetPasses.block;
             PlanetPasses.FillCommon(pv, cam, s);
             pv.PersistentCloudBuffer = vs.History != null && scratch.Count == 1 && scale >= 2
-                && vs.History.Begin(pv,cam,scratch[0],width,height,block,s.IceHalo && scratch[0].Flat.Cirrus);
+                && vs.History.Begin(pv,cam,scratch[0],width,height,block,
+                    scratch[0].Flat.Cirrus ? s.IceHalo :
+                    s.CloudCorona && pv.SunDiscRadius > 0 && scratch[0].Flat.WeatherTypes && scratch[0].Flat.Jets < 0.5f);
             if (pv.PersistentCloudBuffer)
             {
                 targets[0]=vs.History.Light;

@@ -262,6 +262,10 @@ Shader "ReAtmo/Clouds/Volume"
                 float rayleighMax = max(max(_RA_Rayleigh.r, _RA_Rayleigh.g), max(_RA_Rayleigh.b, 1e-9));
                 float3 skyTint = lerp(float3(1.0, 1.0, 1.0), _RA_Rayleigh.rgb / rayleighMax, 0.6) * step(1e-8, rayleighMax);
 
+                bool corona = _RA_SunDir.w > 0 && _RV_Morphology > 0.5 && _RV_Morphology < 1.5 && _RV_Stream.w < 0.5;
+                bool sunCorona = corona && cosTheta > 0.99;
+                bool moonCorona = corona && !sunCorona && moonPhase > 0 && dot(ray.dir,_RA_Reflector.xyz) > 0.99;
+                float3 coronaLight = 0;
                 float3 light = 0.0;
                 float through = 1.0;
                 float distSum = 0.0, distWeight = 0.0;
@@ -442,7 +446,8 @@ Shader "ReAtmo/Clouds/Volume"
                     // Keep small density peaks from flashing as separate
                     // highlights in low, forward-scattered sunlight.
                     float relief = _RV_Morphology > 0 ? lerp(0.42, 0.78, smoothstep(0.02, 0.28, horizon)) : 1.18;
-                    direct *= clamp(0.94 + relief*facing,0.33,1.86);
+                    float facingGain = clamp(0.94 + relief*facing,0.33,1.86);
+                    direct *= facingGain;
 
                     float h = saturate((r - rb) / thickness);
                     float muSun = horizon;
@@ -460,11 +465,18 @@ Shader "ReAtmo/Clouds/Volume"
                     UNITY_BRANCH if (solarHalo)
                         source += sun * occlusion * haloPhase * (attenuation.x * _RV_Light.x);
                     source *= _RA_Sun.rgb;
+                    // Keep only the existing once-scattered beam. Ambient, glory
+                    // and multiple scattering must not generate a corona.
+                    UNITY_BRANCH if (sunCorona)
+                        coronaLight += sun * occlusion * _RA_Sun.rgb *
+                            (w * phase.x * attenuation.x * facingGain * _RV_Light.x);
                     UNITY_BRANCH if (moonPhase > 0)
                     {
                         float moonUp = dot(ray.origin+relative,_RA_Reflector.xyz)/r;
-                        source += _RA_Reflected.rgb * (moonPhase*smoothstep(-0.07,0.42,moonUp)*
+                        float3 moonLight = _RA_Reflected.rgb * (moonPhase*smoothstep(-0.07,0.42,moonUp)*
                             (0.29+0.71*exp(-density*1.25)));
+                        source += moonLight;
+                        UNITY_BRANCH if (moonCorona) coronaLight += w * moonLight;
                     }
                     float compressed=wake.y*(1-wake.x);
                     source*=1+0.54*compressed;
@@ -499,6 +511,13 @@ Shader "ReAtmo/Clouds/Volume"
                     float3 crystal = ray.origin + (distSum / distWeight) * ray.dir;
                     float radius = length(crystal);
                     light += (0.23 * distWeight * through) * LunarIceHalo(ray.dir, crystal / radius, radius, _RA_March.z);
+                }
+                UNITY_BRANCH if ((sunCorona || moonCorona) && through > 0)
+                {
+                    float cosine = sunCorona ? cosTheta : dot(ray.dir, _RA_Reflector.xyz);
+                    float disc = sunCorona ? _RA_SunDir.w : _RA_Reflector.w;
+                    light += coronaLight * ((sunCorona ? 0.52 : 0.42) * through) *
+                        CloudCorona(cosine, disc, _RA_March.z);
                 }
                 MarchOutput o;
                 o.light = float4(light * _RV_Tint.rgb, through);

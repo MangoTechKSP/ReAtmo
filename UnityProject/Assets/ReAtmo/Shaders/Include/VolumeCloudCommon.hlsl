@@ -20,7 +20,7 @@ float4 _RV_Page; // longitude & latitude in turns, atlas/page width, pixels/radi
 float _RV_TileActive;
 float _RV_Morphology; // 0 legacy, 1 lower troposphere, 2 high ice
 float4 _RV_Regime; // development, lift, moisture, optional authored profile weight
-float4 _RV_Stream; // terrestrial, signed zonal flow, annual wind chart, unused
+float4 _RV_Stream; // terrestrial, signed zonal flow, annual wind chart, jets
 static const float MinimumDensityCover = 0.18;
 
 // Octahedral mapping between directions and the unit square, y being the pole axis. One square texture
