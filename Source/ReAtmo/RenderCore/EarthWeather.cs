@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Runtime.InteropServices;
 using UnityEngine;
 
@@ -21,7 +22,6 @@ namespace ReAtmo.RenderCore
         static int interval = -1, uploaded = -1;
         static readonly Vector4[] centers = new Vector4[MaxCyclones];
         static readonly Vector4[] details = new Vector4[MaxCyclones];
-        static int stormDay = -1;
         static double stormTime = double.NaN;
         static int count;
 
@@ -99,14 +99,12 @@ namespace ReAtmo.RenderCore
         sealed class Basin
         {
             public readonly float Lon, Spread, Lat, West, Pole, Turn;
-            public readonly int[] Peaks, Nearby;
-            public int NearbyCount;
+            public readonly int[] Peaks;
 
             public Basin(float lon, float spread, float lat, float west, float pole, float turn, params int[] peaks)
             {
                 Lon = lon; Spread = spread; Lat = lat; West = west; Pole = pole; Turn = turn;
                 Peaks = peaks;
-                Nearby = new int[peaks.Length];
             }
         }
 
@@ -142,18 +140,60 @@ namespace ReAtmo.RenderCore
             return delta;
         }
 
-        // During a calendar day the wrapped distance to any peak changes by
-        // at most one day. Keep the exact 5.5-day test for each sampled time.
-        static void SelectPeaks(int day)
+        // Cache raw draws only. Storing the scaled expressions here would
+        // introduce additional rounding on Mono.
+        struct Storm
         {
-            if (day == stormDay) return;
-            stormDay = day;
-            foreach (Basin basin in basins)
+            public readonly Basin Basin;
+            public readonly int Peak;
+            public readonly float Duration, Seed, Drift, Curve, Latitude, Travel, Speed, Radius;
+
+            public Storm(int b, int peak)
             {
-                basin.NearbyCount = 0;
-                foreach (int peak in basin.Peaks)
-                    if (Math.Abs(PeakOffset(day, peak)) < 6.5)
-                        basin.Nearby[basin.NearbyCount++] = peak;
+                Basin = basins[b];
+                Peak = peak;
+                uint state = (uint)(7919 * (b + 1) + 137 * peak);
+                Duration = Random01(ref state);
+                Seed = Random01(ref state);
+                Drift = Random01(ref state);
+                Curve = Random01(ref state);
+                Latitude = Random01(ref state);
+                Travel = Random01(ref state);
+                Speed = Random01(ref state);
+                Radius = Random01(ref state);
+            }
+        }
+
+        // Lazy, immutable year. The first 367 entries are offsets (including
+        // the end sentinel), followed by storm indices in authored order.
+        static class StormCalendar
+        {
+            public static readonly Storm[] Storms;
+            public static readonly ushort[] Entries;
+
+            static StormCalendar()
+            {
+                int total = 0;
+                foreach (Basin basin in basins) total += basin.Peaks.Length;
+                Storms = new Storm[total];
+                int index = 0;
+                for (int b = 0; b < basins.Length; b++)
+                    foreach (int peak in basins[b].Peaks)
+                        Storms[index++] = new Storm(b, peak);
+
+                int header = (int)Days + 2;
+                var entries = new List<ushort>(header + 14 * total);
+                for (int i = 0; i < header; i++) entries.Add(0);
+                entries[0] = (ushort)entries.Count;
+                for (int day = 0; day <= (int)Days; day++)
+                {
+                    // A peak's circular distance changes by at most one day.
+                    for (int i = 0; i < Storms.Length; i++)
+                        if (Math.Abs(PeakOffset(day, Storms[i].Peak)) < 6.5)
+                            entries.Add(checked((ushort)i));
+                    entries[day + 1] = checked((ushort)entries.Count);
+                }
+                Entries = entries.ToArray();
             }
         }
 
@@ -161,39 +201,46 @@ namespace ReAtmo.RenderCore
         {
             if (stormTime == phase) return;
             stormTime = phase;
-            double day = phase * Days;
-            SelectPeaks((int)day);
-            count = 0;
-            for (int b = 0; b < basins.Length; b++)
-            {
-                Basin basin = basins[b];
-                for (int i = 0; i < basin.NearbyCount; i++)
-                {
-                    int peak = basin.Nearby[i];
-                    double delta = PeakOffset(day, peak);
-                    if (Math.Abs(delta) >= 5.5) continue;
-                    uint state = (uint)(7919 * (b + 1) + 137 * peak);
-                    float age = 0.5f + (float)delta / (7 + 4 * Random01(ref state));
-                    if (age <= 0 || age >= 1) continue;
+            UpdateCyclones(phase * Days);
+        }
 
-                    float sign = Mathf.Sign(basin.Lat);
-                    float seed = Random01(ref state);
-                    float bend = Mathf.Max(0, (age - 0.4f) / 0.6f);
-                    float lon = basin.Lon + basin.Spread * (2 * seed - 1)
-                              - basin.West * age * (0.8f + 0.4f * Random01(ref state))
-                              + basin.Turn * bend * bend * (0.25f + Random01(ref state));
-                    float lat = basin.Lat + sign * (5 * Random01(ref state) - 2
-                              + basin.Pole * age * (0.45f + age * 0.55f) * (0.7f + 0.6f * Random01(ref state)));
-                    lon *= Mathf.Deg2Rad;
-                    lat *= Mathf.Deg2Rad;
-                    float life = Mathf.SmoothStep(0, 1, 1 - Mathf.Abs(2 * age - 1));
-                    float speed = life * (23 + 43 * Random01(ref state));
-                    float radius = (31 + 37 * Random01(ref state) + 24 * (1 - life)) / 6371f;
-                    float cosLat = Mathf.Cos(lat);
-                    centers[count] = new Vector4(Mathf.Cos(lon) * cosLat, Mathf.Sin(lat), Mathf.Sin(lon) * cosLat, speed);
-                    details[count] = new Vector4(radius, age, seed, sign);
-                    if (++count == MaxCyclones) return;
-                }
+        static void UpdateCyclones(double day)
+        {
+            count = 0;
+            Storm[] storms = StormCalendar.Storms;
+            ushort[] entries = StormCalendar.Entries;
+            int first = 0, end = 0;
+            if (day >= 0 && day <= Days)
+            {
+                first = entries[(int)day];
+                end = entries[(int)day + 1];
+            }
+            for (int i = first; i < end; i++)
+            {
+                Storm storm = storms[entries[i]];
+                double delta = PeakOffset(day, storm.Peak);
+                if (Math.Abs(delta) >= 5.5) continue;
+                float age = 0.5f + (float)delta / (7 + 4 * storm.Duration);
+                if (age <= 0 || age >= 1) continue;
+
+                Basin basin = storm.Basin;
+                float sign = Mathf.Sign(basin.Lat);
+                float seed = storm.Seed;
+                float bend = Mathf.Max(0, (age - 0.4f) / 0.6f);
+                float lon = basin.Lon + basin.Spread * (2 * seed - 1)
+                          - basin.West * age * (0.8f + 0.4f * storm.Drift)
+                          + basin.Turn * bend * bend * (0.25f + storm.Curve);
+                float lat = basin.Lat + sign * (5 * storm.Latitude - 2
+                          + basin.Pole * age * (0.45f + age * 0.55f) * (0.7f + 0.6f * storm.Travel));
+                lon *= Mathf.Deg2Rad;
+                lat *= Mathf.Deg2Rad;
+                float life = Mathf.SmoothStep(0, 1, 1 - Mathf.Abs(2 * age - 1));
+                float speed = life * (23 + 43 * storm.Speed);
+                float radius = (31 + 37 * storm.Radius + 24 * (1 - life)) / 6371f;
+                float cosLat = Mathf.Cos(lat);
+                centers[count] = new Vector4(Mathf.Cos(lon) * cosLat, Mathf.Sin(lat), Mathf.Sin(lon) * cosLat, speed);
+                details[count] = new Vector4(radius, age, seed, sign);
+                if (++count == MaxCyclones) return;
             }
             Array.Clear(centers, count, MaxCyclones - count);
             Array.Clear(details, count, MaxCyclones - count);
@@ -375,7 +422,7 @@ namespace ReAtmo.RenderCore
             }
             map = null;
             wind = null;
-            interval = uploaded = stormDay = -1;
+            interval = uploaded = -1;
             stormTime = double.NaN;
         }
     }
