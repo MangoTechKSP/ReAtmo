@@ -8,6 +8,7 @@ ReAtmo targets KSP 1.12.x and is a ground-up visual system spanning rendering th
 
 - **Atmosphere and lighting**: physically inspired atmospheric scattering, transmittance and multiple-scattering lookup tables; sun halos, aurora, twilight, crepuscular rays, and solar flares.
 - **Ice-crystal light pillars** form in sunlit or moonlit ice clouds when the light source sits low in the sky. The effect has a dedicated setting. [WMO International Cloud Atlas](https://cloudatlas.wmo.int/luminous-pillar.html)
+- **22° ice halos** optionally appear around the Sun or a bright celestial reflector in thin ice clouds. Ice dispersion gives the ring a red inner edge. The effect has its own switch and starts disabled. [WMO International Cloud Atlas](https://cloudatlas.wmo.int/en/22-halo.html) · [Ice-crystal scattering measurements](https://journals.ametsoc.org/view/journals/atsc/57/13/1520-0469_2000_057_2094_lmolsb_2.0_co_2.xml)
 - **Volumetric and planar clouds**: two cloud representations working together based on altitude and quality settings, with rich detail in cloud edges, lighting, and shadows.
 - **Real-time weather fields**: fronts, cyclones, cloud systems, precipitation, and typhoons, making the sky change with time and location.
 - **Precipitation and surface response**: rain, snow, surface wetness and snow accumulation, droplets and snow buildup on the lens, plus melting and re-evaporation.

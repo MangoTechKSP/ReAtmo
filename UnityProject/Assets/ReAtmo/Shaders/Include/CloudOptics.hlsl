@@ -2,6 +2,43 @@
 #define REATMO_CLOUD_OPTICS_INCLUDED
 
 float _RA_IcePillars;
+float _RA_IceHalo;
+
+// Randomly oriented hexagonal prisms. A 60-degree wedge has minimum
+// deviation 2 asin(n/2) - pi/3. Approximate visible indices 1.307,
+// 1.310, 1.314 give the red inner edge and a mostly white outer shoulder.
+bool InIceHalo(float cosine)
+{
+    return cosine > 0.898794 && cosine < 0.939693; // 20 to 26 degrees
+}
+
+float3 IceHaloProfile(float cosine, float pixelAngle, float discRadius)
+{
+    float angle = acos(cosine);
+    float3 delta = angle - float3(0.37720, 0.38117, 0.38647);
+    float width = sqrt(0.0044*0.0044 + 0.25*discRadius*discRadius + 0.16*pixelAngle*pixelAngle);
+    // Finite source and pixel support soften the caustic. Suppress unresolved
+    // peaks and fade the outward tail before the angular rejection boundary.
+    float peak = min(1.0, 0.005 / width) * smoothstep(0.3491, 0.371, angle)
+        * (1.0 - smoothstep(0.420, 0.4537, angle));
+    float3 edge = smoothstep(-1.5*width, width, delta);
+    float3 ring = peak * edge * exp(-max(delta, 0) * 52.0);
+    return lerp(ring.ggg, ring, 0.60);
+}
+
+float3 LunarIceHalo(float3 view, float3 up, float radius, float pixelAngle)
+{
+    float3 result = 0;
+    float cosine = dot(view, _RA_Reflector.xyz);
+    UNITY_BRANCH if (_RA_Reflected.w > 0 && InIceHalo(cosine))
+    {
+        float mu = dot(up, _RA_Reflector.xyz);
+        float3 ring = IceHaloProfile(cosine, pixelAngle, _RA_Reflector.w);
+        result = _RA_Reflected.rgb * lerp(ring.ggg, ring, 0.25)
+            * (PlanetShadow(radius, mu) * smoothstep(-0.07, 0.30, mu));
+    }
+    return result;
+}
 
 // The reflection half-vector joins the directions from the ice plate
 // to the light and to the eye. A narrow tilt distribution about the

@@ -57,6 +57,13 @@ Shader "ReAtmo/Atmosphere/Composite"
                             lit += sunlight * (0.40 * pillar);
                             moonIce += trans * alpha * (0.40 * LunarPillar(ray.dir, normal, _RV_SkyIce.z, _RA_March.z));
                         }
+                        UNITY_BRANCH if (_RA_IceHalo > 0.5)
+                        {
+                            float cosine = dot(ray.dir, _RA_SunDir.xyz);
+                            UNITY_BRANCH if (InIceHalo(cosine))
+                                lit += sunlight * (0.11 * IceHaloProfile(cosine, _RA_March.z, 0.00465));
+                            moonIce += trans * alpha * (0.18 * LunarIceHalo(ray.dir, normal, _RV_SkyIce.z, _RA_March.z));
+                        }
                         if (a>0) lum = lerp(lum,lit,alpha);
                         else lum += trans*lit*alpha;
                         trans *= 1-alpha;

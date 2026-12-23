@@ -227,6 +227,11 @@ Shader "ReAtmo/Clouds/Volume"
                 float forward = CloudPhase(cosTheta, 1.0);
                 float3 phase = float3(forward / (1.0 + 1.55 * forward),
                     0.43 * CloudPhase(cosTheta, 0.52), 0.16 * CloudPhase(cosTheta, 0.27));
+                bool halo = _RA_IceHalo > 0.5 && _RV_Morphology > 1.5;
+                bool solarHalo = halo && InIceHalo(cosTheta);
+                float3 haloPhase = 0;
+                UNITY_BRANCH if (solarHalo)
+                    haloPhase = 0.10 * IceHaloProfile(cosTheta, _RA_March.z, 0.00465);
                 bool icePillars = _RA_IcePillars > 0.5 && _RV_Morphology > 1.5;
                 UNITY_BRANCH if (icePillars && cosTheta > 0.956)
                 {
@@ -432,7 +437,8 @@ Shader "ReAtmo/Clouds/Volume"
 
                     // Light scattered once, plus a few rounds standing in for light scattered many times:
                     // each round sees a thinner cloud and scatters more evenly.
-                    float direct = dot(phase, exp(-depth * float3(1.14, 0.71, 0.36)));
+                    float3 attenuation = exp(-depth * float3(1.14, 0.71, 0.36));
+                    float direct = dot(phase, attenuation);
                     // Keep small density peaks from flashing as separate
                     // highlights in low, forward-scattered sunlight.
                     float relief = _RV_Morphology > 0 ? lerp(0.42, 0.78, smoothstep(0.02, 0.28, horizon)) : 1.18;
@@ -451,6 +457,8 @@ Shader "ReAtmo/Clouds/Volume"
                     indirect+=sun*(0.0048*fill*occlusion)*(0.26+0.74*density);
                     float3 source = sun * occlusion * (direct * _RV_Light.x +
                         glory * (0.097 * smoothstep(0.08,0.32,muSun) * exp(-0.56*depth))) + indirect;
+                    UNITY_BRANCH if (solarHalo)
+                        source += sun * occlusion * haloPhase * (attenuation.x * _RV_Light.x);
                     source *= _RA_Sun.rgb;
                     UNITY_BRANCH if (moonPhase > 0)
                     {
@@ -485,6 +493,12 @@ Shader "ReAtmo/Clouds/Volume"
                     float3 crystal = ray.origin + (distSum / distWeight) * ray.dir;
                     float radius = length(crystal);
                     light += (0.43 * distWeight) * LunarPillar(ray.dir, crystal / radius, radius, _RA_March.z);
+                }
+                UNITY_BRANCH if (halo && moonPhase > 0 && InIceHalo(dot(ray.dir, _RA_Reflector.xyz)))
+                {
+                    float3 crystal = ray.origin + (distSum / distWeight) * ray.dir;
+                    float radius = length(crystal);
+                    light += (0.23 * distWeight * through) * LunarIceHalo(ray.dir, crystal / radius, radius, _RA_March.z);
                 }
                 MarchOutput o;
                 o.light = float4(light * _RV_Tint.rgb, through);

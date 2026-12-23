@@ -1,5 +1,8 @@
 # Changelog
 
+## 1.3.19
+
+- Add an optional 22° halo around the Sun or a lit celestial reflector in thin ice clouds. The existing cloud passes handle visibility and lighting, with a red inner edge from ice dispersion.
 ## 1.3.18
 
 - Reduce airflow preview GPU-to-CPU image transfers by 75% with the corresponding shader bundle. Preserve full-float speeds, pressure probe records and compatibility with the prior bundle.

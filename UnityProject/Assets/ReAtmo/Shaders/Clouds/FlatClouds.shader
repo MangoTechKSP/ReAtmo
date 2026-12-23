@@ -197,6 +197,14 @@ Shader "ReAtmo/Clouds/Flat"
                                 radiance += (sunLight * (_RA_Sun.rgb * pillar * relief) +
                                     LunarPillar(ray.dir, n, rc, _RA_March.z)) * (0.50 * through);
                             }
+                            UNITY_BRANCH if (_RA_IceHalo > 0.5 && _RC_Climate.y > 0.5 && _RC_Jets < 0.5)
+                            {
+                                float cosine = dot(ray.dir, sunDir);
+                                UNITY_BRANCH if (InIceHalo(cosine))
+                                    radiance += sunLight * _RA_Sun.rgb * IceHaloProfile(cosine, _RA_March.z, 0.00465)
+                                        * (0.15 * through * relief);
+                                radiance += (0.21 * through) * LunarIceHalo(ray.dir, n, rc, _RA_March.z);
+                            }
                             if (_RA_Reflected.w > 0)
                             {
                                 float moonUp = dot(n,_RA_Reflector.xyz);
