@@ -54,6 +54,10 @@ namespace ReAtmo.Settings
 
     public sealed class IntSetting : SettingDef
     {
+        private static readonly GUILayoutOption[] labelWidth = { GUILayout.Width(190) };
+        private static readonly GUILayoutOption[] sliderWidth = { GUILayout.Width(170) };
+        private static readonly GUILayoutOption[] valueWidth = { GUILayout.Width(60) };
+
         public int Default, Min, Max;
         public int[] Presets;
         private int current;
@@ -79,15 +83,19 @@ namespace ReAtmo.Settings
         public override void DrawGUI()
         {
             GUILayout.BeginHorizontal();
-            GUILayout.Label(Loc.T(TitleKey), GUILayout.Width(190));
-            Value = Mathf.RoundToInt(GUILayout.HorizontalSlider(Value, Min, Max, GUILayout.Width(170)));
-            GUILayout.Label(Value.ToString(), GUILayout.Width(60));
+            GUILayout.Label(Loc.T(TitleKey), labelWidth);
+            Value = Mathf.RoundToInt(GUILayout.HorizontalSlider(Value, Min, Max, sliderWidth));
+            GUILayout.Label(Value.ToString(), valueWidth);
             GUILayout.EndHorizontal();
         }
     }
 
     public sealed class FloatSetting : SettingDef
     {
+        private static readonly GUILayoutOption[] labelWidth = { GUILayout.Width(190) };
+        private static readonly GUILayoutOption[] sliderWidth = { GUILayout.Width(170) };
+        private static readonly GUILayoutOption[] valueWidth = { GUILayout.Width(60) };
+
         public float Default, Min, Max;
         public float[] Presets;
         private float current;
@@ -113,9 +121,9 @@ namespace ReAtmo.Settings
         public override void DrawGUI()
         {
             GUILayout.BeginHorizontal();
-            GUILayout.Label(Loc.T(TitleKey), GUILayout.Width(190));
-            Value = GUILayout.HorizontalSlider(Value, Min, Max, GUILayout.Width(170));
-            GUILayout.Label(Value.ToString("0.###"), GUILayout.Width(60));
+            GUILayout.Label(Loc.T(TitleKey), labelWidth);
+            Value = GUILayout.HorizontalSlider(Value, Min, Max, sliderWidth);
+            GUILayout.Label(Value.ToString("0.###"), valueWidth);
             GUILayout.EndHorizontal();
         }
     }
@@ -123,6 +131,10 @@ namespace ReAtmo.Settings
     /// <summary>A pick-one option. Option labels are localisation keys.</summary>
     public sealed class ChoiceSetting : SettingDef
     {
+        private static readonly GUILayoutOption[] labelWidth = { GUILayout.Width(190) };
+        private static readonly GUILayoutOption[] buttonWidth = { GUILayout.Width(28) };
+        private static readonly GUILayoutOption[] valueWidth = { GUILayout.Width(120) };
+
         public string[] OptionKeys;
         public int Default;
         public int[] Presets;
@@ -149,10 +161,10 @@ namespace ReAtmo.Settings
         public override void DrawGUI()
         {
             GUILayout.BeginHorizontal();
-            GUILayout.Label(Loc.T(TitleKey), GUILayout.Width(190));
-            if (GUILayout.Button("<", GUILayout.Width(28))) Value = (Value + OptionKeys.Length - 1) % OptionKeys.Length;
-            GUILayout.Label(Loc.T(OptionKeys[Value]), GUILayout.Width(120));
-            if (GUILayout.Button(">", GUILayout.Width(28))) Value = (Value + 1) % OptionKeys.Length;
+            GUILayout.Label(Loc.T(TitleKey), labelWidth);
+            if (GUILayout.Button("<", buttonWidth)) Value = (Value + OptionKeys.Length - 1) % OptionKeys.Length;
+            GUILayout.Label(Loc.T(OptionKeys[Value]), valueWidth);
+            if (GUILayout.Button(">", buttonWidth)) Value = (Value + 1) % OptionKeys.Length;
             GUILayout.EndHorizontal();
         }
     }
