@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.3.38
+
+- Reuse fixed layout options for settings sliders and choice rows to cut managed allocation while the panel is open.
+
 ## 1.3.37
 
 - Share the active vessel's ambient wind sample between aerodynamic loads and trails within the same physics tick. Keep trail drift independent of the vessel wind force switch.
