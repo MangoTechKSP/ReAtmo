@@ -10,18 +10,21 @@ namespace ReAtmo.EditorTools
 {
     internal static class IceHaloTest
     {
-        const int W = 320, H = 180;
+        static int W, H;
         const float Bin = 0.25f;
         sealed class Frame
         {
-            public byte[] Raw;
+            public byte[] Raw, Native, Moments;
             public Color[] Pixels, Light;
         }
 
-        internal static void Run(string folder, bool reference)
+        internal static void Run(string folder, bool reference, bool corona = false)
         {
+            W = corona ? 192 : 320;
+            H = corona ? 108 : 180;
+            string effect = corona ? "cloud corona" : "ice halo";
             var resources = new List<Object>();
-            var cb = new CommandBuffer { name = "Ice halo HDR comparison" };
+            var cb = new CommandBuffer { name = effect + " HDR comparison" };
             var previous = RenderTexture.active;
             var luts = new AtmosphereLuts();
             var history = new CloudHistory();
@@ -57,7 +60,7 @@ namespace ReAtmo.EditorTools
                 };
                 luts.Build(Mat(AtmosphereLuts.ShaderName), medium);
                 if (!luts.IsValid) throw new Exception("Missing atmosphere tables");
-                var go = new GameObject("Ice halo test camera");
+                var go = new GameObject(effect + " test camera");
                 resources.Add(go);
                 var cam = go.AddComponent<Camera>();
                 cam.enabled = false;
@@ -67,12 +70,13 @@ namespace ReAtmo.EditorTools
                 cam.allowHDR = true;
                 cam.allowMSAA = false;
                 cam.renderingPath = RenderingPath.Forward;
-                cam.fieldOfView = 60;
+                cam.fieldOfView = corona ? 18 : 60;
                 cam.nearClipPlane = 0.2f;
                 cam.farClipPlane = 250000;
                 cam.transform.SetPositionAndRotation(Vector3.up * 200, Quaternion.Euler(-43, 0, 0));
                 var target = Target(W, H, 24);
                 var light = Target(W, H, 0);
+                var moments = corona ? Target(W, H, 0) : null;
                 cam.targetTexture = target;
                 var reader = new Texture2D(W, H, TextureFormat.RGBAHalf, false, true);
                 resources.Add(reader);
@@ -117,9 +121,10 @@ namespace ReAtmo.EditorTools
                     var settings = new PassSettings
                     {
                         HdrTarget = true, GammaTarget = false, ExactComposite = true, Steps = 12,
-                        Jitter = 0, Exposure = 10, IceHalo = enabled,
+                        Jitter = 0, Exposure = 10, IceHalo = !corona && enabled,
                         DisableIcePillars = true, DisableDropletOptics = true
                     };
+                    settings.CloudCorona = corona && enabled;
                     cb.Clear();
                     PlanetPasses.SetCamera(cb, cam, settings);
                     PlanetPasses.DrawClouds(cb, flat, pv, cam, settings);
@@ -133,9 +138,13 @@ namespace ReAtmo.EditorTools
                         if (!VolumeCloudPass.Draw(cb, volume, pv, cam, settings, vs))
                             throw new Exception("Volume pass missing");
                         if (!temporal)
+                        {
                             cb.CopyTexture(new RenderTargetIdentifier(ShaderIds.VolBuffer0), new RenderTargetIdentifier(light));
+                            if (corona) cb.CopyTexture(new RenderTargetIdentifier(ShaderIds.VolBuffer1), new RenderTargetIdentifier(moments));
+                        }
                     }
-                    PlanetPasses.DrawAtmosphere(cb, air, pv, cam, settings);
+                    if (!corona || shell.Tint != Color.black)
+                        PlanetPasses.DrawAtmosphere(cb, air, pv, cam, settings);
                     cam.AddCommandBuffer(CameraEvent.BeforeForwardAlpha, cb);
                     try { cam.Render(); }
                     finally { cam.RemoveCommandBuffer(CameraEvent.BeforeForwardAlpha, cb); }
@@ -143,11 +152,28 @@ namespace ReAtmo.EditorTools
                     var frame = new Frame { Pixels = Read(target), Raw = reader.GetRawTextureData() };
                     if (frame.Raw.Length != W * H * 8) throw new Exception("Unexpected HDR readback size");
                     if (pv.Volumes.Count > 0) frame.Light = Read(light);
+                    if (corona && frame.Light != null)
+                    {
+                        frame.Native = reader.GetRawTextureData();
+                        Read(moments);
+                        frame.Moments = reader.GetRawTextureData();
+                    }
                     return frame;
                 }
+                float flatCore = 0;
                 void Pair(string name, Vector3 lamp, bool active, bool preview = false)
                 {
+                    if (corona) name = "corona-" + name;
                     var off = Capture(false);
+                    if (name == "corona-flat-transmission" && !(off.Pixels[W*H/2 + W/2].r > 0.05f && off.Pixels[W*H/2 + W/2].r < 0.95f))
+                        throw new Exception("Missing translucent shell");
+                    if (name == "corona-volume-thick" && off.Light[W*H/2 + W/2].a != 0)
+                        throw new Exception("Opaque volume control did not saturate");
+                    if (off.Moments != null)
+                    {
+                        File.WriteAllBytes(Path.Combine(folder, name + "-moments-off.rgba16f"), off.Moments);
+                        File.WriteAllBytes(Path.Combine(folder, name + "-native-off.rgba16f"), off.Native);
+                    }
                     File.WriteAllBytes(Path.Combine(folder, name + "-off.rgba16f"), off.Raw);
                     if (reference) return;
                     var on = Capture(true);
@@ -155,43 +181,119 @@ namespace ReAtmo.EditorTools
                     if (!active)
                         for (int i = 0; i < on.Raw.Length; i++)
                             if (on.Raw[i] != off.Raw[i]) throw new Exception(name + " control differs at byte " + i);
+                    if (corona)
+                    {
+                        float core = CheckCorona(name, cam, lamp, off.Pixels, on.Pixels, active);
+                        if (name == "corona-flat-sun") flatCore = core;
+                        if (name == "corona-flat-wide" && !(core > 0.35f * flatCore && core < 0.90f * flatCore))
+                            throw new Exception("Larger solar disc did not soften the corona");
+                        if (on.Light != null)
+                        {
+                            for (int i = 0; i < on.Moments.Length; i++)
+                                if (on.Moments[i] != off.Moments[i]) throw new Exception(name + " changed depth moments at " + i);
+                            CheckCorona(name + "-native", cam, lamp, off.Light, on.Light, active);
+                        }
+                        if (preview) SavePreview(Path.Combine(folder, name + ".png"), on.Pixels);
+                        return;
+                    }
                     Compare(name, cam, lamp, off.Pixels, on.Pixels, active, name == "flat-sun");
                     if (on.Light != null)
                         Compare(name + "-native", cam, lamp, off.Light, on.Light, active, false);
                     if (preview) SavePreview(Path.Combine(folder, name + ".png"), on.Pixels);
                 }
 
-                pv.Clouds.Add(shell);
-                Pair("flat-sun", source, true, true);
-                shell.Cirrus = false;
-                Pair("flat-liquid", source, false);
-                shell.Cirrus = true;
-                pv.SunColor = Color.black;
-                Pair("flat-eclipse", source, false);
-                var moon = (source + 0.14f * cam.transform.right).normalized;
-                pv.SunDir = Vector3.down;
-                pv.ReflectorDirection = new Vector4(moon.x, moon.y, moon.z, 0.0046f);
-                pv.ReflectedLight = new Vector4(0.035f, 0.043f, 0.060f, 1);
-                Pair("flat-moon", moon, true);
-                pv.Clouds.Clear();
-                pv.SunColor = Color.white;
-                pv.SunDir = source;
-                pv.ReflectedLight = pv.ReflectorDirection = Vector4.zero;
-                Pair("clear", source, false);
-                pv.Volumes.Add(deck);
-                Pair("volume-sun", source, true, true);
-                shell.Cirrus = false;
-                Pair("volume-liquid", source, false);
-                shell.Cirrus = true;
-                pv.SunColor = Color.black;
-                pv.SunDir = Vector3.down;
-                pv.ReflectorDirection = new Vector4(moon.x, moon.y, moon.z, 0.0046f);
-                pv.ReflectedLight = new Vector4(0.035f, 0.043f, 0.060f, 1);
-                Pair("volume-moon", moon, true, true);
+                if (corona)
+                {
+                    shell.Cirrus = false;
+                    shell.AltitudeKm = 2.1f;
+                    shell.ShellRadiusM = 602100;
+                    deck.BottomKm = 1.8f;
+                    // Suppress development, inversion and holes in this uniform liquid sheet.
+                    deck.Regime = new Vector4(0.04f, 0, 0.5f, 1);
+                    deck.Density = 1.1f;
+                    var lamp = (source + 0.055f * cam.transform.right).normalized;
+                    void Moon(bool active)
+                    {
+                        pv.SunDir = active ? Vector3.down : source;
+                        pv.SunColor = active ? Color.black : Color.white;
+                        pv.ReflectorDirection = active ? new Vector4(lamp.x,lamp.y,lamp.z,0.00465f) : Vector4.zero;
+                        pv.ReflectedLight = active ? new Vector4(0.035f,0.043f,0.060f,0.060f) : Vector4.zero;
+                    }
+
+                    Pair("clear", source, false);
+                    pv.Clouds.Add(shell);
+                    Pair("flat-sun", source, true, true);
+                    pv.SunDiscRadius = 0.0192f;
+                    Pair("flat-wide", source, true);
+                    pv.SunDiscRadius = 0.00465f;
+                    // The shell preserves destination alpha. Its actual transmission
+                    // is the RGB left from a white background behind a black deck.
+                    cam.backgroundColor = Color.white;
+                    shell.Tint = Color.black;
+                    Pair("flat-transmission", source, false);
+                    shell.Tint = Color.white;
+                    cam.backgroundColor = Color.black;
+                    shell.Coverage = shell.Opacity = 1;
+                    Pair("flat-thick", source, false);
+                    shell.Coverage = 0.53f;
+                    shell.Opacity = 0.55f;
+                    shell.Cirrus = true;
+                    Pair("flat-ice", source, false);
+                    shell.Cirrus = false;
+                    pv.SunColor = Color.black;
+                    Pair("flat-eclipse", source, false);
+                    Moon(true);
+                    Pair("flat-moon", lamp, true);
+                    Moon(false);
+                    pv.Clouds.Clear();
+                    pv.Volumes.Add(deck);
+                    Pair("volume-sun", source, true, true);
+                    deck.Density = 200;
+                    Pair("volume-thick", source, false);
+                    deck.Density = 1.1f;
+                    shell.Cirrus = true;
+                    Pair("volume-ice", source, false);
+                    shell.Cirrus = false;
+                    pv.SunColor = Color.black;
+                    Pair("volume-eclipse", source, false);
+                    Moon(true);
+                    Pair("volume-moon", lamp, true);
+                    Moon(false);
+                }
+                else
+                {
+                    pv.Clouds.Add(shell);
+                    Pair("flat-sun", source, true, true);
+                    shell.Cirrus = false;
+                    Pair("flat-liquid", source, false);
+                    shell.Cirrus = true;
+                    pv.SunColor = Color.black;
+                    Pair("flat-eclipse", source, false);
+                    var moon = (source + 0.14f * cam.transform.right).normalized;
+                    pv.SunDir = Vector3.down;
+                    pv.ReflectorDirection = new Vector4(moon.x, moon.y, moon.z, 0.0046f);
+                    pv.ReflectedLight = new Vector4(0.035f, 0.043f, 0.060f, 1);
+                    Pair("flat-moon", moon, true);
+                    pv.Clouds.Clear();
+                    pv.SunColor = Color.white;
+                    pv.SunDir = source;
+                    pv.ReflectedLight = pv.ReflectorDirection = Vector4.zero;
+                    Pair("clear", source, false);
+                    pv.Volumes.Add(deck);
+                    Pair("volume-sun", source, true, true);
+                    shell.Cirrus = false;
+                    Pair("volume-liquid", source, false);
+                    shell.Cirrus = true;
+                    pv.SunColor = Color.black;
+                    pv.SunDir = Vector3.down;
+                    pv.ReflectorDirection = new Vector4(moon.x, moon.y, moon.z, 0.0046f);
+                    pv.ReflectedLight = new Vector4(0.035f, 0.043f, 0.060f, 1);
+                    Pair("volume-moon", moon, true, true);
+                }
                 if (reference)
                 {
                     cam.targetTexture = null;
-                    Debug.Log("[ReAtmoTest] ice halo reference images captured");
+                    Debug.Log("[ReAtmoTest] " + effect + " reference images captured");
                     return;
                 }
                 pv.SunColor = Color.white;
@@ -207,11 +309,11 @@ namespace ReAtmo.EditorTools
                         if (!pv.PersistentCloudBuffer || history.Reused != (i == 1 || i == 3))
                             throw new Exception("Unexpected history reuse at frame " + i);
                     }
-                    Debug.Log("[ReAtmoTest] ice halo cirrus history off/off/on/on/off passed");
+                    Debug.Log("[ReAtmoTest] " + effect + " history off/off/on/on/off passed");
                 }
-                else Debug.LogWarning("[ReAtmoTest] ice halo no RGHalf support, history check skipped");
+                else Debug.LogWarning("[ReAtmoTest] " + effect + " no RGHalf support, history check skipped");
                 cam.targetTexture = null;
-                Debug.Log("[ReAtmoTest] ice halo all image pairs passed");
+                Debug.Log("[ReAtmoTest] " + effect + " all image pairs passed");
             }
             finally
             {
@@ -222,6 +324,37 @@ namespace ReAtmo.EditorTools
                 CloudNoise.Release();
                 foreach (var r in resources) Object.DestroyImmediate(r);
             }
+        }
+
+        static float CheckCorona(string name, Camera cam, Vector3 lamp, Color[] off, Color[] on, bool active)
+        {
+            Matrix4x4 inverse = cam.projectionMatrix.inverse, world = cam.cameraToWorldMatrix;
+            Color centre = Color.clear, rim = Color.clear;
+            double skirt = 0;
+            int n = 0, m = 0, k = 0;
+            for (int i = 0; i < on.Length; i++)
+            {
+                Color d = on[i] - off[i];
+                if (d.a != 0 || float.IsNaN(d.r + d.g + d.b) || float.IsInfinity(d.r + d.g + d.b))
+                    throw new Exception(name + " invalid pixel or changed transmission at " + i);
+                Vector4 v = inverse * new Vector4(2f * (i % W + 0.5f) / W - 1, 2f * (i / W + 0.5f) / H - 1, 0, 1);
+                float angle = Mathf.Acos(Mathf.Clamp(Vector3.Dot(world.MultiplyVector(v).normalized, lamp), -1, 1)) * Mathf.Rad2Deg;
+                if ((!active || angle > 8.3f) && (d.r != 0 || d.g != 0 || d.b != 0))
+                    throw new Exception(name + " unexpected signal at " + angle + " degrees");
+                if (angle < 0.5f) { centre += d; n++; }
+                if (angle > 1.22f && angle < 1.55f) { rim += d; m++; }
+                if (angle > 2.9f && angle < 3.55f) { skirt += d.g; k++; }
+            }
+            if (!active) return 0;
+            // Normalize each wavelength by its own central gain to remove the
+            // coloured moonlight, atmospheric extinction and source spectrum.
+            if (n < 12 || m < 30 || k < 50 || Mathf.Min(centre.r, Mathf.Min(centre.g, centre.b)) < n * 1e-6f)
+                throw new Exception(name + " missing forward-scattered core");
+            float r = rim.r * n / (centre.r * m), g = rim.g * n / (centre.g * m), b = rim.b * n / (centre.b * m);
+            if (!(r > g && g > b && r - b > 0.045f && r > 0.04f && r < 0.85f && skirt < 0))
+                throw new Exception($"{name} incorrect rim {r}/{g}/{b} or skirt {skirt/k}");
+            Debug.Log($"[ReAtmoTest] {name} centre G={centre.g/n}, normalized rim={r}/{g}/{b}, skirt G={skirt/k}");
+            return centre.g / n;
         }
 
         static void Compare(string name, Camera cam, Vector3 source, Color[] off, Color[] on, bool active, bool checkRed)

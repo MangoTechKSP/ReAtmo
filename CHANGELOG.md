@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.3.22
+
+- Add optional solar and lunar coronas in thin liquid clouds. Redistribute a fraction of the existing forward light using a diffraction profile softened by the source and pixel size.
+
 ## 1.3.21
 
 - Reuse each part's projected centre and bounds within an airflow update. Read each part transform once for its force calculation while preserving live wing orientations and force application points.

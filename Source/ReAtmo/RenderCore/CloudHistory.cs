@@ -17,7 +17,7 @@ namespace ReAtmo.RenderCore
         double time;
         Matrix4x4 previousLens;
         double coveragePhase;
-        bool previousHalo;
+        bool previousOptics;
         public int Bytes { get; private set; }
         public bool Reused { get; private set; }
         public RenderTexture Light => buffers[previous];
@@ -40,7 +40,7 @@ namespace ReAtmo.RenderCore
         public bool Begin(PlanetView pv, Camera cam, VolumeCloudLayer current, int w, int h, MaterialPropertyBlock block)
             => Begin(pv, cam, current, w, h, block, false);
 
-        internal bool Begin(PlanetView pv, Camera cam, VolumeCloudLayer current, int w, int h, MaterialPropertyBlock block, bool halo)
+        internal bool Begin(PlanetView pv, Camera cam, VolumeCloudLayer current, int w, int h, MaterialPropertyBlock block, bool optics)
         {
             long bytes = (long)w*h*24;
             if (bytes > 32*1024*1024 || !SystemInfo.SupportsRenderTextureFormat(RenderTextureFormat.RGHalf))
@@ -67,7 +67,7 @@ namespace ReAtmo.RenderCore
             Matrix4x4 lens = cam.projectionMatrix;
             float lensChange = camera==cam && previousLens.m11!=0
                 ? Mathf.Abs(Mathf.Log(Mathf.Abs(lens.m11/previousLens.m11))) : 1;
-            Reused = previousHalo==halo && camera==cam && layer==current && index==lastFrame+1
+            Reused = previousOptics==optics && camera==cam && layer==current && index==lastFrame+1
                 && System.Math.Abs(time-pv.Time)<0.5 && Quaternion.Angle(rotation,cam.transform.rotation)<8
                 && lensChange<0.32f && coveragePhase==current.BakedPhase && move.sqrMagnitude<0.25f && Vector3.Dot(sun,pv.SunDir)>0.999f;
             if (Reused)
@@ -85,7 +85,7 @@ namespace ReAtmo.RenderCore
             var view=cam.worldToCameraMatrix;
             view.m03=view.m13=view.m23=0;
             projection=lens*view;
-            previousLens=lens; coveragePhase=current.BakedPhase; previousHalo=halo;
+            previousLens=lens; coveragePhase=current.BakedPhase; previousOptics=optics;
             camera=cam; layer=current; worldToLayer=frame; cameraPos=pv.CameraPosKm;
             lastFrame=index; time=pv.Time; rotation=cam.transform.rotation; sun=pv.SunDir;
             return true;
