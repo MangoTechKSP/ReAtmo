@@ -31,6 +31,27 @@ Shader "ReAtmo/Environment/FlightTrails"
                 nointerpolation uint span : TEXCOORD1;
             };
 
+            // Test just the most likely separating plane. The projected midpoint
+            // is a hint only. Certify the plane against the actual fragment rays.
+            bool OutsideTrailRays(float3 a, float3 b, float3 viewSum, float radius)
+            {
+                float2 xy = mul(_RT_Projection,float4(viewSum,0)).xy;
+                float3 side = abs(xy.x) > abs(xy.y) ? sign(xy.x)*_RT_Projection[0].xyz
+                                                   : sign(xy.y)*_RT_Projection[1].xyz;
+                float3 n = mul(1.002*_RT_Projection[3].xyz-side,(float3x3)_RT_View);
+                float pad = 1e-5 + 1e-4*dot(abs(a)+abs(b),float3(1,1,1));
+                if (max(dot(n,a),dot(n,b)) >= -(radius+pad)*length(n)) return false;
+
+                // Before the two positive normalizations in Fullscreen.hlsl,
+                // n dot ray is affine in screen.xy. Bound its minimum over
+                // [-1,1]^2 and leave room for matrix and dot-product roundoff.
+                float3 eyeN = mul(n,(float3x3)_RA_CamToWorld);
+                float4 support = mul(float4(eyeN,0),_RA_InvProj);
+                float3 bounds = mul(abs(n),abs((float3x3)_RA_CamToWorld));
+                float4 scale = mul(float4(bounds,0),abs(_RA_InvProj));
+                return support.w > abs(support.x)+abs(support.y)+1e-4*(scale.x+scale.y+scale.w);
+            }
+
             TrailVaryings TrailVertex(uint vertex : SV_VertexID)
             {
                 TrailVaryings o;
@@ -54,6 +75,7 @@ Shader "ReAtmo/Environment/FlightTrails"
                     lower = clamp(min(ca,cb) - footprint, -1, 1);
                     upper = clamp(max(ca,cb) + footprint, -1, 1);
                 }
+                else if (OutsideTrailRays(a.xyz,b.xyz,av+bv,radius)) lower = upper = 2;
                 o.screen = lerp(lower, upper, corner);
                 o.position = float4(o.screen.x, o.screen.y * _ProjectionParams.x * _RA_Flip.x, 0, 1);
                 return o;

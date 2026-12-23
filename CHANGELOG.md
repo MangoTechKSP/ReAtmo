@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.3.17
+
+- Cull near-camera smoke and contrail spans when their full width lies outside every view ray. Keep the full-screen fallback where a span can contribute to the frame.
+
 ## 1.3.16
 
 - Reuse the position and radius of shared endpoints when preparing consecutive smoke or contrail segments for each camera. Preserve segment breaks and clipping.
