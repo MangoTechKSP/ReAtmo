@@ -191,7 +191,7 @@ float3 ReflectedSky(float3 dir,float3 up,float3 east,float3 north)
     float2 uv=float2(atan2(dot(dir,east),dot(dir,north))*(0.5/RA_PI)+0.5,sqrt(saturate(dot(dir,up))));
     return _RE_Sky.SampleLevel(re_linear_clamp_sampler,saturate(uv),0).rgb;
 }
-float2 WindSlope(float2 p, float footprint, float rain)
+float2 WindSlope(float2 p, float footprint, float rain, out float2 swellTap)
 {
     float longSpeed=length(_RE_Sea.xy),speed=length(_RE_Sea.zw);
     float2 wind=_RE_Sea.xy/max(longSpeed,0.01);
@@ -200,7 +200,10 @@ float2 WindSlope(float2 p, float footprint, float rain)
     // Integer transforms with different rotations preserve the world-origin
     // wrap. Their angular spectra and drifting phases break up regular rows.
     float2x2 skewA=float2x2(3,1,-1,3),skewB=float2x2(1,-2,2,1);
-    float4 swell=tex2Dlod(_RE_Waves,float4((p-_RE_Drift.xy)/2048,0,max(2,lod-11)))-0.5;
+    float swellLod=max(2,lod-11);
+    float4 rawSwell=tex2Dlod(_RE_Waves,float4((p-_RE_Drift.xy)/2048,0,swellLod));
+    swellTap=float2(rawSwell.z,swellLod);
+    float4 swell=rawSwell-0.5;
     p+=swell.xy*24.0;
     float4 a=tex2Dlod(_RE_Waves,float4((p-_RE_Drift.xy)/256,0,max(0,lod-8)))-0.5;
     float4 b=tex2Dlod(_RE_Waves,float4(mul(skewA,(p-_RE_Drift.xy*0.5)/256)+a.xy*0.081,0,max(0,lod-6.25)))-0.5;
@@ -500,7 +503,8 @@ void ApplyEnvironment(FullscreenVaryings i,inout float3 scene,inout float3 lum,i
             float unresolved = smoothstep(0.22, 3.5, projectedFootprint);
             float4 spectrum = 0;
             plane=_RE_Origin.xy+OceanPlane(off,east,north);
-            float2 grad = WindSlope(plane, projectedFootprint, rain) - slopeSea;
+            float2 swellTap;
+            float2 grad = WindSlope(plane, projectedFootprint, rain, swellTap) - slopeSea;
             UNITY_BRANCH if (_RE_SpectralOcean > 0.5)
             {
                 spectrum = SpectrumAt(plane, projectedFootprint);
@@ -553,8 +557,13 @@ void ApplyEnvironment(FullscreenVaryings i,inout float3 scene,inout float3 lum,i
             float3 glintNormal = normalize(lerp(n,hitUp,0.75*unresolved));
             float glint = pow(saturate(dot(glintNormal,halfVector)),lerp(1300,72,micro));
             float glitter = pow(saturate(dot(hitUp,halfVector)),39);
-            float broadGlint = lerp(0.82,1.18,tex2Dlod(_RE_Waves,
-                float4((plane-_RE_Drift.xy)/2048.0,0,max(2,log2(max(1,footprint*0.25))))).z);
+            // WindSlope starts at this same unwarped UV. The projected footprint
+            // can choose a different mip near the horizon, so compare the actual LODs.
+            float glintLod = max(2,log2(max(1,footprint*0.25)));
+            float glintZ = swellTap.x;
+            UNITY_BRANCH if (glintLod != swellTap.y)
+                glintZ = tex2Dlod(_RE_Waves,float4((plane-_RE_Drift.xy)/2048.0,0,glintLod)).z;
+            float broadGlint = lerp(0.82,1.18,glintZ);
             float shapedLight = glint*lerp(1.85,0.46,micro)+glitter*lerp(0.041,0.137,micro)*broadGlint;
             float facetLight = WaterSpecular(n,-ray.dir,_RA_SunDir.xyz,roughness);
             float3 sunSpec = (1.0-storm)*directSun*warm*lerp(shapedLight,facetLight,0.23);

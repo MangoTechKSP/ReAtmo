@@ -119,6 +119,7 @@ namespace ReAtmo.EditorTools
                 else if (only == "cloud-density") CloudDensityViews();
                 else if (only == "cryogenic") CryogenicViews();
                 else if (only == "references") ReferenceViews();
+                else if (only == "water-samples") TestWaterSamples();
                 else if (only == "water-probes")
                 {
                     ReferenceViews(true);
@@ -2129,6 +2130,116 @@ namespace ReAtmo.EditorTools
                     }
                 }
             }
+        }
+
+        private static void TestWaterSamples()
+        {
+            const int width = 320, height = 180;
+            if (!SystemInfo.SupportsRenderTextureFormat(RenderTextureFormat.ARGBHalf))
+                throw new Exception("Water sampling requires half-float targets");
+            var cam = NewCamera(0.25f, 250000);
+            cam.depthTextureMode = DepthTextureMode.Depth;
+            cam.cullingMask = 1 << 28;
+            var sun = NewLight();
+            var view = new PlanetView { Name = "Kerbin", RadiusKm = medium.GroundRadius, Medium = medium,
+                Luts = luts, UseDepth = true, Surface = new Vector4(1,0,0,0), WaterEast = Vector3.right, Time = 31 };
+
+            // Standard supplies a depth pass. Emission keeps the receivers visible below the horizon.
+            GameObject Receiver(Vector3 position, Vector3 size, Color emission)
+            {
+                var mesh = GameObject.CreatePrimitive(PrimitiveType.Cube);
+                garbage.Add(mesh);
+                mesh.layer = 28;
+                mesh.transform.position = position;
+                mesh.transform.localScale = size;
+                var material = new Material(Shader.Find("Standard")) { color = Color.black };
+                garbage.Add(material);
+                material.EnableKeyword("_EMISSION");
+                material.SetColor("_EmissionColor", emission);
+                mesh.GetComponent<Renderer>().sharedMaterial = material;
+                return mesh;
+            }
+            var near = Receiver(new Vector3(-5,-6,12), new Vector3(7,5,1), new Color(1,0.28f,0.08f));
+            var far = Receiver(new Vector3(24,-11,60), new Vector3(32,16,1), new Color(0.12f,0.8f,1));
+            var floor = Receiver(new Vector3(0,-5,24), new Vector3(26,1,17), new Color(0.85f,0.55f,0.25f));
+
+            byte[] Capture(string name, float altitude, float down, float solarY, bool fft,
+                bool calm = false, bool targets = true, bool hdr = true)
+            {
+                near.SetActive(targets && altitude < 0);
+                far.SetActive(targets && altitude < 0);
+                floor.SetActive(targets && altitude == 16);
+                cam.transform.position = Vector3.up * altitude;
+                cam.transform.rotation = Quaternion.Euler(down, 0, 0);
+                cam.fieldOfView = 57;
+                cam.allowHDR = hdr;
+                view.SunDir = new Vector3(0, solarY, Mathf.Sqrt(1 - solarY * solarY));
+                sun.transform.rotation = Quaternion.LookRotation(-view.SunDir);
+                view.CameraPosKm = Vector3.up * (medium.GroundRadius + altitude * 0.001f);
+                view.OceanOrigin = new Vector4(0,0,altitude,1);
+                view.SeaState = calm ? new Vector4(0,0,3.8f,2.1f) : new Vector4(6.8f,1.3f,3.8f,2.1f);
+                WindSwell.Advance(view.Swell, new Vector2(view.SeaState.x,view.SeaState.y), 9.81f, Vector2.zero, 0);
+                var rt = new RenderTexture(width, height, 24, hdr ? RenderTextureFormat.ARGBHalf :
+                    RenderTextureFormat.ARGB32, RenderTextureReadWrite.Linear);
+                var cb = new CommandBuffer { name = "Water sampling regression" };
+                try
+                {
+                    cam.targetTexture = rt;
+                    var settings = Settings();
+                    settings.DisableOceanSpectrum = !fft;
+                    settings.HdrTarget = hdr;
+                    PlanetPasses.SetCamera(cb, cam, settings);
+                    PlanetPasses.DrawAtmosphere(cb, atmoMaterial, view, cam, settings);
+                    cam.AddCommandBuffer(CameraEvent.BeforeForwardAlpha, cb);
+                    cam.Render();
+                    var raw = ReadCloudDepthBytes(rt, hdr ? TextureFormat.RGBAHalf : TextureFormat.RGBA32);
+                    if (hdr)
+                        for (int i = 0; i < raw.Length; i += 2)
+                            if ((BitConverter.ToUInt16(raw, i) & 0x7c00) == 0x7c00)
+                                throw new Exception("Non-finite water sample in " + name);
+                    File.WriteAllBytes(Path.Combine(outDir, "water-samples-" + name + (hdr ? ".rgba16f" : ".rgba8")), raw);
+                    return raw;
+                }
+                finally
+                {
+                    cam.RemoveCommandBuffer(CameraEvent.BeforeForwardAlpha, cb);
+                    cb.Release();
+                    cam.targetTexture = null;
+                    rt.Release();
+                    UnityEngine.Object.DestroyImmediate(rt);
+                }
+            }
+
+            // Each half contains one isolated submerged receiver. The far one spans all seven beam bins.
+            void CheckBoth(string name, byte[] a, byte[] b)
+            {
+                int left = 0, right = 0;
+                for (int i = 0; i < a.Length; i += 8)
+                    for (int c = 0; c < 6; c++)
+                        if (a[i+c] != b[i+c])
+                        {
+                            if ((i / 8) % width < width / 2) left++; else right++;
+                            break;
+                        }
+                if (left < 32 || right < 32) throw new Exception($"Water {name} inactive: {left}/{right}");
+                Debug.Log($"[ReAtmoTest] water {name} changed {left}/{right} pixels");
+            }
+
+            const float day = 0.57f, dark = -0.15f;
+            Capture("surface-lit", 16, 40, day, true);
+            var night = Capture("surface-dark", 16, 40, dark, true);
+            CheckBoth("shallow receiver", night, Capture("surface-empty", 16, 40, dark, true, targets: false));
+            Capture("grazing", 115, 7, 0.156f, true);
+            Capture("high", 30000, 22, 0.375f, false);
+            var lit = Capture("below-lit", -4, 5, day, true);
+            var darkWater = Capture("below-dark", -4, 5, dark, true);
+            CheckBoth("submerged depth", darkWater, Capture("below-empty", -4, 5, dark, true, targets: false));
+            CheckBoth("twilight", darkWater, Capture("below-dim", -4, 5, -0.025f, true));
+            Capture("below-calm", -4, 5, day, true, calm: true);
+            CheckBoth("spectrum", lit, Capture("below-legacy", -4, 5, day, false));
+            Capture("below-calm-legacy", -4, 5, day, false, calm: true);
+            Capture("surface-dark-legacy", 16, 40, dark, false, hdr: false);
+            Capture("below-dark-legacy", -4, 5, dark, false, hdr: false);
         }
 
         private static void ReferenceViews(bool probe = false)
