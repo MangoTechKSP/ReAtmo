@@ -191,6 +191,12 @@ Shader "ReAtmo/Clouds/Flat"
                                 glory = DropletGlory(dot(ray.dir,sunDir),_RA_March.z) * sunLight *
                                     (0.040*smoothstep(0.07,0.31,muSun)*core);
                             float3 radiance = (_RC_Color.rgb * (0.9 / RA_PI) * (direct + ambient) + glory) * _RA_Sun.rgb;
+                            UNITY_BRANCH if (_RA_IcePillars > 0.5 && _RC_Climate.y > 0.5 && _RC_Jets < 0.5)
+                            {
+                                float pillar = IcePillarProfile(ray.dir, sunDir, n, _RA_March.z, 0.00465);
+                                radiance += (sunLight * (_RA_Sun.rgb * pillar * relief) +
+                                    LunarPillar(ray.dir, n, rc, _RA_March.z)) * (0.50 * through);
+                            }
                             if (_RA_Reflected.w > 0)
                             {
                                 float moonUp = dot(n,_RA_Reflector.xyz);

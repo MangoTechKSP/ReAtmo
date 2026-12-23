@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.3.7
+
+- Add optional sunlight and moonlight pillars from horizontally oriented ice crystals. The reflection follows the ice cover and local horizon in volumetric and distant clouds.
+
 ## 1.3.6
 
 - Reuse foreground body geometry across visible planets in scaled-space views. This reduces repeated position and cloud-bound calculations in large planet packs while preserving occlusion order and masks.

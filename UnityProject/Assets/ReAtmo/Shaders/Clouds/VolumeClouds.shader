@@ -220,6 +220,17 @@ Shader "ReAtmo/Clouds/Volume"
                 float forward = CloudPhase(cosTheta, 1.0);
                 float3 phase = float3(forward / (1.0 + 1.55 * forward),
                     0.43 * CloudPhase(cosTheta, 0.52), 0.16 * CloudPhase(cosTheta, 0.27));
+                bool icePillars = _RA_IcePillars > 0.5 && _RV_Morphology > 1.5;
+                UNITY_BRANCH if (icePillars && cosTheta > 0.956)
+                {
+                    // Use one representative ice orientation for the path. The
+                    // existing first-scatter term supplies sunlight and self-shadowing.
+                    float sample = lenA > 0 ? startA + lenA * 0.5 : startB + lenB * 0.5;
+                    float3 crystal = ray.origin + sample * ray.dir;
+                    float radius = length(crystal);
+                    float3 up = crystal / radius;
+                    phase.x += 0.37 * IcePillarProfile(ray.dir, _RA_SunDir.xyz, up, _RA_March.z, 0.00465);
+                }
 
                 // Step length follows distance: short beside the camera, longer
                 // farther along the ray. The player sets the near length, and the
@@ -462,6 +473,12 @@ Shader "ReAtmo/Clouds/Volume"
 
                 if (distWeight <= 1e-5) discard;
 
+                UNITY_BRANCH if (icePillars && moonPhase > 0 && dot(ray.dir, _RA_Reflector.xyz) > 0.956)
+                {
+                    float3 crystal = ray.origin + (distSum / distWeight) * ray.dir;
+                    float radius = length(crystal);
+                    light += (0.43 * distWeight) * LunarPillar(ray.dir, crystal / radius, radius, _RA_March.z);
+                }
                 MarchOutput o;
                 o.light = float4(light * _RV_Tint.rgb, through);
                 if (_RV_Temporal.x > 0.5)

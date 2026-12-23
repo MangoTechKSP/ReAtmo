@@ -70,6 +70,7 @@ namespace ReAtmo.RenderCore
         public static readonly int InvProj = Shader.PropertyToID("_RA_InvProj");
         public static readonly int CamToWorld = Shader.PropertyToID("_RA_CamToWorld");
         public static readonly int Flip = Shader.PropertyToID("_RA_Flip");
+        public static readonly int IcePillars = Shader.PropertyToID("_RA_IcePillars");
         public static readonly int CamPos = Shader.PropertyToID("_RA_CamPos");
         public static readonly int SunDir = Shader.PropertyToID("_RA_SunDir");
         public static readonly int Sun = Shader.PropertyToID("_RA_Sun");

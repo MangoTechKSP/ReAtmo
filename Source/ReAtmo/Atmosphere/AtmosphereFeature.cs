@@ -18,7 +18,7 @@ namespace ReAtmo.Atmosphere
 
         private IntSetting steps, gpuBudget;
         private FloatSetting exposure;
-        private BoolSetting aurora, moonlight, moonShadows, eclipseLighting, oceanSpectrum, oceanReflections, dropletOptics;
+        private BoolSetting aurora, moonlight, moonShadows, eclipseLighting, oceanSpectrum, oceanReflections, dropletOptics, icePillars;
         private FloatSetting auroraBrightness;
         private FloatSetting jitter;
         private ChoiceSetting composite;
@@ -48,6 +48,7 @@ namespace ReAtmo.Atmosphere
             oceanSpectrum = settings.Bool("oceanSpectrum", true);
             oceanReflections = settings.Bool("oceanReflections", true);
             dropletOptics = settings.Bool("dropletOptics", true);
+            icePillars = settings.Bool("icePillars", true);
             exposure = settings.Float("exposure", 10f, 2f, 30f);
             aurora = settings.Bool("aurora",true);
             auroraBrightness = settings.Float("auroraBrightness",1f,0f,2f);
@@ -119,6 +120,7 @@ namespace ReAtmo.Atmosphere
                 DisableOceanSpectrum = !oceanSpectrum.Value,
                 DisableSeaReflections = !oceanReflections.Value,
                 DisableDropletOptics = !dropletOptics.Value,
+                DisableIcePillars = !icePillars.Value,
                 GammaTarget = QualitySettings.activeColorSpace == ColorSpace.Gamma,
                 HdrTarget = hdr,
                 ExactComposite = composite.Value == 0,
