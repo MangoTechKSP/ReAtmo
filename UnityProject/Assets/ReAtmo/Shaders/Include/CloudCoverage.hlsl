@@ -10,7 +10,7 @@ float4 _RC_Shape;   // x latitude band strength, y edge erosion, z evolution pha
 float4 _RC_Color;   // rgb tint
 float4 _RC_Map;     // x 1 = coverage map present, y map width in texels, z longitude offset (turns), w map gain
 float4 _RC_MapChannel;
-float _RC_Jets;
+float _RC_Jets, _RC_EarthLayerHeight;
 float4x4 _RC_WorldToLayer;
 sampler2D _RC_CoverageMap;
 float4 _RC_Climate; // weather types, cirrus, surface width (0 if absent), Earth year
@@ -54,15 +54,32 @@ float3 EarthFlow(float3 p, float footprint, out float4 cyclone)
         float radius = sqrt(rr) / data.x;
         float spin = data.w * (angle - data.z * 6.28318) - 12 * data.y;
         float ragged = PerlinFbm(p * 174 + data.z * 31, footprint * 174, 4);
-        float radiusWarp = max(0, radius * (1 + 0.055 * sin(3 * spin)) + ragged * 0.48);
-        float arc = spin + 4.35 * log(1 + radiusWarp) + ragged * 0.77;
-        float arms = smoothstep(-0.82, 1.08, cos(2 * arc + 0.42 * sin(3 * arc + radius)));
+        float lobes = Perlin3(p * 82 + data.z * 17);
+        float radiusWarp = max(0, radius * (1 + 0.086 * sin(3 * spin) + 0.095 * lobes) + ragged * 0.63);
+        float arc = spin + 3.67 * log(1 + radiusWarp) + ragged * 0.96;
+        float asymmetry = 0.57 * sin(spin + data.z * 5.4) + 0.40 * lobes;
+        float arms = smoothstep(-0.88, 1.1, cos(2 * arc + 0.53 * sin(3 * arc + radius)) + asymmetry);
         float strength = saturate(c.w / 42) * fade;
         float eye = (1 - smoothstep(0.14, 0.66, radiusWarp)) * smoothstep(21, 42, c.w);
         float wall = 1 - smoothstep(0.88, 2.45, radiusWarp);
         float reach = 1 - smoothstep(2.1, 12.5, radiusWarp);
-        float bands = max(0.83 * wall, arms * reach * (0.74 + ragged * 0.52 + 0.09 * sin(spin + radius * 0.4)));
+        float core = wall * (0.92 + 0.11 * ragged);
+        float rainbands = arms * reach * (0.52 + 0.54 * ragged + 0.16 * lobes);
+        float canopy = reach * (1-smoothstep(3.1,7.1,radiusWarp))
+            * lerp(0.12,0.45,smoothstep(-0.29,0.31,asymmetry+lobes));
+        float bands = 1 - (1-saturate(core))*(1-saturate(rainbands))*(1-canopy);
         cyclone = max(cyclone, float4(bands * strength, eye, wall * strength, reach * strength));
+    }
+    if (_RC_EarthLayerHeight > 3)
+    {
+        float lat = asin(clamp(p.y,-1,1)) * (180.0 / RA_PI);
+        float hemisphere = lat < 0 ? -1.0 : 1.0;
+        float summer = hemisphere * _RW_Season.y;
+        float altitude = _RC_EarthLayerHeight;
+        float2 polar = float2((abs(lat) - (48.0+6.0*summer))/12.0,(altitude-(9.8+1.3*summer))/3.0);
+        float2 subtropical = float2((abs(lat) - (28.0+3.5*summer))/9.5,(altitude-12.6)/3.1);
+        float strength = (1.0-0.22*summer) * smoothstep(3.0,7.0,altitude);
+        velocity += east * strength * (34.0*exp(-dot(polar,polar))+24.0*exp(-dot(subtropical,subtropical)));
     }
     return velocity * _RW_Season.w;
 }

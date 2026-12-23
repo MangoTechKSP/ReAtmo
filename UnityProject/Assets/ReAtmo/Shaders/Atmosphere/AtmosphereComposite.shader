@@ -47,7 +47,7 @@ Shader "ReAtmo/Atmosphere/Composite"
                     {
                         float lod = log2(max(1,t*_RA_March.z*9));
                         float pattern = IcePattern(q*24,air.y,lod,air.x);
-                        float alpha = cover*pattern*min(0.31,0.089/max(0.1,abs(dot(normal,ray.dir))));
+                        float alpha = _RV_Weight*cover*pattern*min(0.31,0.089/max(0.1,abs(dot(normal,ray.dir))));
                         float3 lit = SunTransmittance(_RV_SkyIce.z,dot(normal,_RA_SunDir.xyz))*0.082;
                         if (a>0) lum = lerp(lum,lit,alpha);
                         else lum += trans*lit*alpha;
@@ -65,7 +65,7 @@ Shader "ReAtmo/Atmosphere/Composite"
             if (lit<=0) return;
             float wave = tex3Dlod(_RV_DetailTex,float4(polar*float3(3,14,4),1.5)).r;
             float folds = sin(245*polar.y+52*polar.x+wave*9);
-            lum += trans*float3(0.004,0.012,0.021)*lit*smoothstep(0.28,0.79,wave+0.16*folds)
+            lum += _RV_Weight*trans*float3(0.004,0.012,0.021)*lit*smoothstep(0.28,0.79,wave+0.16*folds)
                 * (1-smoothstep(-0.12,-0.045,sunHeight));
         }
 
@@ -74,17 +74,13 @@ Shader "ReAtmo/Atmosphere/Composite"
         // opens the gaps, and holds the beam through the lower deck so a camera
         // under or inside the cloud still sees the column. The cache fades at
         // its rim and the remaining cloud above the sample.
-        float AirShaft(float3 p, float r)
+        float AirShaft(float2 q, float radius)
         {
-            if (_RV_Enable.z <= 0.0 || r >= _RV_Shell.y) return 1.0;
-            float3 right, up;
-            SolarAxes(right, up);
-            float3 rel = p - _RA_CamPos.xyz;
-            float2 q = float2(dot(right, rel), dot(up, rel)) / SolarSpan();
             float border = 1.0 - smoothstep(0.34, 0.49, max(abs(q.x), abs(q.y)));
-            float heightFade = 1.0 - smoothstep(lerp(_RV_Shell.x, _RV_Shell.y, 0.58), _RV_Shell.y, r);
+            float heightFade = 1.0 - smoothstep(lerp(_RV_Shell.x, _RV_Shell.y, 0.43), _RV_Shell.y, radius);
+            if (border * heightFade < 0.001) return 1.0;
             float light = tex2Dlod(_RV_ShaftMap, float4(q + 0.5, 0, 0)).r;
-            float gap = smoothstep(0.06, 0.76, light);
+            float gap = smoothstep(0.028, 0.74, light);
             return lerp(1.0, gap, _RV_Enable.z * border * heightFade);
         }
 
@@ -117,7 +113,7 @@ Shader "ReAtmo/Atmosphere/Composite"
                 #endif
                 i.uv=saturate(n*0.5+0.5);
             }
-            else if (BehindBody(ray.dir)) return false;
+            else if (BehindBody(ray.worldDir)) return false;
             float rg = _RA_Radii.x, rt = _RA_Radii.y;
 
             float a0, a1;
@@ -174,6 +170,17 @@ Shader "ReAtmo/Atmosphere/Composite"
             float openAir = smoothstep(0.008, 0.08, cloud.a) * cloud.a;
             float sunward = lerp(0.58, 1.0, smoothstep(-0.18, 0.62, cosTheta));
             bool sampleShafts = !skyPass && _RV_Enable.z > 0.0 && openAir > 1e-4;
+            float2 shaftSlope = 0, shaftOffset = 0;
+            if (sampleShafts)
+            {
+                float3 right, vertical;
+                SolarAxes(right, vertical);
+                float invSpan = rcp(SolarSpan());
+                float3 offset = ray.origin - _RA_CamPos.xyz;
+                shaftSlope = float2(dot(right,ray.dir),dot(vertical,ray.dir)) * invSpan;
+                shaftOffset = float2(dot(right,offset),dot(vertical,offset)) * invSpan;
+            }
+            float shaftFrequency = length(shaftSlope) * _RV_ShaftResolution;
             UNITY_LOOP for (int s = 0; s < steps; s++)
             {
                 bool nearLeg = s < first;
@@ -199,13 +206,16 @@ Shader "ReAtmo/Atmosphere/Composite"
                 {
                     // Integrate visibility across the interval. A lone sample
                     // would reproduce the shadow edge in discrete bands.
-                    float3 centre = ray.origin + ray.dir * (tStart + next * span - 0.5 * dt);
-                    int taps = (int)clamp(ceil(dt * 5.0), 1.0, 6.0);
+                    float intervalStart = tStart + next * span - dt;
+                    // A ray nearly parallel to the sun stays in the same
+                    // column. Sample more only when it crosses map texels.
+                    int taps = (int)clamp(ceil(dt * shaftFrequency * 0.34), 1.0, 5.0);
                     float lit = 0.0;
                     UNITY_LOOP for (int b = 0; b < taps; b++)
                     {
-                        float3 airPoint = centre + ray.dir * (dt * ((b + 0.5) / taps - 0.5));
-                        lit += AirShaft(airPoint, length(airPoint));
+                        float d = intervalStart + dt * ((b + 0.5) / taps);
+                        float3 airPoint = ray.origin + ray.dir * d;
+                        lit += AirShaft(shaftOffset + shaftSlope * d, length(airPoint));
                     }
                     beam = lit / taps;
                 }
@@ -215,9 +225,11 @@ Shader "ReAtmo/Atmosphere/Composite"
                 // radiance. Darkening the haze in front of a cloud reprints
                 // the coarse shaft map as blocky cloud-top shade.
                 float shaft = lerp(1.0, beam, openAir * sunward);
+                float forwardDust = phaseM * smoothstep(0.12, 0.87, cosTheta) *
+                    openAir * saturate(beam - 0.46) * _RV_Enable.z * 0.17;
                 float dense = saturate(0.40 * exp(-alt * _RA_MieScat.a) + 0.60 * exp(-alt * _RA_Rayleigh.a));
                 float fill = 1.0 - 0.26 * (1.0 - shaft) * dense;
-                float3 src = shaft * terrain * SunTransmittance(pr, muSun) * (m.scatR * phaseR + m.scatM * phaseM)
+                float3 src = shaft * terrain * SunTransmittance(pr, muSun) * (m.scatR * phaseR + m.scatM * (phaseM + forwardDust))
                     + fill * MultiScatter(alt, muSun) * (m.scatR + m.scatM);
 
                 // Split the one interval containing the cloud at its actual depth.
@@ -232,6 +244,7 @@ Shader "ReAtmo/Atmosphere/Composite"
                     cloudLum += trans * frontT * cloud.rgb;
                     trans *= cloud.a;
                     cloudPending = false;
+                    if (cloud.a == 0) break;
                 }
                 else lum += trans * (src - src * stepT) / ext;
                 trans *= stepT;
@@ -252,28 +265,50 @@ Shader "ReAtmo/Atmosphere/Composite"
                 float impact = length(tangentPoint);
                 lum *= lerp(0.32,1.0,smoothstep(0.001,0.046,abs(impact/rg-1.0)));
             }
-            else
+            if (_RA_Absorb.g > max(_RA_Absorb.r, _RA_Absorb.b))
             {
                 // Ozone absorbs green along grazing limb paths, which can turn
                 // the band between blue sky and the warm horizon violet. Keep
                 // green at least a fixed share of the strongest channel; the
                 // floor only triggers where green is actually depleted.
-                float highAir = smoothstep(0.7, 5.0, hMin) * smoothstep(-0.21, 0.04,
-                    dot(ray.origin / ray.originRadius, _RA_SunDir.xyz));
-                float gFloor = max(0.97 * min(lum.r, lum.b), 0.58 * max(lum.r, lum.b));
+                float3 limbPoint = tangentPoint + ray.dir * (along + tStart + split * span);
+                float localSun = dot(normalize(limbPoint), _RA_SunDir.xyz);
+                float eyeAltitude = ray.originRadius - rg;
+                float grazing = smoothstep(0.06, 0.23, eyeAltitude / (rt - rg))
+                    * (1.0 - smoothstep(0.10, 0.35, abs(dot(normalize(limbPoint), ray.dir))));
+                float highAir = smoothstep(-0.24, 0.025, localSun)
+                    * max(grazing, smoothstep(0.7, 5.0, hMin));
+                float gFloor = max(0.99 * min(lum.r, lum.b), 0.62 * max(lum.r, lum.b));
                 lum.g = lerp(lum.g, max(lum.g, gFloor), highAir);
+                // A green floor can still leave a lavender band. Preserve
+                // luminance while correcting the hue at a lit, blue limb.
+                float peak = max(1e-5, max(lum.r, lum.b));
+                float blueSide = smoothstep(-0.025, 0.16, (lum.b - lum.r) / peak);
+                float redExcess = smoothstep(0.73, 0.99, lum.r / max(1e-5, lum.g));
+                float correction = grazing * smoothstep(-0.13, 0.16, localSun) * blueSide * redExcess;
+                const float3 photopic = float3(0.2126, 0.7152, 0.0722);
+                const float3 rayleighTint = float3(0.56, 0.78, 1.0);
+                lum = lerp(lum, rayleighTint * (dot(lum, photopic) / dot(rayleighTint, photopic)), correction);
             }
-            lum += cloudLum;
-
             // Long oblique light paths preferentially lose short wavelengths.
             // Keep this correction common to the sky and its reflection.
             float sunHeight = dot(ray.origin / ray.originRadius,_RA_SunDir.xyz);
-            SkyIce(ray,sunHeight,lum,trans);
+            if (_RA_DropletOptics > 0.5) SkyIce(ray,sunHeight,lum,trans);
             float dusk=(1-smoothstep(0.0,0.115,sunHeight))*smoothstep(-0.12,-0.01,sunHeight)
                      *(1-smoothstep(0.0,0.25,(ray.originRadius-rg)/(rt-rg)));
             float warm=0.42+0.58*saturate(cosTheta);
             lum*=lerp(1.0,float3(1.25,0.81,0.65),dusk*warm);
-            inscatter = lum * _RA_Sun.rgb;
+            inscatter = lum * _RA_Sun.rgb + cloudLum;
+            UNITY_BRANCH if (_RA_Reflected.w > 0 && !skyPass)
+            {
+                float lunarCos = dot(ray.dir, _RA_Reflector.xyz);
+                float3 scatter = (1-trans) * (0.10 + 1.1*MiePhase(lunarCos,0.72));
+                float angle = sqrt(max(0,2*(1-lunarCos)));
+                float radial = max(0,angle-_RA_Reflector.w);
+                float halo = exp(-radial*23.0) * smoothstep(_RA_Reflector.w*0.8,_RA_Reflector.w*1.45,angle);
+                if (ray.hasSurface) halo = 0.0;
+                inscatter += _RA_Reflected.rgb * (scatter*0.039 + halo*0.012);
+            }
             transmittance = trans;
             return true;
         }
@@ -289,13 +324,14 @@ Shader "ReAtmo/Atmosphere/Composite"
             #pragma fragment Frag
 
             #include "../Include/LocalEnvironment.hlsl"
+
             float4 Frag(FullscreenVaryings i) : SV_Target
             {
                 float3 lum, trans;
                 float shadow;
                 // Below the trough envelope the water integral replaces
                 // the entire air path. Keep only the small refracted sky LUT.
-                if(_RE_Surface.x>0.5 && _RE_Origin.w>0 && _RE_Origin.z < -5)
+                if(_RE_Surface.x>0.5 && _RE_Origin.w>0 && _RE_Origin.z < -12)
                 {
                     lum=0; trans=1; shadow=1;
                 }
@@ -304,7 +340,7 @@ Shader "ReAtmo/Atmosphere/Composite"
                 float4 scene = tex2Dlod(_RA_SceneCopy, float4(SceneCopyUV(i), 0.0, 0.0));
                 UNITY_BRANCH if (any(_RE_Surface.xyz > 0.001) || any(_RE_Weather.xyz > 0.001) ||
                                  _RW_Parameters.x>0.5 || any(_RE_Air.xyz>0.001) || _RE_RadiationFog>0 ||
-                                 _RE_Climate.w>0 || _RE_Shock.w>0 || _RE_Season.y>0.5)
+                                 _RE_Climate.w>0 || _RE_Season.y>0.5)
                     ApplyEnvironment(i, scene.rgb, lum, trans, shadow);
                 scene.rgb *= _RA_Flags.z > 0.5 ? pow(shadow, 1.0 / 2.2) : shadow;
 

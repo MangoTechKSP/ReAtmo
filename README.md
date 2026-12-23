@@ -18,7 +18,8 @@ ReAtmo targets KSP 1.12.x and is a ground-up visual system spanning rendering th
 - No Harmony dependency.
 - **KSPCommunityFixes** is recommended.
 - **Not compatible with**: Scatterer, EnvironmentalVisualEnhancements (EVE), StockVolumetricClouds, StockScatterConfigs, and FAR. Remove or disable them before using ReAtmo.
-- Full compatibility with Deferred has not been tested yet; keep this in mind before enabling it.
+- With Sol/RSS and Mirage, ReAtmo supplies the atmosphere, clouds and local ocean. Mirage continues to supply streamed terrain, scaled displacement, emissive city lights and its native gas-giant bands. This setup uses Sol's planetary assets with the Scatterer and EVE rendering plugins removed.
+- ShineFix has priority for vessel materials. Where it is absent, ReAtmo adds reflection-probe gloss to eligible solar arrays and glass. Firefly retains control of reentry when installed. The live Deferred, Mirage and ShineFix combinations still require in-game verification.
 
 ## Installation
 
@@ -52,6 +53,46 @@ dotnet build .\Source\ReAtmo\ReAtmo.csproj -c Release "-p:KspRoot=D:\Kerbal Spac
 
 The default Unity path used by `build-shaders.ps1` and `test-render.ps1` is `D:\Program Files\2019.4.18f1c1\Editor\Unity.exe`; pass `-Unity` explicitly if your installation is elsewhere. `package.ps1` does not compile anything for you: build the plugin and shader bundle first, and make sure your local `GameData\ReAtmo\Configs` and `Localization` folders are complete.
 
+## Rendering and flight simulation
+
+The DLL has fallback atmosphere profiles for Venus, Earth, Mars, Jupiter, Saturn, Uranus, Neptune, Titan, Triton and Pluto, and for stock Kerbin, Eve, Duna, Jool and Laythe. The built-in profiles scale their lengths to the active system. Other planet packs get automatic scattering from each atmospheric body's pressure curve, atmosphere height and stock scattering tint. Explicit body profiles take priority. Earth shares a seasonal weather field between 3D clouds and orbital shells, including basin-specific tropical cyclone tracks and regional tornado funnels. ReAtmo renders local oceans with short spectral waves, long gravity swell, water interactions and reflections.
+
+**ReAtmo GPU work (%)** defaults to 100 and can be reduced to 50. It scales view and light sampling, reflection buffers, short-wave FFT updates and precipitation draw counts. Actual GPU occupancy also depends on the hardware, the frame rate and rendering outside ReAtmo.
+
+**Vessel airflow grid** switches the fluid mode and wind-tunnel preview among 48 × 24, 80 × 40 and 128 × 64 cells. The default is 80 × 40. The two-dimensional D2Q9 solver consumes completed GPU snapshots. It uses a CPU fallback and transitions to compressible panel loads near Mach 1.
+
+Reentry plasma has a detached bow-shock layer and a translucent wake. During a ReAtmo reentry effect, the stock heating overlay and its camera shake are suppressed.
+
+**Reflected celestial light** reacts to the phase, size and altitude of the dominant nearby reflector. It illuminates clouds and creates a moving reflection on water. Moonlight shadows can be enabled separately. The solar and nozzle flares use an aperture response, lens-surface reflections and sensor bloom. Terrain, nearby parts and cloud transmittance control the light reaching the lens.
+
+**Volumetric booster smoke** follows the wind at each nozzle and shares cloud depth with the atmosphere compositor. **Aircraft contrails** require an air-breathing engine in a cold, sufficiently humid, oxygenated atmosphere. A model of local humidity controls ice persistence. [NASA contrail formation and persistence](https://ntrs.nasa.gov/api/citations/20230014633/downloads/NASA-TM-202300014633.pdf)
+
+The primary and secondary **rainbows** use the Sun's position and the optical path through illuminated liquid rain. Cloud and terrain shadows, eclipses and freezing precipitation affect visibility.
+
+**Cryogenic tanks** recognize resources such as `LqdOxygen`, `LqdMethane` and `LqdHydrogen`. While the craft is on the ground, the frost line follows the fill level as the tank cools, and vented gas can condense into white clouds. Ignition sheds the frost as falling ice. Authors can provide a `ReAtmoVent` model transform to specify the valve's position and forward axis. Frost, vents and ice shedding have separate switches.
+
+The atmosphere, cloud renderers, weather, airflow, flight trails, optics and vessel reflections have feature controls. Ocean spectrum and screen-space reflections can be disabled independently, and cloud light shafts share the main GPU work budget.
+
+The new settings have built-in labels for English, Simplified and Traditional Chinese, Russian, Japanese, German, French, Spanish, Brazilian Portuguese and Italian. Installed KSP translations take precedence.
+
+Ocean transmission uses the depth of the first submerged surface along the ray. This keeps a shallow aircraft visible over deep water and lets longer paths absorb and scatter its light. The reentry wake grows from the vessel's cross-section into diffuse downstream strands, using cached bounds from visible hull meshes.
+
+## Offline visual checks
+
+The Unity review checks all three airflow precisions. It animates orbital clouds, vessel wakes, the sea surface, a tornado, reentry plasma, flares, moonlight, flight trails and cryogenic tanks. It renders the 45 km and 400 km atmospheric limb and the 15 atmospheric profiles. It runs without launching KSP.
+
+```powershell
+.\build\test-render.ps1 -Unity "E:\unity\editor\2019.4.18f1\Editor\Unity.exe" -Only review
+```
+
+Unity writes the frames to `build/render-test`. An optional [NASA Blue Marble](https://svs.gsfc.nasa.gov/2915/) surface image at `build/review/bluemarble-2048.png` adds a reference Earth map to the orbital preview.
+
+Use `-GraphicsApi OpenGLCore` or `-GraphicsApi Vulkan` to test a specific backend. `-DeviceIndex` selects a device on backends that support it, and `-OutputPath` keeps those captures separate from the default review.
+
+The desktop bundle build targets Direct3D 11, OpenGL Core and Vulkan on Windows, OpenGL Core and Vulkan on Linux, and Metal and OpenGL Core on macOS. Additional desktop targets require the matching Unity build-support modules. The local packaging script collects the platform bundles produced by the current Release build. [Unity 2019.4 graphics requirements](https://docs.unity3d.com/2019.4/Documentation/Manual/system-requirements.html)
+
+See the [changelog](CHANGELOG.md) for version history.
+
 ## Repository layout
 
 - `Source/ReAtmo/`: C# plugin, rendering core, weather and environment systems, and configuration importer.
@@ -69,15 +110,4 @@ ReAtmo is released under the **GNU Affero General Public License v3.0 (AGPL-3.0-
 
 ## Third-party credits and source references
 
-### ProceduralLensFlares
-
-ReAtmo's Sun Flare-related source code references portions of the source code of the **[ProceduralLensFlares](https://github.com/Benzobean1/ProceduralLensFlares)** project. We thank the original author, **Benjamin Clift (Benzobean1)**.
-
-- Upstream copyright: Copyright (C) 2026 Benjamin Clift
-- Upstream license: GNU General Public License v3.0 or later (GPL-3.0-or-later)
-- Relevant ReAtmo Sun Flare implementation mainly includes:
-  - `Source/ReAtmo/Flares/SunFlareFeature.cs`
-  - `Source/ReAtmo/RenderCore/SunFlare.cs`
-  - `UnityProject/Assets/ReAtmo/Shaders/Sun/SunFlare.shader`
-
-Copyright and license terms for ProceduralLensFlares remain with its original author; the GPLv3-or-later terms apply to the portions that reference that project. The full GPLv3 text is in `LICENSES/GPL-3.0.txt`, and complete third-party notices are in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+Thanks to **deltaaero** for collaborating on exhaust effects, permitting the adaptation of the plume entrainment model, and sharing the cryogenic tank demonstration. [Raymarched Plume Trails](https://spacedock.info/mod/4618/Raymarched%20Plume%20Trails) · [Third-party notices](THIRD_PARTY_NOTICES.md)

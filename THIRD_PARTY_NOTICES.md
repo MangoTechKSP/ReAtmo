@@ -2,22 +2,11 @@
 
 ReAtmo 的原创部分以 GNU Affero General Public License v3.0（AGPL-3.0-only）发布，完整条款见仓库根目录 `LICENSE` 与 `LICENSES/AGPL-3.0.txt`。
 
-## ProceduralLensFlares
+## Raymarched Plume Trails
 
-- 项目：ProceduralLensFlares — Real-time HDR lens flare shaders for Kerbal Space Program
-- 源码：https://github.com/Benzobean1/ProceduralLensFlares
-- 作者：Benjamin Clift（Benzobean1）
-- 版权：Copyright (C) 2026 Benjamin Clift
-- 许可证：GNU General Public License v3.0 or later（GPL-3.0-or-later）
-- 许可证副本：`LICENSES/GPL-3.0.txt`（GNU GPL v3.0 标准文本）
+Thanks to deltaaero for cooperating on volume exhaust and cryogenic tank effects. ReAtmo's `Source/ReAtmo/Environment/FlightTrailHistory.cs` adapts selected ideal-gas and entrainment calculations from `PuffPhysics.cs` with the author's permission. ReAtmo uses a bounded initial mixing step and retains the resulting motion in its own camera-independent trail history.
 
-ReAtmo 的太阳耀斑相关源码引用了 ProceduralLensFlares 项目的部分源码，并保留了上述版权与许可证声明。主要涉及的 ReAtmo 文件：
-
-- `Source/ReAtmo/Flares/SunFlareFeature.cs`：太阳耀斑渲染特性的接入与样式配置。
-- `Source/ReAtmo/RenderCore/SunFlare.cs`：耀斑样式、视角、可见性与投影参数计算。
-- `UnityProject/Assets/ReAtmo/Shaders/Sun/SunFlare.shader`：太阳耀斑着色器表现，包括光晕、衍射星芒、光环、变形宽银幕条纹与程序化鬼影。
-
-上游项目的版权与许可证条款归原作者所有。GPLv3-or-later 条款适用于涉及 ProceduralLensFlares 的部分；其免责声明与责任限制同样适用。本仓库中的 GPLv3 文本来源于 https://www.gnu.org/licenses/gpl-3.0.txt ，未作修改。
+The upstream project is distributed under [CC BY-NC-SA 4.0](https://creativecommons.org/licenses/by-nc-sa/4.0/). [Raymarched Plume Trails project](https://spacedock.info/mod/4618/Raymarched%20Plume%20Trails) · [Upstream PuffPhysics.cs at 9820254](https://github.com/deltaspacesystems-ksp/raymarched-plume-trails/blob/982025403a019a467f32c57182a7b6719fc7c9b2/Source/PuffPhysics.cs)
 
 ## 免责声明
 

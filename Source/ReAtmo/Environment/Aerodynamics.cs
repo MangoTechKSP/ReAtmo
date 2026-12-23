@@ -17,7 +17,7 @@ namespace ReAtmo
             public Vector3 Size;
             public float Exposed=1, BodyLift;
             public Part.DragModel Drag;
-            public bool Replaced;
+            public bool Replaced, Shielded;
             public float CellX, CellY;
             public Vector3 Flow=Vector3.right;
             public ModuleLiftingSurface[] Wings;
@@ -83,11 +83,11 @@ namespace ReAtmo
         float angle=5, speed=55, lastAngle=999, lastSpeed;
         bool tunnel;
         TunnelGrid grid;
-        int iterations, replaced, consumed;
+        int iterations, replaced, consumed, precision = 1;
         GpuTunnel gpu;
         bool cpuOnly;
         Vector2[] probes;
-        float nextImage;
+        float nextImage, nextRead;
         int generation;
         void Fallback(Exception error)
         {
@@ -125,7 +125,7 @@ namespace ReAtmo
         {
             if(vessel!=craft || stations.Count!=parts.Count || root==null) return false;
             for(int i=0;i<parts.Count;i++)
-                if(!ReferenceEquals(stations[i].Part,parts[i])) return false;
+                if(!ReferenceEquals(stations[i].Part,parts[i]) || stations[i].Shielded!=parts[i].ShieldedFromAirstream) return false;
             if(HighLogic.LoadedSceneIsEditor && Time.unscaledTime>=refreshEditor)
             {
                 refreshEditor=Time.unscaledTime+0.35f;
@@ -155,7 +155,7 @@ namespace ReAtmo
                 if(size.sqrMagnitude<0.001f) size=Vector3.one*0.5f;
                 var wings=part.FindModulesImplementing<ModuleLiftingSurface>().ToArray();
                 var s=new Station {
-                    Part=part, Size=size, Wings=wings, Lift=new float[wings.Length], Foils=new Transform[wings.Length],
+                    Part=part, Size=size, Shielded=part.ShieldedFromAirstream, Wings=wings, Lift=new float[wings.Length], Foils=new Transform[wings.Length],
                     InternalDrag=new bool[wings.Length], LocalPosition=part.transform.localPosition,
                     LocalRotation=part.transform.localRotation,
                     Chute=part.FindModuleImplementing<ModuleParachute>()
@@ -235,14 +235,18 @@ namespace ReAtmo
 
         private void Rasterise(Vector3 forward, Vector3 up, float pitch)
         {
-            if (grid == null) grid=new TunnelGrid();
+            if (grid == null) grid=new TunnelGrid(precision);
             if(!cpuOnly && gpu==null && GpuTunnel.Supported)
             {
                 var shader=ShaderLibrary.FindCompute("Airflow");
                 if(shader!=null) gpu=new GpuTunnel(shader);
             }
             if(probes==null || probes.Length!=stations.Count) probes=new Vector2[stations.Count];
-            grid.Clear(lastSpeed,gpu==null); iterations=consumed=0; lastAngle=pitch;
+            grid.Clear(lastSpeed,gpu==null);
+            iterations=consumed=0;
+            accumulator=0;
+            nextRead=0;
+            lastAngle=pitch;
             Vector3 anchor=((Part)root).transform.position;
             float min=0,max=0,bottom=0,top=0;
             foreach (var s in stations)
@@ -253,19 +257,21 @@ namespace ReAtmo
                 min=Mathf.Min(min,x-r); max=Mathf.Max(max,x+r);
                 bottom=Mathf.Min(bottom,y-r); top=Mathf.Max(top,y+r);
             }
-            float scale=Mathf.Min(33f/Mathf.Max(0.1f,max-min),18f/Mathf.Max(0.1f,top-bottom));
+            float resolution = grid.Columns/(float)TunnelGrid.Width;
+            float scale=resolution*Mathf.Min(33f/Mathf.Max(0.1f,max-min),18f/Mathf.Max(0.1f,top-bottom));
             float angleRad=-pitch*Mathf.Deg2Rad, sn=Mathf.Sin(angleRad), cs=Mathf.Cos(angleRad);
             for (int i=0; i<stations.Count; ++i)
             {
                 var s=stations[i];
+                s.Flow=Vector3.right;
                 if (s.Part==null || s.Part.ShieldedFromAirstream) continue;
-                var tr=s.Part.transform;
-                Vector3 p=tr.position-anchor;
+                Vector3 p=s.Part.transform.position-anchor;
                 float x=(-Vector3.Dot(p,forward)-(min+max)*0.5f)*scale;
                 float y=(Vector3.Dot(p,up)-(bottom+top)*0.5f)*scale;
-                float cx=32+x*cs-y*sn,cy=20+y*cs+x*sn, w=s.Extent(forward)*scale, h=s.Extent(up)*scale;
+                float cx=grid.Columns*0.4f+x*cs-y*sn,cy=grid.Rows*0.5f+y*cs+x*sn;
+                float w=s.Extent(forward)*scale, h=s.Extent(up)*scale;
                 grid.Obstacle(cx,cy,w,h,angleRad);
-                s.CellX=cx-(Mathf.Abs(cs)*w+Mathf.Abs(sn)*h)*0.5f-1.4f; s.CellY=cy;
+                s.CellX=cx-(Mathf.Abs(cs)*w+Mathf.Abs(sn)*h)*0.5f-Mathf.Max(1.25f, 1.4f*resolution); s.CellY=cy;
                 probes[i]=new Vector2(s.CellX,s.CellY);
             }
             gpu?.Reset(grid,probes,tunnel);
@@ -294,7 +300,9 @@ namespace ReAtmo
                         stations[i].Flow=Vector3.Lerp(stations[i].Flow,gpu.Flow[i],0.24f);
                 }
                 // Bound catch-up work and reduce the cadence after settling.
-                float rate=iterations<100 ? (gpu!=null ? 135f : 65f) : 18f;
+                float resolution = grid.Columns / (float)TunnelGrid.Width;
+                float rate=iterations<100*resolution ? (gpu!=null ? 135f : 65f) : 18f;
+                if (gpu!=null) rate*=resolution;
                 accumulator=Mathf.Min(3,accumulator+dt*rate);
                 int n=(int)accumulator;
                 if(n==0) return;
@@ -302,11 +310,13 @@ namespace ReAtmo
                 if(gpu!=null)
                 {
                     bool paint=tunnel && Time.unscaledTime>=nextImage;
-                    gpu.Advance(n,paint);
+                    bool read=paint || Time.unscaledTime>=nextRead;
+                    gpu.Advance(n,paint,read);
+                    if(read) nextRead=Time.unscaledTime+(iterations<50 ? 0.022f : 0.045f);
                     if(paint) nextImage=Time.unscaledTime+0.12f;
                     return;
                 }
-                for(int i=0;i<n;i++) grid.Step();
+                for(int i=0;i<n;i++) grid.Step(i==n-1);
                 iterations+=n;
                 foreach(var s in stations)
                     s.Flow=Vector3.Lerp(s.Flow,grid.Probe(s.CellX,s.CellY),0.24f);
@@ -322,10 +332,23 @@ namespace ReAtmo
         {
             // D2Q9 resolves low-speed flow. Fade its contribution through the
             // transonic range and retain compressible panel loads at high Mach.
-            return Mathf.InverseLerp(5,50,iterations)*Mathf.InverseLerp(1.05f,0.6f,mach);
+            float resolution=grid==null ? 1f : grid.Columns/(float)TunnelGrid.Width;
+            return Mathf.InverseLerp(5*resolution,50*resolution,iterations)*Mathf.InverseLerp(1.05f,0.6f,mach);
         }
 
-        public void FixedStep(Vessel craft,Vector3 air,int mode,EngineWind jets)
+        void SetPrecision(int quality)
+        {
+            if (precision==quality) return;
+            precision=quality;
+            grid=null;
+            accumulator=0;
+            iterations=consumed=0;
+            lastAngle=999;
+            if(image!=null) UnityEngine.Object.Destroy(image);
+            image=null;
+        }
+
+        public void FixedStep(Vessel craft,Vector3 air,int mode,int quality,EngineWind jets)
         {
             if(craft==null || craft.packed || !craft.loaded || craft.isEVA ||
                craft.atmDensity<0.0001 || craft.parts.Count==0 || craft.ReferenceTransform==null)
@@ -336,6 +359,7 @@ namespace ReAtmo
             foreach(var part in craft.parts)
                 if(part==null) { Clear(); return; }
             Bind(craft.parts,craft);
+            if(mode==2) SetPrecision(quality);
             var tr=craft.ReferenceTransform;
             Vector3 up=-tr.forward;
             Vector3 groundVelocity=(Vector3)craft.srf_velocity;
@@ -422,7 +446,7 @@ namespace ReAtmo
             }
         }
 
-        public void Panel(int mode,Aerodynamics current)
+        public void Panel(int mode,int quality,Aerodynamics current)
         {
             bool editor=HighLogic.LoadedSceneIsEditor;
             Vessel craft=HighLogic.LoadedSceneIsFlight ? FlightGlobals.ActiveVessel : null;
@@ -437,6 +461,7 @@ namespace ReAtmo
             if (!tunnel) return;
             foreach(var part in parts) if(part==null) return;
             Bind(parts,craft,current);
+            SetPrecision(quality);
             previewMode=mode==2 ? 2 : 1;
             Transform tr=editor ? parts[0].transform : craft.ReferenceTransform;
             Vector3 forward=editor && EditorDriver.editorFacility==EditorFacility.SPH ? Vector3.forward : tr.up;
@@ -446,9 +471,10 @@ namespace ReAtmo
             speed=GUILayout.HorizontalSlider(speed,5f,190f);
             if(Event.current.type==EventType.Repaint)
                 AdvanceGrid(forward,up,angle,speed,Time.unscaledDeltaTime);
+            if(grid==null) return;
             if (image==null)
             {
-                image=new Texture2D(TunnelGrid.Width,TunnelGrid.Height,TextureFormat.RGB24,false);
+                image=new Texture2D(grid.Columns,grid.Rows,TextureFormat.RGB24,false);
                 image.filterMode=FilterMode.Point;
                 nextPaint=0;
             }
@@ -467,6 +493,7 @@ namespace ReAtmo
                 previewLoads=new Vector2(Vector3.Dot(force,Vector3.ProjectOnPlane(up,test).normalized),-Vector3.Dot(force,test.normalized));
             }
             GUILayout.Label(UI.Loc.T(previewMode==2 ? "opt_aero_fluid" : "opt_aero_grid")+(gpu!=null ? "  GPU" : "  CPU"));
+            GUILayout.Label($"{grid.Columns} × {grid.Rows}");
             GUILayout.Label(image,GUILayout.Width(400),GUILayout.Height(200));
             GUILayout.Label(string.Format(UI.Loc.T("tunnel_forces")+"  {0:F2} / {1:F2} kN",previewLoads.x,previewLoads.y));
             GUILayout.Label(UI.Loc.T("tunnel_hint"));

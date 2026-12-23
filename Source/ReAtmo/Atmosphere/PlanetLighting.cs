@@ -1,0 +1,180 @@
+using System;
+using ReAtmo.RenderCore;
+using UnityEngine;
+
+namespace ReAtmo.Atmosphere
+{
+    internal sealed class PlanetLighting
+    {
+        CelestialBody cachedPlanet;
+        Vector3d cachedOrigin;
+        int cachedFrame = -1;
+        float cachedGain;
+        bool cachedEclipses;
+        Vector4 direction, reflected;
+        float direct = 1f;
+        Light localLight;
+
+        public void Apply(PlanetView view, CelestialBody planet, Vector3d observer, float gain, bool eclipses)
+        {
+            Read(planet, observer, gain, eclipses);
+            view.SunColor = Color.white * direct;
+            view.ReflectorDirection = direction;
+            view.ReflectedLight = reflected;
+        }
+
+        void Read(CelestialBody planet, Vector3d observer, float gain, bool eclipses)
+        {
+            if (cachedFrame == Time.frameCount && cachedPlanet == planet && cachedGain == gain && cachedEclipses == eclipses &&
+                (cachedOrigin - observer).sqrMagnitude < 64) return;
+            cachedFrame = Time.frameCount;
+            cachedPlanet = planet;
+            cachedOrigin = observer;
+            cachedGain = gain;
+            cachedEclipses = eclipses;
+            direct = 1f;
+            reflected = direction = Vector4.zero;
+            var star = Sun.Instance?.sun;
+            if (star == null || planet == null || star == planet) return;
+
+            Vector3d relative = observer - planet.position;
+            Vector3d toStar = star.position - observer;
+            double starDistance = toStar.magnitude;
+            double distance = relative.magnitude;
+            if (distance < 1 || starDistance < star.Radius) return;
+            Vector3d up = relative / distance;
+            Vector3d sun = toStar / starDistance;
+            float elevation = (float)Vector3d.Dot(up, sun);
+            double dip = Math.Sqrt(Math.Max(0, 1 - planet.Radius*planet.Radius / (distance*distance)));
+            if (eclipses && elevation + dip > -0.018)
+                direct = StarVisibility(observer, star, planet);
+            float darkness = 1 - Mathf.SmoothStep(0, 1, Mathf.InverseLerp(-0.13f, -0.035f, elevation + (float)dip));
+            if (gain <= 0 || darkness <= 0.0001f) return;
+
+            double best = 0;
+            CelestialBody reflector = null;
+            Vector3d reflectedDirection = Vector3d.zero;
+            float angularRadius = 0;
+            foreach (var binding in BodyRegistry.All)
+            {
+                CelestialBody candidate = binding.Body;
+                if (candidate == null || candidate == planet || candidate == star || candidate.Radius < 100 || candidate.gravParameter <= 0)
+                    continue;
+                Vector3d offset = candidate.position-observer;
+                double range = offset.magnitude;
+                if (range <= candidate.Radius) continue;
+                Vector3d bearing = offset/range;
+                float altitude = (float)Vector3d.Dot(bearing,up) + (float)dip;
+                if (altitude <= 0) continue;
+                double angular = candidate.Radius/range;
+                double albedo = candidate.albedo > 0 && candidate.albedo <= 1 ? candidate.albedo : 0.12;
+                double maxFlux = albedo * angular * angular;
+                if (maxFlux < Math.Max(best, 8e-9)) continue;
+                Vector3d lightToStar = star.position-candidate.position;
+                double distanceToStar = lightToStar.magnitude;
+                if (distanceToStar < star.Radius) continue;
+                double sourceRatio = starDistance/distanceToStar;
+                double phaseCosine = -Vector3d.Dot(lightToStar/distanceToStar,bearing);
+                double flux = maxFlux * Math.Min(4,sourceRatio*sourceRatio) * PlanetPasses.ReflectorPhase((float)phaseCosine);
+                flux *= Mathf.SmoothStep(0,1,Mathf.InverseLerp(0f,0.11f,altitude));
+                if (flux <= Math.Max(best, 8e-9)) continue;
+                bool refracts = false;
+                float visible = eclipses ? StarVisibility(candidate.position, star, candidate, out refracts) : 1;
+                flux *= Mathf.Lerp(refracts ? 0.012f : 0, 1f, visible);
+                if (flux <= best) continue;
+                best = flux;
+                reflector = candidate;
+                reflectedDirection = bearing;
+                angularRadius = (float)Math.Asin(Math.Min(1, angular));
+                // In umbra only a dim, warm approximation of the atmosphere's
+                // refracted light remains. Airless blockers do not cast red light.
+                Vector3 tint = visible < 0.22f && refracts
+                    ? Vector3.Lerp(new Vector3(0.96f,0.29f,0.12f),new Vector3(0.85f,0.91f,1),visible/0.22f)
+                    : new Vector3(0.85f,0.91f,1);
+                float intensity = Mathf.Min(0.12f,0.026f*Mathf.Sqrt((float)(flux/0.00000245))) * darkness * gain;
+                reflected = new Vector4(tint.x*intensity,tint.y*intensity,tint.z*intensity,intensity);
+            }
+            if (reflector == null) return;
+            direction = new Vector4((float)reflectedDirection.x,(float)reflectedDirection.y,
+                (float)reflectedDirection.z,angularRadius);
+        }
+
+        internal static float StarVisibility(Vector3d observer, CelestialBody star, CelestialBody exclude) =>
+            StarVisibility(observer, star, exclude, out _);
+
+        static float StarVisibility(Vector3d observer, CelestialBody star, CelestialBody exclude, out bool refracts)
+        {
+            refracts = false;
+            Vector3d toStar = star.position - observer;
+            double distance = toStar.magnitude;
+            if (distance <= star.Radius) return 1f;
+            Vector3d axis = toStar / distance;
+            double starRadius = Math.Asin(Math.Min(1, star.Radius/distance));
+            float clear = 1f;
+            foreach (var binding in BodyRegistry.All)
+            {
+                CelestialBody blocker = binding.Body;
+                if (blocker == null || blocker == star || blocker == exclude || blocker.Radius < 10 || blocker.gravParameter <= 0)
+                    continue;
+                Vector3d offset = blocker.position-observer;
+                double along = Vector3d.Dot(axis,offset);
+                if (along <= 0 || along >= distance) continue;
+                Vector3d cross = offset-axis*along;
+                double limit = blocker.Radius+along*starRadius*1.025;
+                if (cross.sqrMagnitude > limit*limit) continue;
+                double range = offset.magnitude;
+                double angle = Math.Atan2(cross.magnitude,along);
+                double radius = Math.Asin(Math.Min(1,blocker.Radius/Math.Max(1,range)));
+                float candidate = SunFlarePass.DiscVisibility(angle,starRadius,radius);
+                if (candidate < clear)
+                {
+                    clear = candidate;
+                    refracts = blocker.atmosphere;
+                    if (clear <= 0) return 0;
+                }
+            }
+            return clear;
+        }
+
+        public void UpdateLocal(bool active, float gain, bool eclipses, bool shadows)
+        {
+            var camera = ReAtmoScene.LocalCamera;
+            var planet = FlightGlobals.currentMainBody;
+            if (!active || gain <= 0 || camera == null || planet == null)
+            {
+                if (localLight != null) localLight.enabled = false;
+                return;
+            }
+            Read(planet, camera.transform.position, gain, eclipses);
+            if (reflected.w < 0.0003f)
+            {
+                if (localLight != null) localLight.enabled = false;
+                return;
+            }
+            if (localLight == null)
+            {
+                var lamp = new GameObject("ReAtmo reflected celestial light") { hideFlags = HideFlags.HideAndDontSave };
+                localLight = lamp.AddComponent<Light>();
+                localLight.type = LightType.Directional;
+                localLight.shadowCustomResolution = 512;
+                localLight.shadowStrength = 0.78f;
+            }
+            localLight.transform.rotation = Quaternion.LookRotation(-(Vector3)direction);
+            localLight.color = new Color(reflected.x/reflected.w,reflected.y/reflected.w,reflected.z/reflected.w);
+            localLight.intensity = reflected.w;
+            localLight.shadows = shadows ? LightShadows.Hard : LightShadows.None;
+            localLight.renderMode = shadows ? LightRenderMode.ForcePixel : LightRenderMode.Auto;
+            var sunlight = Sun.Instance?.sunLight;
+            localLight.cullingMask = sunlight != null ? sunlight.cullingMask & camera.cullingMask : camera.cullingMask;
+            localLight.enabled = true;
+        }
+
+        public void Release()
+        {
+            if (localLight != null) UnityEngine.Object.Destroy(localLight.gameObject);
+            localLight = null;
+            cachedFrame = -1;
+            cachedPlanet = null;
+        }
+    }
+}

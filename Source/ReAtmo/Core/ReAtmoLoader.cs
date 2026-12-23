@@ -83,7 +83,9 @@ namespace ReAtmo
                 FeatureRegistry.Register(new FlatCloudFeature());
                 FeatureRegistry.Register(new VolumeCloudFeature());
                 FeatureRegistry.Register(new EnvironmentFeature());
+                FeatureRegistry.Register(new CryogenicEffects());
                 FeatureRegistry.Register(new AtmosphereFeature());
+                FeatureRegistry.Register(new VesselReflections());
                 FeatureRegistry.Register(new SunFlareFeature());
 #if DEBUG
                 FeatureRegistry.Register(new DepthProbeFeature());

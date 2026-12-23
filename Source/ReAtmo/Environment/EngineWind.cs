@@ -11,12 +11,15 @@ namespace ReAtmo
         readonly List<ModuleEngines> engines=new List<ModuleEngines>();
         readonly Part[] sources=new Part[48];
         public readonly ExhaustJet[] Jets=new ExhaustJet[48];
+        public readonly int[] PortIds = new int[48];
+        public readonly byte[] Fuels = new byte[48];
         public int Count {get; private set;}
         public Vessel Owner {get; private set;}
         public Vector3 Nozzle, Direction, Up;
         public float Thrust;
         int partCount;
         float refresh;
+        bool nearby;
 
         public void Clear()
         {
@@ -36,17 +39,20 @@ namespace ReAtmo
                         if(part.Modules[i] is ModuleEngines e) engines.Add(e);
         }
 
-        public void Update(Vessel vessel)
+        public bool IsOwnerPort(int index) => sources[index] != null && sources[index].vessel == Owner;
+
+        public void Update(Vessel vessel, bool includeNearby = true)
         {
-            if(vessel!=Owner || partCount!=vessel.parts.Count || Time.unscaledTime>=refresh)
+            if(vessel!=Owner || partCount!=vessel.parts.Count || nearby!=includeNearby || Time.unscaledTime>=refresh)
             {
                 Clear();
                 Owner=vessel;
                 partCount=vessel.parts.Count;
                 refresh=Time.unscaledTime+0.6f;
+                nearby = includeNearby;
                 Collect(vessel);
                 var loaded=FlightGlobals.VesselsLoaded;
-                if(loaded!=null)
+                if(includeNearby && loaded!=null)
                     foreach(var other in loaded)
                         if(other!=null && other!=vessel && !other.packed && other.mainBody==vessel.mainBody &&
                             (other.GetWorldPos3D()-vessel.GetWorldPos3D()).sqrMagnitude<160*160)
@@ -67,6 +73,13 @@ namespace ReAtmo
                     engine.vessel==null || engine.vessel.packed || engine.part==null) continue;
                 var ports=engine.thrustTransforms;
                 var weights=engine.thrustTransformMultipliers;
+                byte fuel = 0;
+                if (engine.propellants != null)
+                    foreach (var propellant in engine.propellants)
+                    {
+                        if (propellant.name == "IntakeAir") fuel = 2;
+                        else if (fuel == 0 && propellant.name == "SolidFuel") fuel = 1;
+                    }
                 for(int i=0;i<ports.Count;i++)
                 {
                     Transform port=ports[i];
@@ -84,6 +97,8 @@ namespace ReAtmo
                     if(Count>=Jets.Length) continue;
                     float h=altitude>=0 ? altitude+Vector3.Dot(origin,Up) : -1;
                     sources[Count]=engine.part;
+                    PortIds[Count] = unchecked(engine.GetInstanceID() * 397 ^ port.GetInstanceID());
+                    Fuels[Count] = fuel;
                     Jets[Count++]=new ExhaustJet(origin,axis,w,density,Up,h);
                 }
             }

@@ -109,19 +109,22 @@ float3 SubmergedView(PlanetRay ray,float3 up,float3 east,float3 north,float eye,
 // Reproject a refracted sample, rejecting geometry on the dry side and
 // off-screen endpoints. The original pixel stays valid at silhouettes.
 float3 ThroughWater(PlanetRay ray,float3 off,float3 up,float3 transmitted,float3 scene,
-                    float3 deep,float3 bed,float bedPath,float3 east,float3 north,float sun,float turbidity)
+                    float3 deep,float3 bed,inout float opticalPath,float3 east,float3 north,float sun,float turbidity)
 {
     float direct=(ray.sceneT-ray.surfaceT)*1000;
-    float3 endpoint=ray.dir*min(ray.sceneT,ray.surfaceT+0.155);
-    float visibility=(1-smoothstep(0.16,0.55,ray.surfaceT))*(1-smoothstep(55,155,direct));
-    bool hasBed=visibility>0 && ray.geometry && direct>0.035 && direct<155 &&
-        SeaAltitude(endpoint,up,_RA_Radii.x,_RE_Origin.z*0.001)<-0.05;
-    if (!hasBed) return WaterTransmission(bed,deep,bedPath,turbidity);
+    if (!ray.geometry || direct <= 0 || direct > 180)
+        return WaterTransmission(bed,deep,opticalPath,turbidity);
+    float3 endpoint = ray.dir * ray.sceneT;
+    float surfaceAltitude = SeaAltitude(off,up,_RA_Radii.x,_RE_Origin.z*0.001);
+    float receiverAltitude = SeaAltitude(endpoint,up,_RA_Radii.x,_RE_Origin.z*0.001);
+    float drop = surfaceAltitude-receiverAltitude;
+    if (drop < -0.04) return WaterTransmission(bed,deep,opticalPath,turbidity);
 
-    float drop=max(0,-dot(endpoint-off,up)*1000);
-    float path=drop/max(0.15,-dot(transmitted,up));
+    // A nearby submerged vessel is a short water path in a deep ocean.
+    // Only the specular field and the search offset depend on viewing range.
+    float path=max(0,drop)/max(0.19,-dot(transmitted,up));
     float3 target=scene;
-    UNITY_BRANCH if(ray.surfaceT<0.24)
+    UNITY_BRANCH if(ray.surfaceT<0.24 && path>0.06)
     {
         float travel=path;
         float eye;
@@ -129,7 +132,7 @@ float3 ThroughWater(PlanetRay ray,float3 off,float3 up,float3 transmitted,float3
         if(eye>0 && all(uv>0) && all(uv<1))
         {
             float z=SceneEyeDepth(SAMPLE_DEPTH_TEXTURE_LOD(_CameraDepthTexture,float4(uv,0,0)));
-            float3 q=(off+transmitted*(travel*0.001))*(min(z,1000)/eye);
+            float3 q=(off+transmitted*(travel*0.001))*(min(z,eye+190)/eye);
             float3 diff=q-off;
             float depth=-dot(diff,up);
             float edge=saturate(20*min(min(uv.x,uv.y),min(1-uv.x,1-uv.y)));
@@ -152,6 +155,6 @@ float3 ThroughWater(PlanetRay ray,float3 off,float3 up,float3 transmitted,float3
         float focus=FocusedLight(_RE_Origin.xy+OceanPlane(intercept,east,north));
         source*=1+(focus-1)*sun*smoothstep(0,0.5,depth)*(1-smoothstep(12,32,path));
     }
-    return lerp(WaterTransmission(bed,deep,bedPath,turbidity),
-        WaterTransmission(source,deep,path,turbidity),visibility);
+    opticalPath = path;
+    return WaterTransmission(source,deep,path,turbidity);
 }

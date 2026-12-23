@@ -30,6 +30,7 @@ Shader "ReAtmo/Clouds/Volume"
         #include "../Include/PlanetRay.hlsl"
         #include "../Include/Noise.hlsl"
         #include "../Include/CloudCoverage.hlsl"
+        #include "../Include/CloudOptics.hlsl"
         #include "../Include/VolumeCloudCommon.hlsl"
 
         float4 _CameraDepthTexture_TexelSize;
@@ -131,7 +132,7 @@ Shader "ReAtmo/Clouds/Volume"
             MarchOutput Frag(FullscreenVaryings i)
             {
                 PlanetRay ray = BuildPlanetRay(i);
-                if (BehindBody(ray.dir)) discard;
+                if (BehindBody(ray.worldDir)) discard;
 
                 // This buffer is coarser than the screen. March as far as the farthest thing its pixel
                 // covers; nearer things within the pixel are sorted out when the buffer is applied.
@@ -201,6 +202,10 @@ Shader "ReAtmo/Clouds/Volume"
                 float3 sunL = mul(toLayer, _RA_SunDir.xyz);
 
                 float cosTheta = dot(ray.dir, _RA_SunDir.xyz);
+                float3 glory = (_RA_DropletOptics > 0.5 && _RV_Morphology > 0.5 && _RV_Morphology < 1.5 && ray.originRadius > rt)
+                    ? DropletGlory(cosTheta,_RA_March.z) : 0;
+                float moonPhase = _RA_Reflected.w > 0
+                    ? 0.23+0.64*pow(saturate(dot(ray.dir,_RA_Reflector.xyz)),8) : 0;
                 float sigma = _RV_Shell.w;
                 int steps = (int)clamp(_RV_March.x, 8.0, 8192.0);
                 int lightSteps = (int)clamp(_RV_March.y, 1.0, 8.0);
@@ -272,9 +277,10 @@ Shader "ReAtmo/Clouds/Volume"
                     float hi = min(segmentEnd, cursor + spacing);
                     cursor = hi;
                     // Preserve the regular march outside the short trail.
-                    if(wakeRefinements>0 && hi>wakeBegin && lo<wakeEnd && hi-lo>0.041 && cursor==hi)
+                    if(wakeRefinements>0 && hi>wakeBegin && lo<wakeEnd && hi-lo>0.041)
                     {
-                        float split=max(lo,wakeBegin)+0.035;
+                        float refinement = clamp(lo * _RA_March.z * 1.5, 0.035, 0.18);
+                        float split=max(lo,wakeBegin)+refinement;
                         if(split<hi-0.01)
                         {
                             hi=cursor=split;
@@ -285,16 +291,13 @@ Shader "ReAtmo/Clouds/Volume"
                     float dt = hi - lo;
                     if (dt <= 0.0) continue;
                     float samplePhase = 0.5 + jitterAmount * (phaseOffset - 0.5);
-                    // A vessel wake needs representative samples along its short refinements.
-                    if (hi > wakeBegin && lo < wakeEnd) samplePhase = 0.5;
                     float t = lerp(lo, hi, samplePhase);
 
                     float3 p = originL + dirL * t;
                     float r = length(p);
                     float footprint = t * _RA_March.z;
-                    // A clipped final interval must not suddenly bring back
-                    // unresolved detail. Use the nominal spacing for filtering.
-                    if (hi<wakeEnd && lo>wakeBegin) spacing=dt;
+                    // Keep density filtering continuous across the wake bound.
+                    // Local substeps resolve the displacement without resampling finer noise.
                     float2 fade = NoiseVisibility(max(footprint, spacing * 0.46));
 
                     float3 relative = ray.dir * t;
@@ -355,7 +358,11 @@ Shader "ReAtmo/Clouds/Volume"
                     }
                     // Distant grazing cloud is already filtered by footprint;
                     // spending the full light budget there is not resolved.
-                    int lightBudget = min(lightSteps, 2);
+                    // Use one coarse tail probe for resolved, partially
+                    // illuminated turrets at high quality only.
+                    bool resolvedTurret = _RV_Morphology > 0.5 && _RV_Morphology < 1.5 &&
+                        footprint * _RV_Noise.x < 0.038 && density < 0.45;
+                    int lightBudget = min(lightSteps, resolvedTurret ? 3 : 2);
                     UNITY_LOOP for (int k = 0; k < lightBudget; k++)
                     {
                         // Stop by remaining radiance, taper the last interval
@@ -379,7 +386,7 @@ Shader "ReAtmo/Clouds/Volume"
                         // nearest shadow samples, without extra normal probes.
                         float reliefWeight = _RV_Morphology > 0.5 && _RV_Morphology < 1.5
                             ? (k == 0 ? 0.82 : 0.18) : (k == 0 ? 0.58 : 0.42);
-                        facing += (density - blocker) * reliefWeight;
+                        if (k < 2) facing += (density - blocker) * reliefWeight;
                         depth += blocker * span * smoothstep(0.00025,0.0012,budget);
                         along += span;
                         reach *= lightSteps<=4 ? 2.63 : 1.96;
@@ -421,8 +428,18 @@ Shader "ReAtmo/Clouds/Volume"
                     float fill=exp(-0.38*depth);
                     float skylight=exp(-density*1.44*(1.17-h));
                     float3 indirect=sky*(0.020*_RV_Light.y)*(0.28+0.82*skylight)*(0.56+0.56*fill);
+                    float duskSide = (1-smoothstep(0.03,0.21,muSun)) * smoothstep(-0.14,0.012,muSun);
+                    indirect *= lerp(1,float3(0.84,0.93,1.08),duskSide * (1-h));
                     indirect+=sun*(0.0048*fill*occlusion)*(0.26+0.74*density);
-                    float3 source = sun * (direct * _RV_Light.x * occlusion) + indirect;
+                    float3 source = sun * occlusion * (direct * _RV_Light.x +
+                        glory * (0.097 * smoothstep(0.08,0.32,muSun) * exp(-0.56*depth))) + indirect;
+                    source *= _RA_Sun.rgb;
+                    UNITY_BRANCH if (moonPhase > 0)
+                    {
+                        float moonUp = dot(ray.origin+relative,_RA_Reflector.xyz)/r;
+                        source += _RA_Reflected.rgb * (moonPhase*smoothstep(-0.07,0.42,moonUp)*
+                            (0.29+0.71*exp(-density*1.25)));
+                    }
                     float compressed=wake.y*(1-wake.x);
                     source*=1+0.54*compressed;
                     source+=compressed*(0.0036*sky+sun*(0.0028*occlusion));
@@ -493,13 +510,13 @@ Shader "ReAtmo/Clouds/Volume"
             float4 Frag(FullscreenVaryings i) : SV_Target
             {
                 PlanetRay ray = BuildPlanetRay(i);
-                if (BehindBody(ray.dir)) discard;
+                if (BehindBody(ray.worldDir)) discard;
                 if (!ray.geometry && _RA_Flags.y < 0.5) discard;
                 float distance;
                 float4 c = SampleCloudBuffers(i.uv, ray.surfaceT, distance);
                 float shadow = VolumeGroundShadow(ray);
                 if (c.a > 0.999 && shadow > 0.999) discard;
-                float3 radiance = c.rgb * _RA_Sun.rgb;
+                float3 radiance = c.rgb;
                 float3 color = _RA_Flags.w > 0.5 ? radiance * _RA_Sun.a * 0.1 : Tonemap(radiance);
                 float keep = _RA_Flags.z > 0.5 ? pow(c.a * shadow, 1.0 / 2.2) : c.a * shadow;
                 return float4(LinearToTarget(color), keep);
@@ -598,7 +615,7 @@ Shader "ReAtmo/Clouds/Volume"
                     depth += Density(q, length(q), footprint, float2(1, 0), false, footprint) * dt;
                     if (depth * _RV_Shell.w > 6.0) break;
                 }
-                float through = exp(-depth * _RV_Shell.w);
+                float through = lerp(1.0, exp(-depth * _RV_Shell.w), _RV_Weight);
                 return float4(through, through, through, 1.0);
             }
             ENDCG

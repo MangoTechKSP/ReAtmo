@@ -83,6 +83,7 @@ namespace ReAtmo
         /// and only the other bodies are left to the scaled-space camera.
         /// </summary>
         internal static Camera LocalCamera { get; private set; }
+        internal static Camera FarCamera { get; private set; }
         public static bool LocalPassActive { get; private set; }
 
         /// <summary>True when the game splits the local scene across a near and a far camera.</summary>
@@ -97,9 +98,17 @@ namespace ReAtmo
         {
             if (!running || !Active || !HighLogic.LoadedSceneIsFlight || !FlightGlobals.ready || Time.timeScale<=0) return;
             var env = FeatureRegistry.Get<EnvironmentFeature>();
-            if (env == null) return;
-            if (!env.IsRunning) { env.ReleaseFlight(); return; }
-            try { env.Physics(FlightGlobals.ActiveVessel); }
+            if (env == null || env.Faulted) return;
+            bool nozzle = FeatureRegistry.Get<SunFlareFeature>()?.NeedsEngineSnapshot == true;
+            try
+            {
+                if (env.IsRunning) env.Physics(FlightGlobals.ActiveVessel,nozzle);
+                else
+                {
+                    env.ReleaseFlight();
+                    env.UpdateEngines(FlightGlobals.ActiveVessel,nozzle,false);
+                }
+            }
             catch (System.Exception e) { env.ReleaseFlight(); env.Faulted=true; Log.Exception("environment physics", e); }
         }
 
@@ -110,7 +119,11 @@ namespace ReAtmo
 
         private void LateUpdate()
         {
-            if(running) StockSuppressor.UpdateSun();
+            if (!running) return;
+            StockSuppressor.UpdateSun();
+            var air = FeatureRegistry.Get<AtmosphereFeature>();
+            if (air != null) air.Lighting.UpdateLocal(Active && LocalPassActive && air.IsRunning,
+                air.ReflectedLightGain, air.EclipseLighting, air.MoonShadows);
         }
 
         private void Update()
@@ -131,14 +144,24 @@ namespace ReAtmo
                 || (MapView.fetch != null && MapView.MapIsEnabled);
             LocalCamera=map ? null : RenderingCamera(CameraKind.Local);
             LocalPassActive = LocalCamera!=null;
-            FarCameraActive = !map && RenderingCamera(CameraKind.LocalFar)!=null;
+            FarCamera = map ? null : RenderingCamera(CameraKind.LocalFar);
+            FarCameraActive = FarCamera != null;
 
             FeatureRegistry.Get<Clouds.VolumeCloudFeature>()?.Trim();
-            FeatureRegistry.Get<EnvironmentFeature>()?.Sync(Active);
+            var flare = FeatureRegistry.Get<SunFlareFeature>();
+            FeatureRegistry.Get<EnvironmentFeature>()?.Sync(Active,flare?.NeedsEngineSnapshot == true);
+            var reflections = FeatureRegistry.Get<Compat.VesselReflections>();
+            try { reflections?.Sync(Active); }
+            catch (System.Exception e)
+            {
+                reflections.Faulted = true;
+                reflections.Destroy();
+                Log.Exception("vessel reflections", e);
+            }
             if (Active) FeatureRegistry.FrameUpdate();
 
-            RenderFeature atmosphere = FeatureRegistry.Get<AtmosphereFeature>();
-            RenderFeature flare = FeatureRegistry.Get<SunFlareFeature>();
+            var atmosphere = FeatureRegistry.Get<AtmosphereFeature>();
+            atmosphere?.SyncEntry(Active);
             StockSuppressor.Sync(Active && atmosphere != null && atmosphere.IsRunning, Active && flare != null && flare.IsRunning);
         }
 
@@ -209,6 +232,7 @@ namespace ReAtmo
             PlanetCollector.Clear();
             MenuScene.Reset();
             LocalCamera=null;
+            FarCamera=null;
             LocalPassActive = false;
             FarCameraActive = false;
 #if DEBUG

@@ -1,6 +1,8 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Globalization;
+using UnityEngine;
 using ReAtmo.Settings;
 
 namespace ReAtmo.Config
@@ -81,6 +83,21 @@ namespace ReAtmo.Config
 
             var bodyNodes = new List<KeyValuePair<string, ConfigNode>>();
             var profileNodes = new List<ConfigNode>();
+            try
+            {
+                using (var stream = typeof(ConfigDatabase).Assembly.GetManifestResourceStream("ReAtmo.SolarSystem.cfg"))
+                using (var reader = new StreamReader(stream))
+                {
+                    var builtIn = ConfigNode.Parse(reader.ReadToEnd());
+                    foreach (var node in builtIn.GetNodes(BodyNodeName))
+                        bodyNodes.Add(new KeyValuePair<string, ConfigNode>("ReAtmo.SolarSystem.cfg", node));
+                    profileNodes.AddRange(builtIn.GetNodes(ProfileNodeName));
+                }
+            }
+            catch (Exception e)
+            {
+                Log.Exception("ConfigDatabase.Load built-in Solar System profile", e);
+            }
             try
             {
                 if (fromDisk) CollectFromDisk(bodyNodes, profileNodes, "Configs", "Imported");
@@ -319,6 +336,70 @@ namespace ReAtmo.Config
             if (Changed != null) Changed();
         }
 
+        internal static BodyConfig ResolveForBody(CelestialBody body)
+        {
+            BodyConfig preset = Resolve(body.bodyName);
+            if (preset != null || !body.atmosphere || !(body.atmosphereDepth > 0) || !(body.Radius > 0)) return preset;
+
+            float pressure = Mathf.Max(0, (float)body.atmospherePressureSeaLevel);
+            if (float.IsNaN(pressure) || float.IsInfinity(pressure)) pressure = 0;
+            float pressureScale = Mathf.Sqrt(pressure / 101.325f);
+            float depth = Mathf.Clamp(0.101f * pressureScale, 0.0007f, 0.66f);
+            var spectrum = new Vector3(0.43f, 1f, 2.43f);
+            if (body.afg != null)
+            {
+                Color lambda = body.afg.waveLength;
+                if (lambda.r >= 0.3f && lambda.g >= 0.3f && lambda.b >= 0.3f &&
+                    lambda.r <= 1f && lambda.g <= 1f && lambda.b <= 1f)
+                    spectrum = new Vector3(Mathf.Clamp(Mathf.Pow(lambda.g / lambda.r, 4), 0.29f, 2.9f), 1f,
+                        Mathf.Clamp(Mathf.Pow(lambda.g / lambda.b, 4), 0.29f, 2.9f));
+            }
+
+            float referenceHeight = (float)body.atmosphereDepth;
+            double above = body.GetPressure(referenceHeight * 0.12);
+            float pressureRatio = pressure > 0.00001f ? (float)(above / pressure) : 0;
+            float relativeHeight = pressureRatio > 0.0001f && pressureRatio < 0.999f
+                ? Mathf.Clamp(-0.12f / Mathf.Log(pressureRatio), 0.011f, 0.22f) : 0.082f;
+            bool giant = body.pqsController == null && body.Radius / body.atmosphereDepth > 10.0 && pressure > 6000;
+            float aerosol = Mathf.Clamp(0.014f * pressureScale, 0.00045f, 0.37f);
+            if (giant) aerosol = Mathf.Clamp(aerosol * 1.8f, 0.004f, 0.58f);
+
+            var root = new ConfigNode(BodyNodeName);
+            root.AddValue("name", body.bodyName);
+            root.AddValue("profile", "Automatic");
+            var atmo = root.AddNode("ATMOSPHERE");
+            var rayleigh = atmo.AddNode("RAYLEIGH");
+            rayleigh.AddValue("scaleHeight", Format(relativeHeight) + "H");
+            rayleigh.AddValue("zenithOpticalDepth", $"{Format(depth*spectrum.x)}, {Format(depth)}, {Format(depth*spectrum.z)}");
+            var mie = atmo.AddNode("MIE");
+            mie.AddValue("scaleHeight", Format(relativeHeight * (giant ? 0.61f : 0.23f)) + "H");
+            mie.AddValue("zenithOpticalDepth", Format(aerosol));
+
+            // Strongly tenuous atmospheres still get optical scattering.
+            // Condensate decks require either a large gas envelope or an ocean.
+            if (pressure >= 12f && (body.ocean || giant))
+            {
+                var cloud = root.AddNode("CLOUD_LAYER");
+                cloud.AddValue("name", "GeneratedClouds");
+                cloud.AddValue("type", giant ? "Flat" : "Volumetric");
+                cloud.AddValue("altitude", giant ? "0.017H" : "0.025H");
+                cloud.AddValue("thickness", giant ? "0.064H" : "0.071H");
+                if (body.ocean) cloud.AddValue("morphology", "weather");
+                var field = cloud.AddNode("PROCEDURAL");
+                field.AddValue("coverage", giant ? "0.66" : "0.43");
+                field.AddValue("featureSize", "0.19R");
+                field.AddValue("detailSize", "0.14H");
+                if (giant) field.AddValue("jets", "0.75");
+                cloud.AddNode("MOTION").AddValue("wind", giant ? "55" : "11");
+            }
+
+            var result = new BodyConfig { Body = body.bodyName, Profile = "Automatic", Url = "built-in fallback", Node = root };
+            ParseTyped(result);
+            return result;
+        }
+
+        private static string Format(float number) => number.ToString("G9", CultureInfo.InvariantCulture);
+
         /// <summary>
         /// The config in effect for a body: its own override, else the global profile, else the
         /// highest-priority profile that has a config for it. Null when no profile covers the body.
@@ -335,8 +416,10 @@ namespace ReAtmo.Config
                 if (cfg != null) return cfg;
             }
 
-            List<string> available = ProfilesFor(body);
-            return available.Count > 0 ? Get(body, available[0]) : null;
+            if (body != null && byBody.TryGetValue(body, out var available))
+                foreach (string profile in profileOrder)
+                    if (available.TryGetValue(profile, out cfg)) return cfg;
+            return null;
         }
     }
 }

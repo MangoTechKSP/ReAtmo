@@ -123,7 +123,7 @@ float2 WakeAt(float3 position,out float3 shift)
     axis*=rsqrt(max(1e-8,dot(axis,axis)));
     float3 side=motion.xyz-axis*dot(motion.xyz,axis);
     side*=rsqrt(max(1e-5,dot(side,side)));
-    float life=1-smoothstep(1.25,5.7,motion.w);
+    float life=1-smoothstep(2.0,17.8,motion.w);
     float3 l=delta+side*0.68,r=delta-side*0.68;
     float core=0.065+0.037*motion.w;
     float3 swirl=cross(axis,l/(core+dot(l,l))-r/(core+dot(r,r)));
@@ -151,6 +151,7 @@ float TerrainLight(float3 rel, float altitude)
     return 1.0 - (1.0 - smoothstep(0.4, 0.5, edge)) * smoothstep(0.025, 0.22, height - altitude);
 }
 
+float _RV_Weight;
 float4 _RV_Enable;      // x cloud buffers valid, y ground shadow enabled, z shaft strength, w near hair detail
 float4 _RV_Temporal;    // x history reused, y blend, z phase rotation
 float4 _RV_CloudBufferSize; // xy inverse dimensions, z render divisor
@@ -505,6 +506,7 @@ float ResolvedDensity(float3 p, float r, float footprint, float2 fade, bool deta
     body *= 0.36 + 0.64*smoothstep(0.007, 0.14, d);
     float extinction = 1 - 0.29 * sheet + 0.49 * rainDeck + 0.26 * storm - 0.23*middle;
     float density = max(wisps, body) * base * smoothstep(0.18, 0.40, cover) * extinction;
+    if (density <= 0) return 0;
     // Hair only mottles the rim. A strong multiply turns thin cloud into
     // bright and dark columns, which reads as a stretched shaft.
     float hair = HairFilament(p, max(pixelSpan, footprint * 0.22));
@@ -518,6 +520,7 @@ float Density(float3 p, float r, float footprint, float2 fade, bool detailed, fl
     float h = (r - _RV_Shell.x) / (_RV_Shell.y - _RV_Shell.x);
     if (h <= 0 || h >= 1) return 0;
     float2 weather = LayerWeather(p / r, footprint / r);
+    UNITY_BRANCH if (weather.x <= 0.0708) return 0;
     if (_RV_Stream.x > 0.5)
     {
         // Rows of cumulus follow the wind. Gaps between the rows stay open.
@@ -594,6 +597,7 @@ float BroadSolarDensity(float3 p, float r, float footprint)
     float cover = smoothstep(0.18, 0.82, weather.x);
     float top = lerp(0.33, 0.98, smoothstep(0.16, 0.90, weather.y));
     float profile = smoothstep(0.03, 0.16, h) * (1.0 - smoothstep(top * 0.62, top, h));
+    if (profile <= 0 || cover <= 0) return 0;
     float3 q = p * _RV_Noise.x + _RV_Offset.xyz;
     float lod = log2(max(4.0, footprint * _RV_Noise.x * 91.0));
     float broad = tex3Dlod(_RV_ShapeTex, float4(q, lod)).r;
@@ -609,6 +613,7 @@ float Density(float3 p, float r, float footprint, float2 fade, bool detailed, fl
 // A whole ray towards the sun has the same UV. Sample this during the
 // atmosphere integral, in world space, before compositing the clouds.
 sampler2D _RV_ShaftMap;
+float _RV_ShaftResolution;
 void SolarAxes(out float3 right, out float3 up)
 {
     float3 sun = _RA_SunDir.xyz;
@@ -647,7 +652,7 @@ float VolumeGroundShadow(PlanetRay ray, out float graded)
     float muSun = dot(surface, _RA_SunDir.xyz) / radius;
     if (radius >= _RV_Shell.y || muSun <= 0.02) return 1.0;
 
-    float strength=_RV_Light.w*smoothstep(0.02,0.2,muSun) *
+    float strength=_RV_Weight*_RV_Light.w*smoothstep(0.02,0.2,muSun) *
         lerp(1.0,0.55,smoothstep(12,110,ray.surfaceT));
     float cached=0, blend=0;
     if (_RV_Enable.z > 0.01 && radius < _RV_Shell.x)
@@ -715,7 +720,8 @@ float4 SampleCloudBuffers(float2 uv, float surfaceT, out float distance)
         return float4(0.0, 0.0, 0.0, 1.0);
     }
     float4 centre = tex2Dlod(_RV_Buffer0, float4(uv, 0.0, 0.0));
-    if (_RV_CloudBufferSize.z < 1.5) return centre;
+    const float4 clearCloud = float4(0, 0, 0, 1);
+    if (_RV_CloudBufferSize.z < 1.5) return lerp(clearCloud, centre, _RV_Weight);
     // The buffer may round down at odd target sizes. Use its actual texel size,
     // including on paths which do not bind a cloud shadow caster.
     float2 texel = _RV_CloudBufferSize.xy;
@@ -737,7 +743,7 @@ float4 SampleCloudBuffers(float2 uv, float surfaceT, out float distance)
         sum += sideCloud * tapWeight;
         weight += tapWeight;
     }
-    return sum / weight;
+    return lerp(clearCloud, sum / weight, _RV_Weight);
 }
 
 #endif

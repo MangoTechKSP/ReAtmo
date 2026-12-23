@@ -16,9 +16,9 @@ namespace ReAtmo.Atmosphere
         public override string Id { get { return "atmosphere"; } }
         public override int Order { get { return 200; } }
 
-        private IntSetting steps;
+        private IntSetting steps, gpuBudget;
         private FloatSetting exposure;
-        private BoolSetting aurora;
+        private BoolSetting aurora, moonlight, moonShadows, eclipseLighting, oceanSpectrum, oceanReflections, dropletOptics;
         private FloatSetting auroraBrightness;
         private FloatSetting jitter;
         private ChoiceSetting composite;
@@ -26,12 +26,27 @@ namespace ReAtmo.Atmosphere
         private BoolSetting flipCopy;
 
         private Material lutMaterial;
-        private Material material;
+        private Material material, tornadoMaterial, plasmaMaterial, trailMaterial;
+        private FloatSetting reflectedLight;
+        internal readonly PlanetLighting Lighting = new PlanetLighting();
+        internal float ReflectedLightGain => moonlight.Value ? reflectedLight.Value : 0;
+        internal bool MoonShadows => moonShadows.Value;
+        internal bool EclipseLighting => eclipseLighting.Value;
+        private readonly Compat.StockEntryEffects stockEntry = new Compat.StockEntryEffects();
+        private int lastPlasmaFrame = -100;
         private readonly HashSet<CameraKind> reportedEarthCameras = new HashSet<CameraKind>();
 
         public override void DeclareSettings(SettingsBuilder settings)
         {
             steps = settings.Int("steps", 24, 8, 64, 12, 16, 24, 40);
+            gpuBudget = settings.Int("gpuBudget", 100, 50, 100);
+            reflectedLight = settings.Float("reflectedLight", 1f, 0f, 2f);
+            moonlight = settings.Bool("moonlight", true);
+            moonShadows = settings.Bool("moonShadows", false);
+            eclipseLighting = settings.Bool("eclipseLighting", true);
+            oceanSpectrum = settings.Bool("oceanSpectrum", true);
+            oceanReflections = settings.Bool("oceanReflections", true);
+            dropletOptics = settings.Bool("dropletOptics", true);
             exposure = settings.Float("exposure", 10f, 2f, 30f);
             aurora = settings.Bool("aurora",true);
             auroraBrightness = settings.Float("auroraBrightness",1f,0f,2f);
@@ -55,6 +70,9 @@ namespace ReAtmo.Atmosphere
 
         public override void Destroy()
         {
+            stockEntry.Restore();
+            Lighting.Release();
+            lastPlasmaFrame = -100;
             PlanetPasses.SetOceanSpectrum(null);
             PlanetPasses.ReleaseWater();
             DestroyMaterials();
@@ -65,6 +83,9 @@ namespace ReAtmo.Atmosphere
         {
             lutMaterial = ShaderLibrary.CreateMaterial(AtmosphereLuts.ShaderName);
             material = ShaderLibrary.CreateMaterial(PlanetPasses.AtmosphereShader);
+            tornadoMaterial = ShaderLibrary.CreateMaterial(PlanetPasses.TornadoShader);
+            plasmaMaterial = ShaderLibrary.CreateMaterial(PlanetPasses.PlasmaShader);
+            trailMaterial = ShaderLibrary.CreateMaterial(FlightTrailPass.ShaderName);
             PlanetPasses.SetOceanSpectrum(ShaderLibrary.FindCompute("OceanSpectrum"));
         }
 
@@ -72,6 +93,12 @@ namespace ReAtmo.Atmosphere
         {
             if (lutMaterial != null) Object.Destroy(lutMaterial);
             if (material != null) Object.Destroy(material);
+            if (tornadoMaterial != null) Object.Destroy(tornadoMaterial);
+            tornadoMaterial = null;
+            if (plasmaMaterial != null) Object.Destroy(plasmaMaterial);
+            plasmaMaterial = null;
+            if (trailMaterial != null) Object.Destroy(trailMaterial);
+            trailMaterial = null;
             lutMaterial = null;
             material = null;
         }
@@ -82,10 +109,14 @@ namespace ReAtmo.Atmosphere
             bool hdr = cam.allowHDR;
             return new PassSettings
             {
-                Steps = steps.Value,
+                Steps = Mathf.Max(8, Mathf.RoundToInt(steps.Value * gpuBudget.Value * 0.01f)),
+                WorkFraction = gpuBudget.Value * 0.01f,
                 Jitter = jitter.Value,
                 Exposure = exposure.Value,
                 AuroraGain = aurora.Value ? auroraBrightness.Value : 0,
+                DisableOceanSpectrum = !oceanSpectrum.Value,
+                DisableSeaReflections = !oceanReflections.Value,
+                DisableDropletOptics = !dropletOptics.Value,
                 GammaTarget = QualitySettings.activeColorSpace == ColorSpace.Gamma,
                 HdrTarget = hdr,
                 ExactComposite = composite.Value == 0,
@@ -94,6 +125,12 @@ namespace ReAtmo.Atmosphere
                 CloudShadows = true,
                 CloudDetail = true
             };
+        }
+
+        internal void SyncEntry(bool active)
+        {
+            if (!active || !IsRunning || !ReAtmoScene.LocalPassActive || Time.frameCount - lastPlasmaFrame > 1)
+                stockEntry.Restore();
         }
 
         public override void FrameUpdate()
@@ -133,10 +170,24 @@ namespace ReAtmo.Atmosphere
                     cb = rc.Buffer(InjectionPoint.AfterOpaque);
                     PlanetPasses.SetCamera(cb, rc.Camera, s);
                 }
-                PlanetPasses.DrawAtmosphere(cb, material, pv, rc.Camera, s);
-                if(rc.Kind == CameraKind.Local && s.ExactComposite && material.shader.isSupported && pv.Surface.x>0 &&
-                   pv.OceanOrigin.w>0 && pv.UseDepth && pv.ApplyBackground && !ReAtmoScene.FarCameraActive)
+                bool localOcean = (rc.Kind == CameraKind.Local || rc.Kind == CameraKind.LocalFar) &&
+                    pv.Surface.x > 0 && pv.OceanOrigin.w > 0 && pv.UseDepth && material.shader.isSupported;
+                PassSettings current = s;
+                if (localOcean)
+                {
+                    // The approximate atmosphere compositor itself remains
+                    // selectable. A local ocean needs depth and scene color.
+                    current.ExactComposite = true;
                     rc.Hook.ExposeSeabed(pv.OceanOrigin.z);
+                }
+                PlanetPasses.DrawAtmosphere(cb, material, pv, rc.Camera, current, trailMaterial);
+                PlanetPasses.DrawTornado(cb, tornadoMaterial, pv, rc.Camera, current);
+                if (rc.Kind == CameraKind.Local && pv.PlasmaCenter.w > 0 && plasmaMaterial != null && plasmaMaterial.shader.isSupported)
+                {
+                    stockEntry.Suppress();
+                    lastPlasmaFrame = Time.frameCount;
+                    PlanetPasses.DrawPlasma(cb, plasmaMaterial, pv, rc.Camera, s);
+                }
             }
         }
     }

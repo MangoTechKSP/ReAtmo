@@ -20,22 +20,12 @@ namespace ReAtmo.EditorTools
         {
             bool ok = true;
 
-            // The Windows bundle carries both D3D11 and OpenGL Core variants, so the OpenGL path
-            // can be exercised on Windows with the -force-glcore launch argument.
             ok &= Build(BuildTarget.StandaloneWindows64, "reatmo-windows.bundle",
-                new[] { GraphicsDeviceType.Direct3D11, GraphicsDeviceType.OpenGLCore });
-
-            if (BuildPipeline.IsBuildTargetSupported(BuildTargetGroup.Standalone, BuildTarget.StandaloneLinux64))
-                ok &= Build(BuildTarget.StandaloneLinux64, "reatmo-linux.bundle",
-                    new[] { GraphicsDeviceType.OpenGLCore });
-            else
-                Debug.Log("[ReAtmoBuild] Linux build support not installed, skipping reatmo-linux.bundle");
-
-            if (BuildPipeline.IsBuildTargetSupported(BuildTargetGroup.Standalone, BuildTarget.StandaloneOSX))
-                ok &= Build(BuildTarget.StandaloneOSX, "reatmo-macos.bundle",
-                    new[] { GraphicsDeviceType.OpenGLCore, GraphicsDeviceType.Metal });
-            else
-                Debug.Log("[ReAtmoBuild] macOS build support not installed, skipping reatmo-macos.bundle");
+                new[] { GraphicsDeviceType.Direct3D11, GraphicsDeviceType.OpenGLCore, GraphicsDeviceType.Vulkan });
+            ok &= Build(BuildTarget.StandaloneLinux64, "reatmo-linux.bundle",
+                new[] { GraphicsDeviceType.OpenGLCore, GraphicsDeviceType.Vulkan });
+            ok &= Build(BuildTarget.StandaloneOSX, "reatmo-macos.bundle",
+                new[] { GraphicsDeviceType.Metal, GraphicsDeviceType.OpenGLCore });
 
             Debug.Log("[ReAtmoBuild] finished, success=" + ok);
             if (Application.isBatchMode) EditorApplication.Exit(ok ? 0 : 1);
@@ -45,8 +35,24 @@ namespace ReAtmo.EditorTools
         {
             try
             {
+                string output = Path.GetFullPath(Path.Combine(Application.dataPath, "../../build/shaders"));
+                string final = Path.Combine(output, bundleName);
+                // deploy.ps1 copies top-level bundles, so retire unsupported targets here too.
+                if (!BuildPipeline.IsBuildTargetSupported(BuildTargetGroup.Standalone, target))
+                {
+                    File.Delete(final);
+                    Debug.Log("[ReAtmoBuild] missing build support for " + target + ", skipping " + bundleName);
+                    return target != BuildTarget.StandaloneWindows64;
+                }
+
                 PlayerSettings.SetUseDefaultGraphicsAPIs(target, false);
                 PlayerSettings.SetGraphicsAPIs(target, apis);
+                var configured = PlayerSettings.GetGraphicsAPIs(target);
+                foreach (var api in apis)
+                    if (Array.IndexOf(configured, api) < 0)
+                        throw new InvalidOperationException(target + " did not accept " + api);
+                string backends = string.Join("+", Array.ConvertAll(configured, a => a.ToString()));
+                Debug.Log("[ReAtmoBuild] building " + target + " for " + backends);
 
                 var assets = new List<string>();
                 foreach (string guid in AssetDatabase.FindAssets("", new[] { ShaderRoot }))
@@ -64,7 +70,7 @@ namespace ReAtmo.EditorTools
                     return false;
                 }
 
-                string outDir = Path.GetFullPath(Path.Combine(Application.dataPath, "../../build/shaders/" + target));
+                string outDir = Path.Combine(output, target.ToString());
                 Directory.CreateDirectory(outDir);
 
                 var build = new AssetBundleBuild { assetBundleName = bundleName, assetNames = assets.ToArray() };
@@ -81,10 +87,9 @@ namespace ReAtmo.EditorTools
                     return false;
                 }
 
-                string final = Path.GetFullPath(Path.Combine(outDir, "../" + bundleName));
                 File.Copy(built, final, true);
-                Debug.Log("[ReAtmoBuild] built " + bundleName + " (" + assets.Count + " assets, "
-                    + new FileInfo(final).Length + " bytes) for " + string.Join("+", Array.ConvertAll(apis, a => a.ToString())));
+                Debug.Log("[ReAtmoBuild] built " + target + " " + bundleName + " " + backends
+                    + " (" + assets.Count + " assets, " + new FileInfo(final).Length + " bytes)");
                 return true;
             }
             catch (Exception e)

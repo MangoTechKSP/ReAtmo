@@ -6,7 +6,7 @@ float4x4 _RE_Body;
 sampler2D _RE_Waves, _RE_Mirror;
 Texture2D _RE_Ripples, _RE_Sky, _RE_WaterTrail;
 UNITY_DECLARE_TEX2DARRAY(_RE_OceanSpectrum);
-float _RE_SpectralOcean;
+float _RE_SpectralOcean, _RE_SceneReflection;
 
 float2 SpectrumWarp(float2 metres)
 {
@@ -415,12 +415,29 @@ void ApplyEnvironment(FullscreenVaryings i,inout float3 scene,inout float3 lum,i
     float rain=_RE_Weather.x, snow=_RE_Weather.y;
     float4 column=0;
     float2 precipDepth=0;
+    float bowCosine=RainbowCosine(ray.dir,_RW_Parameters.x>0.5 ? 1-_RW_Parameters.z : rain);
+    float bowDepth=0,bowDistance=0;
     if(_RW_Parameters.x>0.5)
     {
         column=SampleStorm(off);
         rain=column.x*(1-_RW_Parameters.z);
         snow=column.x*_RW_Parameters.z;
-        precipDepth=RainDepth(ray,up,surfaceAltitude);
+        precipDepth=RainDepth(ray,up,surfaceAltitude,bowCosine>0,bowDistance);
+        bowDepth=precipDepth.x;
+    }
+    else
+    {
+        UNITY_BRANCH if(bowCosine>0)
+        {
+            // Local weather without a storm chart has a uniform liquid
+            // column up to the default precipitation ceiling.
+            float start,end;
+            if(RainPath(ray,1.7,5,start,end))
+            {
+                bowDepth=(end-start)*rain;
+                bowDistance=(start+end)*0.5;
+            }
+        }
     }
     float wetness=_RW_Parameters.x>0.5 ? column.y : _RE_Surface.y;
     float snowCover=_RW_Parameters.x>0.5 ? column.z : _RE_Surface.z;
@@ -510,7 +527,7 @@ void ApplyEnvironment(FullscreenVaryings i,inout float3 scene,inout float3 lum,i
             float3 reflected=lerp(TargetToLinear(refl),skyLight,max(skyBlur,0.18*(1.0-openSky)));
             float3 overcast=lerp(skyLight,dot(skyLight,float3(0.213,0.715,0.072)).xxx,0.56);
             refl=LinearToTarget(lerp(reflected,overcast*0.58,storm*0.75));
-            if(ray.surfaceT<0.20)
+            UNITY_BRANCH if(_RE_SceneReflection>0.5 && ray.surfaceT<0.20)
             {
                 float2 shift=mul((float3x3)_RE_Clip,n-up).xy;
                 #if UNITY_UV_STARTS_AT_TOP
@@ -554,11 +571,6 @@ void ApplyEnvironment(FullscreenVaryings i,inout float3 scene,inout float3 lum,i
                         bottom=lerp(encoded*encoded*310.0,150.0,smoothstep(0.36,0.48,mapEdge));
                 }
             }
-            if(ray.geometry && waterT<1.5 && ray.sceneT>waterT+0.003 && ray.sceneT<waterT+0.45)
-            {
-                float visibleDepth=max(0,_RA_Radii.x-length(ray.origin+ray.dir*ray.sceneT))*1000;
-                if(visibleDepth>0.2) bottom=lerp(min(bottom,visibleDepth),bottom,smoothstep(0.5,1.5,waterT));
-            }
             // The colour of the bed is visible through short paths. Red is
             // extinguished before blue/green; the deep-water term takes over
             // gradually in the distance and at shallow viewing angles.
@@ -566,9 +578,10 @@ void ApplyEnvironment(FullscreenVaryings i,inout float3 scene,inout float3 lum,i
             float path=bottom/max(0.16,abs(dot(viewInWater,up)));
             float beam=CloudBeam(hit,length(hit));
             float sunlit=(0.065+0.935*sun*(1-storm*0.56))*lerp(0.66,1,beam);
-            float3 deep=TargetToLinear(lerp(float3(0.016,0.107,0.20),float3(0.023,0.157,0.285),crest)*sunlit);
+            float3 deep=TargetToLinear(lerp(float3(0.022,0.117,0.193),float3(0.038,0.163,0.260),crest)*sunlit);
             float3 bed=TargetToLinear(float3(0.41,0.41,0.31)*sunlit);
-            float turbidity=saturate(rain*0.7+storm*0.28);
+            float sediment=(1-smoothstep(4,25,bottom))*0.29;
+            float turbidity=saturate(rain*0.7+storm*0.28+sediment);
             float3 waterBody;
             if(exposed)
                 waterBody=ThroughWater(ray,off,up,viewInWater,scene,deep,bed,path,east,north,sun*beam,turbidity);
@@ -625,53 +638,62 @@ void ApplyEnvironment(FullscreenVaryings i,inout float3 scene,inout float3 lum,i
             }
             float3 whitecap=LinearToTarget((skyLight*0.56+warm*sun*beam*0.44)*(1-0.47*storm)*(1+0.32*froth));
             water=lerp(water,whitecap,foam);
+            if (_RA_Reflected.w > 0)
+            {
+                float moonUp = smoothstep(-0.04,0.26,dot(hitUp,_RA_Reflector.xyz));
+                float glint = WaterSpecular(n,-ray.dir,_RA_Reflector.xyz,roughness*1.16);
+                water += LinearToTarget(_RA_Reflected.rgb * moonUp * (0.008 + glint*0.18*fresnel));
+            }
             water+=sunSpec*(1-0.76*foam)+abs(ripple)*0.14+impact*sun*0.34;
             scene=lerp(scene,max(0,water),sea);
         }
         else if(ray.geometry)
         {
-            // Procedural 16K grid over 256 metres. Interpolate at the
-            // native 15.625 mm pitch instead of allocating a full atlas.
-            // Stationary ground keeps the storm-chart wetness. A fast vessel
-            // sheds that film: marks slide backward along surface velocity.
-            float3 hitKm=ray.dir*ray.sceneT;
-            float craftMask=0;
-            if(_RE_SnowExclusion.w>0)
-                craftMask=1-smoothstep(0.82,1.18,length(hitKm-_RE_SnowExclusion.xyz)/_RE_SnowExclusion.w);
-            float craftSpeed=_RE_SurfaceFlow.w;
-            float movingCraft=craftMask*smoothstep(7,26,craftSpeed);
-            float hold=1-movingCraft*0.72;
-            float3 bodyHit=mul((float3x3)_RE_Body,hitKm*1000)+_RE_Anchor.xyz;
-            float2 filmUV=float2(dot(bodyHit,float3(0.73,0.19,0.66)),dot(bodyHit,float3(-0.41,0.82,0.39)));
-            UNITY_BRANCH if(movingCraft>0.01)
+            UNITY_BRANCH if(wetness>0 || rain>0)
             {
-                float3 slip=mul((float3x3)_RE_Body,-_RE_SurfaceFlow.xyz);
-                filmUV+=float2(dot(slip,float3(0.73,0.19,0.66)),dot(slip,float3(-0.41,0.82,0.39)))
-                    *_RE_Surface.w*0.085*movingCraft;
-            }
-            float film=0.55+0.45*Noise2(filmUV*1.7)+0.22*Noise2(filmUV*float2(0.55,4.8));
-            float beads=smoothstep(0.42,0.86,Noise2(filmUV*6.4+wetness*2.1))*wetness;
-            scene*=1-(wetness*0.16+rain*0.07)*(0.65+0.35*slope)*hold*lerp(0.82,1.08,film);
-            scene=lerp(scene,float3(0.58,0.66,0.72),wetness*0.10*slope*hold);
-            scene=lerp(scene,float3(0.70,0.76,0.82),beads*0.22*hold*(sun+0.18));
-            scene=lerp(scene,float3(0.64,0.71,0.76),impact*0.48*(sun+0.13));
-            UNITY_BRANCH if(wetness>0.01 && slope>0.94 && ray.surfaceT<0.30)
-            {
-                float2 poolUV=plane*0.14;
-                float level=Noise2(poolUV)*0.63+Noise2(poolUV*3.37)*0.24+
-                            Noise2(poolUV*12.6)*0.10+Noise2(plane*64)*0.03*saturate(1-footprint*12);
-                float edge=0.70-wetness*0.23;
-                float wet=smoothstep(edge,edge+0.076,level)*wetness*smoothstep(0.94,0.992,slope)
-                         *(1-smoothstep(0.15,0.3,ray.surfaceT))*hold;
-                scene*=1-wetness*0.16*hold;
-                UNITY_BRANCH if(wet>0.005)
+                // Procedural 16K grid over 256 metres. Interpolate at the
+                // native 15.625 mm pitch instead of allocating a full atlas.
+                // Stationary ground keeps the storm-chart wetness. A fast vessel
+                // sheds that film: marks slide backward along surface velocity.
+                float3 hitKm=ray.dir*ray.sceneT;
+                float craftMask=0;
+                if(_RE_SnowExclusion.w>0)
+                    craftMask=1-smoothstep(0.82,1.18,length(hitKm-_RE_SnowExclusion.xyz)/_RE_SnowExclusion.w);
+                float craftSpeed=_RE_SurfaceFlow.w;
+                float movingCraft=craftMask*smoothstep(7,26,craftSpeed);
+                float hold=1-movingCraft*0.72;
+                float3 bodyHit=mul((float3x3)_RE_Body,hitKm*1000)+_RE_Anchor.xyz;
+                float2 filmUV=float2(dot(bodyHit,float3(0.73,0.19,0.66)),dot(bodyHit,float3(-0.41,0.82,0.39)));
+                UNITY_BRANCH if(movingCraft>0.01)
                 {
-                    float2 drift=(float2(Noise2(plane*4+clock),Noise2(plane*5-clock))-0.5)*rain*0.026;
-                    drift+=wakeSlope*0.28+impactSlope*0.6;
-                    float3 n=normalize(up+east*drift.x+north*drift.y);
-                    float3 r=reflect(ray.dir,n);
-                    float3 mirror=PoolReflection(off*1000+0.045*up,r,float4(lerp(ReflectedSky(r,up,east,north),sky,storm),0)).rgb;
-                    scene=lerp(scene,lerp(scene*0.67,mirror,0.32+fresnel*0.68),wet);
+                    float3 slip=mul((float3x3)_RE_Body,-_RE_SurfaceFlow.xyz);
+                    filmUV+=float2(dot(slip,float3(0.73,0.19,0.66)),dot(slip,float3(-0.41,0.82,0.39)))
+                        *_RE_Surface.w*0.085*movingCraft;
+                }
+                float film=0.55+0.45*Noise2(filmUV*1.7)+0.22*Noise2(filmUV*float2(0.55,4.8));
+                float beads=smoothstep(0.42,0.86,Noise2(filmUV*6.4+wetness*2.1))*wetness;
+                scene*=1-(wetness*0.16+rain*0.07)*(0.65+0.35*slope)*hold*lerp(0.82,1.08,film);
+                scene=lerp(scene,float3(0.58,0.66,0.72),wetness*0.10*slope*hold);
+                scene=lerp(scene,float3(0.70,0.76,0.82),beads*0.22*hold*(sun+0.18));
+                scene=lerp(scene,float3(0.64,0.71,0.76),impact*0.48*(sun+0.13));
+                UNITY_BRANCH if(wetness>0.01 && slope>0.94 && ray.surfaceT<0.30)
+                {
+                    float2 poolUV=plane*0.14;
+                    float level=Noise2(poolUV)*0.63+Noise2(poolUV*3.37)*0.24+
+                                Noise2(poolUV*12.6)*0.10+Noise2(plane*64)*0.03*saturate(1-footprint*12);
+                    float edge=0.70-wetness*0.23;
+                    float wet=smoothstep(edge,edge+0.076,level)*wetness*smoothstep(0.94,0.992,slope)
+                             *(1-smoothstep(0.15,0.3,ray.surfaceT))*hold;
+                    scene*=1-wetness*0.16*hold;
+                    UNITY_BRANCH if(wet>0.005)
+                    {
+                        float2 drift=(float2(Noise2(plane*4+clock),Noise2(plane*5-clock))-0.5)*rain*0.026;
+                        drift+=wakeSlope*0.28+impactSlope*0.6;
+                        float3 n=normalize(up+east*drift.x+north*drift.y);
+                        float3 r=reflect(ray.dir,n);
+                        float3 mirror=PoolReflection(off*1000+0.045*up,r,float4(lerp(ReflectedSky(r,up,east,north),sky,storm),0)).rgb;
+                        scene=lerp(scene,lerp(scene*0.67,mirror,0.32+fresnel*0.68),wet);
+                    }
                 }
             }
             // Composite only onto opaque depth. Parallax owns its displaced
@@ -741,7 +763,8 @@ void ApplyEnvironment(FullscreenVaryings i,inout float3 scene,inout float3 lum,i
     }
     // Same cloud deck, same season, same place: a camera in orbit sees the
     // curtains that the surface cameras resolve as flakes.
-    UNITY_BRANCH if(_RE_Season.y>0.5 && ray.hasSurface)
+    float distant=smoothstep(3.2,14,surfaceAltitude);
+    UNITY_BRANCH if(_RE_Season.y>0.5 && ray.hasSurface && distant>0)
     {
         float3 hit=normalize(ray.origin+ray.dir*ray.surfaceT);
         float3 body=mul((float3x3)_RE_Body,hit);
@@ -751,7 +774,6 @@ void ApplyEnvironment(FullscreenVaryings i,inout float3 scene,inout float3 lum,i
         float deck=smoothstep(0.36,0.70,weather.x);
         float flake=deck*saturate((274.2-kelvin)/7.5);
         float drop=deck*saturate((kelvin-269.5)/6.5);
-        float distant=smoothstep(3.2,14,ray.originRadius-_RA_Radii.x);
         float tau=(flake*0.85+drop*0.28)*distant;
         float veil=1-exp(-tau);
         float3 fall=lerp(float3(0.62,0.66,0.70),float3(0.86,0.90,0.94),flake);
@@ -776,8 +798,7 @@ void ApplyEnvironment(FullscreenVaryings i,inout float3 scene,inout float3 lum,i
             lum+=_RE_Weather.z*float3(0.81,0.88,1)*(0.044*fog+bolt);
         }
     }
-    if(_RE_Air.w>0.5) lum+=RainBow(ray.dir,up,sun,
-        _RW_Parameters.x>0.5 ? precipDepth.x : min(ray.surfaceT,5)*rain);
+    UNITY_BRANCH if(bowCosine>0) lum+=RainBow(i,ray,bowCosine,bowDepth,bowDistance);
 }
 
 // Cheap camera-lens film. Droplets stay on the rim; the centre of the

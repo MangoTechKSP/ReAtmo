@@ -21,7 +21,7 @@ namespace ReAtmo
 
         public void Fill(PlanetView view, Vessel vessel, Vector3d camera, Vector3 air, EngineWind engines)
         {
-            if (vessel != source || view.Time < lastTime || view.Time - lastTime > 3)
+            if (vessel != source || view.Time < lastTime || view.Time - lastTime > 5)
             {
                 Clear();
                 source = vessel;
@@ -68,19 +68,19 @@ namespace ReAtmo
             {
                 int slot=(head+HistoryLength-1-i)%HistoryLength;
                 float age=(float)(view.Time-times[slot]);
-                if(age>5.8f) break;
+                if(age>18f) break;
                 Vector3 center=(Vector3)(toWorld*(positions[slot]-cameraLocal+(Vector3d)winds[slot]*age))*0.001f;
                 // The two vortices descend together, slowing as they diffuse.
                 center-=(Vector3)vessel.upAxis*(radii[slot]*0.49f*(1-Mathf.Exp(-0.44f*age)));
                 Vector3 previous=nodes[used-1];
                 if(used==2 && (age<0.27f || Vector3.Dot(center-plumeStart,plume)<0.004f)) continue;
-                if((center-previous).sqrMagnitude>1.15f*1.15f) break;
+                if((center-previous).sqrMagnitude>3.2f*3.2f) break;
                 motion[used]=(Vector3)(toWorld*(Vector3d)axes[slot]);
                 motion[used].w=age;
-                nodes[used++]=new Vector4(center.x,center.y,center.z,radii[slot]*Mathf.Sqrt(1.25f+age*0.71f));
+                nodes[used++]=new Vector4(center.x,center.y,center.z,radii[slot]*Mathf.Sqrt(1.25f+age*0.39f));
             }
 
-            if(count==0 || view.Time-times[(head+HistoryLength-1)%HistoryLength]>=0.52)
+            if(count==0 || view.Time-times[(head+HistoryLength-1)%HistoryLength]>=Mathf.Lerp(1.6f,0.82f,Mathf.Clamp01(speed/800f)))
             {
                 positions[head]=at;
                 axes[head]=(Vector3)(toBody*(Vector3d)span);
