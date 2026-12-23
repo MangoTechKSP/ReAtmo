@@ -24,7 +24,7 @@ namespace ReAtmo
         readonly StormField stormField=new StormField();
         readonly WheelWeather wheels=new WheelWeather();
         readonly WaterTrail waterTrail=new WaterTrail();
-        BoolSetting jetWind,optics,haze,rainbow,fogBow,evaporation,wetGrip,airWash,shipFoam,lens,tornadoes,reentryPlasma;
+        BoolSetting jetWind,optics,haze,rainbow,moonBow,fogBow,evaporation,wetGrip,airWash,shipFoam,lens,tornadoes,reentryPlasma;
         Vector4 tornado;
         int tornadoFrame = -1;
         double tornadoSampleTime = double.NaN;
@@ -86,6 +86,7 @@ namespace ReAtmo
             optics=b.Bool("optics",true);
             haze=b.Bool("haze",true);
             rainbow=b.Bool("rainbow",true);
+            moonBow=b.Bool("moonBow",true);
             fogBow=b.Bool("fogBow",true);
             evaporation=b.Bool("evaporation",true);
             wetGrip=b.Bool("wetGrip",false);
@@ -370,6 +371,7 @@ namespace ReAtmo
         void PopulateOptics(PlanetView view,CelestialBody body,Vessel craft,Vector3 camera,
             Vector3 up,Vector3 air,float altitude,Vector4 column)
         {
+            view.MoonBow = moonBow.Value && view.ReflectedLight.w > 0.002f;
             if(!optics.Value && !haze.Value && !rainbow.Value && !evaporation.Value && !weather.Value) return;
             float sun=Mathf.SmoothStep(0,1,Mathf.InverseLerp(-0.04f,0.64f,Vector3.Dot(up,view.SunDir)));
             if(climateBody!=body || view.Time<climateTime || view.Time-climateTime>0.9)

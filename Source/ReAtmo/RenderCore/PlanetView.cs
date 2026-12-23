@@ -185,6 +185,7 @@ namespace ReAtmo.RenderCore
         public Texture RainMap;
         public Vector4 RainEast, RainNorth, AirOptics, AirOpticsClimate;
         public float FreezeFraction, Moisture, RadiationFog, GroundKelvin, FogBow;
+        public bool MoonBow;
         // x = sine of the subsolar latitude, y = 1 when snowfall follows the season.
         public Vector4 Season;
         public Vector4 SnowSurface, SnowExclusion;

@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.3.10
+
+- Add optional moonbows in illuminated liquid rain. They use the reflected body's position and brightness, with subdued colour and visibility through the cloud cover.
+
 ## 1.3.9
 
 - Preserve the visible limb of rotated, flattened planets near the edge of the camera view. Use their ellipsoidal bounds for distant atmospheric and thin-cloud draws.

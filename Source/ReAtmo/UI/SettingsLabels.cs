@@ -278,6 +278,8 @@ namespace ReAtmo.UI
                 "Hitzeflimmern, Brechung, Fata Morgana und Sternfunkeln", "Scintillement thermique, réfraction, mirages et scintillation des étoiles", "Ondulación térmica, refracción, espejismos y centelleo estelar", "Tremulação térmica, refração, miragens e cintilação estelar", "Tremolio termico, rifrazione, miraggi e scintillio stellare"),
             ["set_environment_rainbow"] = Text("Rainbow in sunlit precipitation", "阳光照亮雨幕时形成彩虹", "陽光照亮雨幕時形成彩虹", "Радуга в освещённых солнцем осадках", "日差しの中の雨にかかる虹",
                 "Regenbogen bei Sonnenschein und Niederschlag", "Arc-en-ciel dans les précipitations ensoleillées", "Arcoíris en precipitaciones iluminadas por el Sol", "Arco-íris na precipitação iluminada pelo Sol", "Arcobaleno nelle precipitazioni illuminate dal Sole"),
+            ["set_environment_moonBow"] = Text("Moonbows", "月虹", "月虹", "Лунные радуги", "月虹",
+                "Mondregenbögen", "Arcs-en-ciel lunaires", "Arcoíris lunares", "Arcos-íris lunares", "Arcobaleni lunari"),
             ["set_environment_fogBow"] = Text("Fog bows", "雾虹", "霧虹", "Туманные радуги", "白虹",
                 "Nebelbögen", "Arcs de brouillard", "Arcos de niebla", "Arcos de neblina", "Archi di nebbia"),
             ["set_environment_reentryPlasma"] = Text("Reentry plasma", "再入等离子体", "再入電漿", "Плазма при входе в атмосферу", "再突入プラズマ",

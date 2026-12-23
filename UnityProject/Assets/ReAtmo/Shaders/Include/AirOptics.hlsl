@@ -1,6 +1,7 @@
 float4 _RE_Air;      // surface heating, condensation, aerosols, rainbow
 float _RE_RadiationFog;
 float _RE_FogBow;    // gain weighted by the liquid fraction of the fog
+float _RE_MoonBow;
 float4 _RE_Climate;  // time, altitude, evaporated moisture, refraction enabled
 
 bool RainPath(PlanetRay ray,float ceiling,float range,out float start,out float end)
@@ -71,11 +72,12 @@ float RainImpact(float3 hit,float3 normal,float3 up,float time,float rain,float 
 
 // Broad dot-product bounds avoid evaluating the spectrum or looking up
 // the position of the droplets for rays outside the two caustics.
-float RainbowCosine(float3 dir,float rainFraction)
+float RainbowCosine(float3 dir,float rainFraction,bool lunar)
 {
-    UNITY_BRANCH if(_RE_Air.w<=0.5 || rainFraction<=0 || max(_RA_Sun.r,max(_RA_Sun.g,_RA_Sun.b))<=0)
+    UNITY_BRANCH if(rainFraction<=0 || (!lunar && (_RE_Air.w<=0.5 || max(_RA_Sun.r,max(_RA_Sun.g,_RA_Sun.b))<=0)))
         return 0;
-    float cosine=dot(dir,-_RA_SunDir.xyz);
+    float3 source=lunar ? _RA_Reflector.xyz : _RA_SunDir.xyz;
+    float cosine=dot(dir,-source);
     return ((cosine>0.724 && cosine<0.773) || (cosine>0.573 && cosine<0.660)) ? cosine : 0;
 }
 
@@ -120,24 +122,50 @@ float BowVisibility(FullscreenVaryings i,PlanetRay ray,float distance)
     return visibility;
 }
 
-float3 RainBow(FullscreenVaryings i,PlanetRay ray,float cosine,float depth,float distance)
+float LunarRainLight(float3 drop,float radius,float3 source)
+{
+    // Estimate the optical depth through the cached weather deck on the
+    // lunar beam. The solar shaft and terrain maps have a different direction.
+    float transmission=1;
+    UNITY_BRANCH if(_RV_Enable.y>0.5 && radius<_RV_Shell.x)
+    {
+        float innerStart,innerEnd,outerStart,outerEnd;
+        if(RaySphere(drop,source,_RV_Shell.x,innerStart,innerEnd) &&
+           RaySphere(drop,source,_RV_Shell.y,outerStart,outerEnd))
+        {
+            float lengthKm=clamp(outerEnd-innerEnd,0,14);
+            float3 sample=normalize(drop+source*(innerEnd+lengthKm*0.5));
+            float3 layer=mul((float3x3)_RV_WorldToLayer,sample);
+            float cover=LayerCoverage(layer,0.0006+0.12*lengthKm/radius);
+            transmission=exp(-0.26*_RV_Shell.w*lengthKm*cover*cover);
+        }
+    }
+    return transmission;
+}
+
+float3 RainBow(FullscreenVaryings i,PlanetRay ray,float cosine,float depth,float distance,bool lunar)
 {
     UNITY_BRANCH if(depth<=0.013) return 0;
     float3 offset=ray.dir*distance;
     float3 drop=ray.origin+offset;
     float radius=length(drop);
-    float solar=dot(drop,_RA_SunDir.xyz)/radius;
-    float sunlit=PlanetShadow(radius,solar);
-    UNITY_BRANCH if(sunlit<=0) return 0;
-    sunlit*=CloudBeam(drop,radius)*TerrainLight(offset,radius-_RA_Radii.x);
-    UNITY_BRANCH if(sunlit<=0.001) return 0;
+    float3 source=lunar ? _RA_Reflector.xyz : _RA_SunDir.xyz;
+    float elevation=dot(drop,source)/radius;
+    float lit=PlanetShadow(radius,elevation);
+    UNITY_BRANCH if(lit<=0) return 0;
+    UNITY_BRANCH if(lunar) lit*=LunarRainLight(drop,radius,source);
+    else lit*=CloudBeam(drop,radius)*TerrainLight(offset,radius-_RA_Radii.x);
+    UNITY_BRANCH if(lit<=0.001) return 0;
 
     float visibility=BowVisibility(i,ray,distance);
-    float3 direct=_RA_Sun.rgb*TransmittanceToTop(radius,solar)*sunlit;
+    float3 light=lunar ? _RA_Reflected.rgb*smoothstep(0.002,0.014,_RA_Reflected.w) : _RA_Sun.rgb;
+    float3 direct=light*TransmittanceToTop(radius,elevation)*lit;
     float midHeight=length(ray.origin+0.5*offset)-_RA_Radii.x;
     float3 view=exp(-SampleMedium(midHeight).ext*distance);
     float rainLight=0.14*(1-exp(-0.31*depth));
-    return RainbowSpectrum(cosine)*direct*view*(visibility*rainLight);
+    float3 spectrum=RainbowSpectrum(cosine);
+    if(lunar) spectrum=lerp(spectrum,dot(spectrum,float3(0.2126,0.7152,0.0722)),0.74);
+    return spectrum*direct*view*(visibility*rainLight);
 }
 
 float LowLayerPath(float distance,float altitude,float elevation,float radius,float scale)
