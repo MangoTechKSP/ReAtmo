@@ -6,6 +6,9 @@ param(
 
 $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot -Parent
+. (Join-Path $PSScriptRoot 'shader-inputs.ps1')
+$project = Join-Path $root 'UnityProject'
+$sourceHash = Get-ReAtmoShaderSourceHash $project
 $logDir = Join-Path $root "build\logs"
 $log = Join-Path $logDir "unity-shaders.log"
 New-Item -ItemType Directory -Force $logDir, (Join-Path $root "build\shaders") | Out-Null
@@ -16,7 +19,7 @@ foreach ($path in $log,$receipt) {
 
 $unityArgs = @(
     '-batchmode', '-nographics', '-quit',
-    '-projectPath', ('"' + (Join-Path $root 'UnityProject') + '"'),
+    '-projectPath', ('"' + $project + '"'),
     '-executeMethod', 'ReAtmo.EditorTools.BuildBundles.BuildAll',
     '-logFile', ('"' + $log + '"')
 )
@@ -58,8 +61,12 @@ $records = foreach ($line in Get-Content -LiteralPath $log) {
     }
 }
 if ('StandaloneWindows64' -notin @($records.target)) { throw "Missing Windows build record in $log" }
+if ((Get-ReAtmoShaderSourceHash $project) -ne $sourceHash) {
+    throw 'Shader sources changed during the build. Run build-shaders.ps1 again.'
+}
 [ordered]@{
     dev = [bool]$Dev
+    shaderSourceSha256 = $sourceHash
     bundles = @($records)
 } | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $receipt -Encoding UTF8
 exit 0

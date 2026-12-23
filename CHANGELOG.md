@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.3.3
+
+- Reuse volume-cloud draw parameters across the decks of the same planet, including shared data for the front and back of each cloud shell.
+- Check shader source and build-definition fingerprints before packaging, so a release cannot silently use bundles built from older project inputs.
+
 ## 1.3.2
 
 - Add optional fog bows from illuminated near-surface fog, with a broad white band and faint spectral fringes.

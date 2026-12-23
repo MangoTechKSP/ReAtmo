@@ -1,6 +1,7 @@
 # Creates an installable GameData archive from the already built release artifacts.
 $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot -Parent
+. (Join-Path $PSScriptRoot 'shader-inputs.ps1')
 $version = ([xml](Get-Content -Raw (Join-Path $root 'Directory.Build.props'))).Project.PropertyGroup.ReAtmoVersion
 if ($version -notmatch '^\d+\.\d+\.\d+$') { throw 'Invalid release version.' }
 $mod = Join-Path $root 'GameData\ReAtmo'
@@ -23,6 +24,9 @@ if (!(Test-Path -LiteralPath $receipt -PathType Leaf)) { throw 'Run build-shader
 $build = Get-Content -LiteralPath $receipt -Raw | ConvertFrom-Json
 if ($build.dev -ne $false -or 'StandaloneWindows64' -notin @($build.bundles.target)) {
     throw 'Build the release Windows shader bundle before packaging.'
+}
+if ($build.shaderSourceSha256 -ne (Get-ReAtmoShaderSourceHash (Join-Path $root 'UnityProject'))) {
+    throw 'Shader sources differ from the last successful build. Run build-shaders.ps1 before packaging.'
 }
 foreach ($record in $build.bundles) {
     $name = $targets[$record.target]

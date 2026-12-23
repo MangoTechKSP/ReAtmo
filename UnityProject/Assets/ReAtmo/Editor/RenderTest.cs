@@ -93,6 +93,7 @@ namespace ReAtmo.EditorTools
                     TestFlatCloudBounds();
                     FogBowViews();
                 }
+                else if (only == "cloud-decks") CloudDeckViews();
                 else if (only == "cryogenic") CryogenicViews();
                 else if (only == "references") ReferenceViews();
                 else if (only == "water-probes")
@@ -1765,6 +1766,88 @@ namespace ReAtmo.EditorTools
             Debug.Log($"[ReAtmoTest] flat cloud pre-cull matched populated bounds in 384 cases ({visible} visible)");
         }
 
+        private static void CloudDeckViews()
+        {
+            var cam = NewCamera(0.2f, 300000f);
+            cam.fieldOfView = 53;
+            var view = new PlanetView
+            {
+                Name = "Kerbin", RadiusKm = medium.GroundRadius,
+                UnitsToKm = 0.001f, Medium = medium, Luts = luts, ApplyBackground = true,
+                SunDir = new Vector3(0.6f, 0.36f, -0.72f).normalized, Time = 740
+            };
+            var lower = new VolumeCloudLayer
+            {
+                Name = "Lower typed deck", BottomKm = 1.5f, ThicknessKm = 3.5f,
+                Density = 5.5f, ShadowStrength = 0.8f, Shafts = 0.7f,
+                ShapeSizeKm = 4.2f, DetailSizeKm = 0.36f,
+                Flat = new FlatCloudLayer
+                {
+                    AltitudeKm = 3.25f, ThicknessKm = 3.5f, Coverage = 0.98f,
+                    WeatherTypes = true, Seed = 9.4f, Evolution = 0.39f,
+                    BaseFrequency = 4.3f, Tint = new Color(0.89f, 0.95f, 1)
+                }
+            };
+            var upper = new VolumeCloudLayer
+            {
+                Name = "Upper untyped deck", BottomKm = 6, ThicknessKm = 1.7f,
+                Density = 4.1f, ShadowStrength = 0.85f, Shafts = 0.2f, MinTop = 0.52f,
+                ShapeSizeKm = 2.6f, DetailSizeKm = 0.24f,
+                Flat = new FlatCloudLayer
+                {
+                    AltitudeKm = 6.85f, ThicknessKm = 1.7f, Coverage = 0.88f,
+                    Seed = 19.7f, Evolution = 1.72f, BaseFrequency = 7.1f,
+                    Tint = new Color(1, 0.91f, 0.83f)
+                }
+            };
+            bool previousFlare = drawFlare;
+            drawFlare = false;
+            try
+            {
+                void Pair(string name, float altitude, float pitch, float upperBase)
+                {
+                    cam.transform.position = Vector3.up * (altitude * 1000);
+                    cam.transform.rotation = Quaternion.Euler(-pitch, 0, 0);
+                    view.CameraPosKm = Vector3.up * (view.RadiusKm + altitude);
+                    upper.BottomKm = upperBase;
+                    upper.Flat.AltitudeKm = upperBase + upper.ThicknessKm * 0.5f;
+                    upper.Flat.ShellRadiusM = (view.RadiusKm + upper.Flat.AltitudeKm) * 1000;
+                    lower.Flat.ShellRadiusM = (view.RadiusKm + lower.Flat.AltitudeKm) * 1000;
+
+                    view.Volumes.Clear();
+                    Color32[] clear = null;
+                    Render("cloud-decks-" + name + "-clear", cam, view, capture: pixels => clear = pixels);
+                    view.Volumes.Add(lower);
+                    view.Volumes.Add(upper);
+                    foreach (string mode in new[] { "global", "tiled" })
+                    {
+                        Color32[] cloudy = null;
+                        Render("cloud-decks-" + name + "-" + mode, cam, view, capture: pixels => cloudy = pixels);
+                        int changed = 0;
+                        for (int i = 0; i < cloudy.Length; i++)
+                        {
+                            Color32 a = cloudy[i], b = clear[i];
+                            if (Math.Abs(a.r - b.r) + Math.Abs(a.g - b.g) + Math.Abs(a.b - b.b) >= 6) changed++;
+                        }
+                        Debug.Log($"[ReAtmoTest] cloud-decks {name}/{mode}: {changed} pixels differ from clear sky");
+                        if (changed < cloudy.Length / 100)
+                            throw new Exception("Cloud decks did not visibly affect the " + name + "/" + mode + " view");
+                    }
+                }
+
+                Pair("below", 0.2f, 15, 6);
+                Pair("between", 5.5f, -7, 6);
+                Pair("above", 10, -8, 6);
+                Pair("overlap", 5.2f, -5, 4);
+            }
+            finally
+            {
+                drawFlare = previousFlare;
+                lower.Release();
+                upper.Release();
+            }
+        }
+
         private static void FogBowViews()
         {
             var cam = NewCamera(0.2f, 250000f);
@@ -2244,7 +2327,8 @@ namespace ReAtmo.EditorTools
             RenderingPath savedPath = cam.renderingPath;
             bool waterProbe = name.StartsWith("water-probe-", StringComparison.Ordinal);
             bool sequence = name.StartsWith("dynamic-",StringComparison.Ordinal) ||
-                name.StartsWith("profile-",StringComparison.Ordinal) || waterProbe;
+                name.StartsWith("profile-",StringComparison.Ordinal) || waterProbe ||
+                name.StartsWith("cloud-decks-", StringComparison.Ordinal);
             var rt = new RenderTexture(sequence ? 480 : perf ? 1920 : Width,
                 sequence ? 270 : runtimeCloud ? 1200 : perf ? 1080 : Height, 24,
                 hdrCapture ? RenderTextureFormat.ARGBHalf : RenderTextureFormat.ARGB32);
@@ -2285,6 +2369,9 @@ namespace ReAtmo.EditorTools
                             vs.Steps = 48;
                             vs.LightSteps = 3;
                         }
+                        if (name.EndsWith("-tiled", StringComparison.Ordinal) &&
+                            name.StartsWith("cloud-decks-", StringComparison.Ordinal))
+                            vs.WeatherSize = 16384;
                         if (runtimeCloud)
                         {
                             vs.Downscale = 1;
@@ -2352,6 +2439,15 @@ namespace ReAtmo.EditorTools
                         }
                         foreach (VolumeCloudLayer layer in pv.Volumes) VolumeCloudPass.EnsureCoverage(volumeMaterial, layer, pv.Time, Mathf.Min(vs.CoverageSize,4096));
                         bool cloudsDrawn = VolumeCloudPass.Draw(cb, volumeMaterial, pv, cam, s, vs);
+                        if (name.StartsWith("cloud-decks-", StringComparison.Ordinal))
+                        {
+                            if (!cloudsDrawn || pv.ShadowLayer == null || pv.ShaftStrength <= 0f)
+                                throw new Exception("Cloud decks did not record clouds, shadows and shafts");
+                            if (SystemInfo.SupportsRenderTextureFormat(RenderTextureFormat.R8) &&
+                                ((pv.Volumes[0].LocalTile != null) != (vs.WeatherSize == 16384) ||
+                                 pv.Volumes[1].LocalTile != null))
+                                throw new Exception("Cloud decks did not exercise the expected coverage pages");
+                        }
                         if (runtimeCloud && (!cloudsDrawn || !pv.PersistentCloudBuffer || (!warmup && !history.Reused)))
                             throw new Exception("Expected flight cloud history for " + name);
                         if (cloudsDrawn && !pv.HasAtmosphere)
