@@ -212,21 +212,21 @@ namespace ReAtmo
             bool smoke = trailSmoke.Value && !externalTrails;
             bool sharedJets = interaction.Value || (jets && (jetLoads || jetVisuals));
             UpdateEngines(craft, lensEngines || sharedJets || smoke || contrails.Value, sharedJets);
-            if ((smoke || contrails.Value) && engines.Count > 0 && craft.mainBody?.atmosphere == true &&
-                flightTrails.NeedsSample(craft, Planetarium.GetUniversalTime()))
+            bool sampleTrails = (smoke || contrails.Value) && engines.Count > 0 && craft.mainBody?.atmosphere == true;
+            double trailTime = sampleTrails ? Planetarium.GetUniversalTime() : 0;
+            Vector3? trailWind = null;
+            if (sampleTrails && flightTrails.NeedsSample(craft, trailTime))
             {
                 var b = craft.mainBody;
-                double time = Planetarium.GetUniversalTime();
                 Quaternion rotation = b.scaledBody != null ? b.scaledBody.transform.rotation : b.transform.rotation;
                 var local = Quaternion.Inverse(rotation) * (Vector3)craft.upAxis;
-                var assets = PlanetAssetCache.Get(b.bodyName,b.Radius,b.atmosphereDepth);
-                Vector3 drift = LocalWind(assets, Matrix4x4.Rotate(rotation), craft.upAxis, time,
-                    (float)craft.altitude, (float)craft.radarAltitude, b.ocean && craft.terrainAltitude <= 0);
-                float front = Mathf.Sin(local.x * 16.2f + local.z * 6.1f + (float)(time % 64800) * 0.0000969627f);
+                Vector3 drift = VesselWind(craft, rotation, trailTime);
+                trailWind = drift;
+                float front = Mathf.Sin(local.x * 16.2f + local.z * 6.1f + (float)(trailTime % 64800) * 0.0000969627f);
                 float wave = Mathf.Sin(local.z * 11.9f - local.y * 19.6f + local.x * 4.2f);
                 float jetBand = Mathf.Exp(-12 * Mathf.Pow(Mathf.Abs(local.y) - 0.62f, 2));
                 float humidity = Mathf.Clamp(0.71f + 0.16f * front + 0.12f * wave + 0.17f * jetBand, 0.18f, 1.26f);
-                flightTrails.Record(craft, engines, rotation, drift, humidity, time, smoke, contrails.Value);
+                flightTrails.Record(craft, engines, rotation, drift, humidity, trailTime, smoke, contrails.Value);
             }
             if(waveForce.Value && seaReady && Time.frameCount-waveFrame<=1 &&
                craft!=null && craft==floating && craft.Splashed && !craft.packed && craft.loaded &&
@@ -260,10 +260,14 @@ namespace ReAtmo
             Vector3 air=Vector3.zero;
             if(WindField.Enabled && affectVessel.Value)
             {
-                var b=craft.mainBody;
-                var a=PlanetAssetCache.Get(b.bodyName,b.Radius,b.atmosphereDepth);
-                var matrix=Matrix4x4.Rotate(b.scaledBody!=null ? b.scaledBody.transform.rotation : b.transform.rotation);
-                air=LocalWind(a,matrix,craft.upAxis,Planetarium.GetUniversalTime(),(float)craft.altitude,(float)craft.radarAltitude,b.ocean && craft.terrainAltitude<=0);
+                // The trail and the loads use the same craft wind in this physics tick.
+                if (trailWind.HasValue) air = trailWind.Value;
+                else
+                {
+                    var b = craft.mainBody;
+                    Quaternion rotation = b.scaledBody != null ? b.scaledBody.transform.rotation : b.transform.rotation;
+                    air = VesselWind(craft, rotation, Planetarium.GetUniversalTime());
+                }
             }
             simulating=true; previousMode=mode.Value;
             flight.FixedStep(craft,air,mode.Value,airflowPrecision.Value,jets && jetLoads && engines.Count>0 ? engines : null);
@@ -274,6 +278,15 @@ namespace ReAtmo
                 Log.Info("aero "+AirStatus);
             }
 #endif
+        }
+
+        static Vector3 VesselWind(Vessel craft, Quaternion rotation, double time)
+        {
+            if (!WindField.Enabled) return Vector3.zero;
+            var body = craft.mainBody;
+            var assets = PlanetAssetCache.Get(body.bodyName, body.Radius, body.atmosphereDepth);
+            return LocalWind(assets, Matrix4x4.Rotate(rotation), craft.upAxis, time,
+                (float)craft.altitude, (float)craft.radarAltitude, body.ocean && craft.terrainAltitude <= 0);
         }
 
         static bool WithinWakeAltitude(PlanetAssets assets,float altitude)
