@@ -96,6 +96,8 @@ namespace ReAtmo.EditorTools
                 }
                 else if (only == "moonbow") MoonBowViews();
                 else if (only == "ice-pillars") IcePillarViews();
+                else if (only == "ice-halo" || only == "ice-halo-reference")
+                    IceHaloTest.Run(outDir, only == "ice-halo-reference");
                 else if (only == "dynamic-ice-pillars") IcePillarViews(true);
                 else if (only == "scaled-occlusion")
                 {

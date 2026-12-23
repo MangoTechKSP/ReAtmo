@@ -79,6 +79,7 @@ namespace ReAtmo.RenderCore
         internal static readonly int MaskCount = Shader.PropertyToID("_RA_MaskCount");
         internal static readonly int AtmosphereFrame = Shader.PropertyToID("_RA_AtmosphereFrame");
         internal static readonly int SkyExposure = Shader.PropertyToID("_RA_SkyExposure");
+        internal static readonly int IceHalo = Shader.PropertyToID("_RA_IceHalo");
         internal static readonly int DropletOptics = Shader.PropertyToID("_RA_DropletOptics");
         public static readonly int SceneCopy = Shader.PropertyToID("_RA_SceneCopy");
 

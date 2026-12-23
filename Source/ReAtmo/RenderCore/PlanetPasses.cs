@@ -19,6 +19,7 @@ namespace ReAtmo.RenderCore
         public bool HdrTarget;
         public bool DisableOceanSpectrum, DisableSeaReflections;
         public bool DisableDropletOptics, DisableIcePillars;
+        public bool IceHalo;
         /// <summary>Combine through a copy of the scene (accurate) rather than fixed-function blending.</summary>
         public bool ExactComposite;
         public bool FlipRays;
@@ -116,6 +117,7 @@ namespace ReAtmo.RenderCore
             block.SetVector(ShaderIds.SunDir, pv.AtmosphereFrame.MultiplyVector(pv.SunDir).normalized);
             block.SetVector(ShaderIds.Sun, new Vector4(pv.SunColor.r, pv.SunColor.g, pv.SunColor.b, s.Exposure));
             block.SetFloat(ShaderIds.DropletOptics, s.DisableDropletOptics ? 0 : 1);
+            if (s.IceHalo) block.SetFloat(ShaderIds.IceHalo, 1);
             if (pv.ReflectedLight.w > 0)
             {
                 Vector3 reflector = pv.AtmosphereFrame.MultiplyVector(pv.ReflectorDirection).normalized;

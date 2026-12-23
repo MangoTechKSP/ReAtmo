@@ -421,7 +421,7 @@ namespace ReAtmo.RenderCore
             MaterialPropertyBlock block = PlanetPasses.block;
             PlanetPasses.FillCommon(pv, cam, s);
             pv.PersistentCloudBuffer = vs.History != null && scratch.Count == 1 && scale >= 2
-                && vs.History.Begin(pv,cam,scratch[0],width,height,block);
+                && vs.History.Begin(pv,cam,scratch[0],width,height,block,s.IceHalo && scratch[0].Flat.Cirrus);
             if (pv.PersistentCloudBuffer)
             {
                 targets[0]=vs.History.Light;

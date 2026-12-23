@@ -226,6 +226,8 @@ namespace ReAtmo.UI
                 "Glorien und Eiskristalloptik", "Gloires et optique des cristaux de glace", "Glorias y efectos ópticos del hielo", "Glórias e efeitos ópticos do gelo", "Glorie ed effetti ottici del ghiaccio"),
             ["set_atmosphere_icePillars"] = Text("Sun and moon light pillars", "日月冰晶光柱", "日月冰晶光柱", "Световые столбы Солнца и Луны", "太陽柱と月光柱",
                 "Sonnen- und Mondlichtsäulen", "Piliers solaires et lunaires", "Pilares solares y lunares", "Pilares solares e lunares", "Pilastri solari e lunari"),
+            ["set_atmosphere_iceHalo"] = Text("22° Sun and Moon halos", "22° 日晕与月晕", "22° 日暈與月暈", "Гало 22° вокруг Солнца и Луны", "太陽と月の22°ハロ",
+                "22°-Halos um Sonne und Mond", "Halos de 22° du Soleil et de la Lune", "Halos de 22° del Sol y la Luna", "Halos de 22° do Sol e da Lua", "Aloni di 22° del Sole e della Luna"),
             ["set_atmosphere_eclipseLighting"] = Text("Eclipse lighting", "日食光照", "日食光照", "Освещение во время затмений", "日食時の照明",
                 "Beleuchtung bei Finsternissen", "Éclairage pendant les éclipses", "Iluminación durante eclipses", "Iluminação durante eclipses", "Illuminazione durante le eclissi"),
             ["set_atmosphere_gpuBudget"] = Text("Render budget (%)", "渲染预算 (%)", "算圖預算 (%)", "Бюджет отрисовки (%)", "描画予算 (%)",
