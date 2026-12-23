@@ -1,6 +1,7 @@
 #pragma kernel Initialise
 #pragma kernel Advance
 #pragma kernel SampleFlow
+#pragma kernel SampleFlowPacked
 
 // D2Q9, direction-major buffers for coalesced access. Each outgoing link
 // has exactly one writer, including bounce-back links at moving boundaries.
@@ -66,15 +67,8 @@ float3 Kernel(float d)
     return float3(0.5*(0.5-d)*(0.5-d),0.75-d*d,0.5*(0.5+d)*(0.5+d));
 }
 
-[numthreads(64,1,1)]
-void SampleFlow(uint3 tid:SV_DispatchThreadID)
+void WriteProbe(int i)
 {
-    int i=tid.x;
-    if(i>=Count)
-    {
-        if(Paint && i<Count+CellCount) Results[i]=Field[i-Count];
-        return;
-    }
     float2 p=clamp(Points[i],1,float2(GridWidth-2,GridHeight-2));
     int2 c=round(p);
     float3 wx=Kernel(p.x-c.x),wy=Kernel(p.y-c.y);
@@ -85,4 +79,25 @@ void SampleFlow(uint3 tid:SV_DispatchThreadID)
     v.xyz=v.w<0.01 ? float3(0.35,0,0) : v.xyz/v.w;
     v.z=clamp(v.z,-1,1.5);
     Results[i]=v;
+}
+
+// Existing DLLs expect a complete float4 field record per preview cell.
+[numthreads(64,1,1)]
+void SampleFlow(uint3 tid:SV_DispatchThreadID)
+{
+    int i=tid.x;
+    if(i<Count) WriteProbe(i);
+    else if(Paint && i<Count+CellCount) Results[i]=Field[i-Count];
+}
+
+[numthreads(64,1,1)]
+void SampleFlowPacked(uint3 tid:SV_DispatchThreadID)
+{
+    int i=tid.x;
+    if(i<Count) { WriteProbe(i); return; }
+    // All supported grids contain complete 8x8 workgroups.
+    int cell=(i-Count)*4;
+    if(Paint && cell<CellCount)
+        Results[i]=float4(length(Field[cell].xy),length(Field[cell+1].xy),
+                          length(Field[cell+2].xy),length(Field[cell+3].xy));
 }
