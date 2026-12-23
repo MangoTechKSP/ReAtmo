@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.3.32
+
+- Precompute the small cyclone calendar and seeded inputs. Storm updates during time warp use the same track, intensity, and wind as before without rerunning the daily scan or random draws.
+
 ## 1.3.31
 
 - Use a measured droplet-size scale and Mie backscattering profile for liquid-cloud glories. Both flat and volumetric clouds use a shared small lookup to reproduce color order and source-size softening.
