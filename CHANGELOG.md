@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.3.24
+
+- Filter the Features tab by its localized group and option labels. Typing keeps the focus in the filter, and a hidden airflow preview releases its simulation resources.
+
 ## 1.3.23
 
 - Reuse the global and per-body option lists in the Profiles tab. Keep imported profiles, selections and localized labels current without allocating option lists on every draw.
