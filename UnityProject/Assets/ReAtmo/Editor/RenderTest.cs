@@ -112,7 +112,7 @@ namespace ReAtmo.EditorTools
                 else if (only == "cloud-budget")
                 {
                     TestCloudBudgetFeedback();
-                    GroundViews("runtime-cloud-pressure");
+                    GroundViews("runtime-cloud-pressure-preview");
                 }
                 else if (only == "scaled-scissor") TestScaledScissor();
                 else if (only == "cloud-depth") TestCloudDepth();
@@ -371,7 +371,33 @@ namespace ReAtmo.EditorTools
             budget.Observe(1f / 45, 0);
             if (budget.ObservedFps != 0 || budget.MeanMs != 0)
                 throw new Exception("Cloud feedback was retained after turning off the target");
-            Debug.Log("[ReAtmoTest] cloud budget feedback passed target changes, hitch rejection and Off");
+            budget.Observe(1f / 60, 60);
+            for (int gap = 0; gap < 4; gap++)
+            {
+                budget.Observe(0.9f, 60);
+                budget.Observe(0.9f, 60);
+                budget.Observe(1f / 60, 60);
+            }
+            if (budget.Level != 0 || Mathf.Abs(budget.MeanMs - 1000f / 60) > 0.001f)
+                throw new Exception("Separated long frames affected cloud quality");
+            budget.Observe(float.NaN, 60);
+            budget.Observe(float.PositiveInfinity, 60);
+            if (Mathf.Abs(budget.MeanMs - 1000f / 60) > 0.001f || float.IsNaN(budget.MeanMs))
+                throw new Exception("Invalid frame time affected cloud feedback");
+
+            for (int frame = 0; frame < 5; frame++) budget.Observe(0.36f, 60);
+            if (budget.Level != 1 || budget.MeanMs <= 1000f / 60 || budget.MeanMs > 250f)
+                throw new Exception("Cloud feedback ignored a sustained sub-four-FPS load");
+            for (int frame = 0; frame < 20; frame++) budget.Observe(0.36f, 60);
+            var reduced = new VolumeSettings { Steps = 144, LightSteps = 6 };
+            budget.Apply(ref reduced);
+            if (budget.Level != 3 || reduced.Steps != 56 || reduced.LightSteps != 2)
+                throw new Exception("Cloud feedback did not reach its heavy load floor");
+
+            for (int frame = 0; frame < 1200; frame++) budget.Observe(0.01f, 60);
+            if (budget.Level != 0 || !(budget.MeanMs < 12f))
+                throw new Exception("Cloud quality did not recover after sustained overload");
+            Debug.Log("[ReAtmoTest] cloud budget passed isolated hitches, sustained slow frames, recovery, target changes and Off");
         }
 
         // ------------------------------------------------------------------ orbit: world units of 6 km, like scaled space
@@ -1089,6 +1115,7 @@ namespace ReAtmo.EditorTools
                 Ground("runtime-cloud-top", only, cam, sun, 6800, -48, 80, 28, 60, true, true);
                 Ground("runtime-cloud-grazing", only, cam, sun, 2850, 2, 9, 5, 58, true, true);
                 Ground("runtime-cloud-pressure", only, cam, sun, 2850, 2, 9, 5, 58, true, true);
+                Ground("runtime-cloud-pressure-preview", only, cam, sun, 2850, 2, 9, 5, 58, true, true);
                 // The 600 km test plane has a visible straight edge at grazing angles.
                 ground.SetActive(false);
                 Ground("runtime-cloud-grazing-sky", only, cam, sun, 2850, 2, 9, 5, 58, true, true);
@@ -3725,6 +3752,7 @@ namespace ReAtmo.EditorTools
         private static void Render(string name, Camera cam, PlanetView pv, bool warmup=false, Action<Color32[]> capture=null)
         {
             bool runtimeCloud = name.StartsWith("runtime-cloud-");
+            bool adaptivePreview = name == "runtime-cloud-pressure-preview";
             bool perf=runtimeCloud || name.StartsWith("perf-");
             bool bench=perf || name=="fix-water-clear" || name=="fix-water-below" || name=="zoom-move6" ||
                 name=="zoom-base-raw" || name=="local-blue" || name=="local-rain" || name=="local-jetty" ||
@@ -3745,8 +3773,8 @@ namespace ReAtmo.EditorTools
                 name.StartsWith("moonbow-", StringComparison.Ordinal) ||
                 name.StartsWith("cloud-decks-", StringComparison.Ordinal) ||
                 name.StartsWith("cloud-density-", StringComparison.Ordinal);
-            var rt = new RenderTexture(sequence ? SequenceWidth : perf ? 1920 : Width,
-                sequence ? SequenceHeight : runtimeCloud ? 1200 : perf ? 1080 : Height, 24,
+            var rt = new RenderTexture(adaptivePreview ? 480 : sequence ? SequenceWidth : perf ? 1920 : Width,
+                adaptivePreview ? 300 : sequence ? SequenceHeight : runtimeCloud ? 1200 : perf ? 1080 : Height, 24,
                 hdrCapture ? RenderTextureFormat.ARGBHalf : RenderTextureFormat.ARGB32);
             var cb = new CommandBuffer { name = "ReAtmo test" };
             var flareCb = new CommandBuffer { name = "ReAtmo test flare" };
@@ -3797,11 +3825,16 @@ namespace ReAtmo.EditorTools
                             vs.Steps = 128;
                             vs.LightSteps = 8;
                             vs.StepLength = 12f;
-                            vs.CoverageSize = 4096;
+                            vs.CoverageSize = adaptivePreview ? 512 : 4096;
+                            if (adaptivePreview) vs.WeatherSize = 0;
                             var budget = new CloudFrameBudget();
-                            bool underPressure = name == "runtime-cloud-pressure";
+                            bool underPressure = adaptivePreview || name == "runtime-cloud-pressure";
                             if (underPressure)
-                                for (int i = 0; i < 160; i++) budget.Observe(1f / 30f, 60);
+                            {
+                                float elapsed = adaptivePreview ? 0.36f : 1f / 30f;
+                                int samples = adaptivePreview ? 25 : 160;
+                                for (int i = 0; i < samples; i++) budget.Observe(elapsed, 60);
+                            }
                             CloudStepPlan.Configure(ref vs, pv, cam, false, true, true, budget);
                             int expectedDivisor = underPressure ? 3 : 2;
                             int maxSteps = underPressure ? 80 : 104;
@@ -3943,7 +3976,7 @@ namespace ReAtmo.EditorTools
                         Debug.Log("[ReAtmoTest] storm chart readback OK max precipitation="+peak.x.ToString("F3"));
                     }
                 }
-                if(bench && !warmup && name!="perf-warm")
+                if(bench && !warmup && !adaptivePreview && name!="perf-warm")
                 {
                     // Re-submit a fixed draw list. Exclude baking, encoding, disk and KSP.
                     var probe=new Texture2D(1,1,TextureFormat.RGBA32,false);
