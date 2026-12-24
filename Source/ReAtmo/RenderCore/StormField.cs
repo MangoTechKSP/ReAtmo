@@ -76,6 +76,7 @@ namespace ReAtmo.RenderCore
         // first camera, and before baking for standalone editor callers.
         internal void AdvanceTime(double time, float now)
         {
+            if (time < observedTime) snowIndex=-1;
             if (time < observedTime || (current >= 0 && time - lastTime > MaxTimeJump))
                 Invalidate();
             observedTime = time;
@@ -97,6 +98,7 @@ namespace ReAtmo.RenderCore
             if (layer != activeLayer)
             {
                 Invalidate();
+                ReleaseSnow();
                 activeLayer = layer;
             }
             AdvanceTime(time, now);
@@ -106,6 +108,7 @@ namespace ReAtmo.RenderCore
         {
             if (activeLayer != null || current >= 0 || pending || readable || syncReadable || syncFrame >= 0)
                 Invalidate();
+            ReleaseSnow();
             activeLayer = null;
             observedTime = double.NaN;
             ReleaseSynchronousReadback();
@@ -118,11 +121,88 @@ namespace ReAtmo.RenderCore
             }
         }
 
+        // A body-fixed snow sheet must survive the camera-centred chart moving
+        // or resetting. Two single-channel maps, no readback or screen-size RT.
+        readonly RenderTexture[] snow=new RenderTexture[2];
+        int snowIndex=-1;
+        double snowTime;
+        float nextSnow;
+        internal RenderTexture SnowMap => snowIndex<0 ? null : snow[snowIndex];
+
+        internal void ReleaseSnow()
+        {
+            if(snow[0]==null && snow[1]==null) return;
+            snowIndex=-1;
+            for(int i=0;i<snow.Length;i++)
+            {
+                if(snow[i]!=null) CloudNoise.DestroyTexture(snow[i]);
+                snow[i]=null;
+            }
+        }
+
+        void BakeSnow(CommandBuffer cb,Material material,PlanetView view,VolumeCloudLayer layer)
+        {
+            if(view.SnowSurface.x<=0 || view.Season.y<=0 || layer.Flat.Cirrus)
+            {
+                if(snow[0]!=null) ReleaseSnow();
+                return;
+            }
+            float now=Time.realtimeSinceStartup;
+            double elapsed=view.Time-snowTime;
+            bool valid=snowIndex>=0 && elapsed>=0 && snow[snowIndex]!=null && snow[snowIndex].IsCreated();
+            bool reset=!valid || elapsed>MaxTimeJump;
+            // Share the same map between near and far cameras, including on
+            // pause. Bound real-time work even when the clock is accelerated.
+            if(valid && (elapsed<12 || (Application.isPlaying && now<nextSnow))) return;
+            int next=snowIndex==0 ? 1 : 0;
+            if(snow[next]==null)
+            {
+                int size=view.RadiusKm>1600 ? 512 : 256;
+                var format=SystemInfo.SupportsRenderTextureFormat(RenderTextureFormat.RHalf)
+                    ? RenderTextureFormat.RHalf : RenderTextureFormat.ARGB32;
+                snow[next]=new RenderTexture(size,size,0,format,RenderTextureReadWrite.Linear)
+                {
+                    name="ReAtmo settled snow",wrapMode=TextureWrapMode.Clamp,
+                    filterMode=FilterMode.Trilinear,hideFlags=HideFlags.HideAndDontSave,
+                    useMipMap=true,autoGenerateMips=false
+                };
+            }
+            var target=snow[next];
+            if(!target.IsCreated() && !target.Create()) { ReleaseSnow(); return; }
+            bake.Clear();
+            VolumeCloudPass.FillLayer(bake,view,layer,bakeSettings);
+            bake.SetMatrix("_RW_ToLayer",PlanetPasses.LayerMatrix(view,layer.Flat)*view.WorldToBody.transpose);
+            bake.SetVector("_RW_Centre",new Vector4(0,0,0,view.RadiusKm));
+            bake.SetVector("_RE_Season",view.Season);
+            Vector3 light=view.WorldToBody.MultiplyVector(view.SunDir.normalized);
+            bake.SetVector("_RW_SnowGlobe",new Vector4(light.x,light.y,light.z,target.width));
+            // A new chart has no past observations. Seed only active snowfall,
+            // then integrate precipitation and thaw in simulation seconds.
+            bake.SetVector("_RW_Bake",new Vector4(reset ? 60 : (float)elapsed,0,reset ? 0 : 1,layer.ThicknessKm));
+            if(!reset) bake.SetTexture("_RW_Previous",snow[snowIndex]);
+            cb.SetRenderTarget(target);
+            cb.DrawProcedural(Matrix4x4.identity,material,7,MeshTopology.Triangles,3,1,bake);
+            cb.SetRenderTarget(BuiltinRenderTextureType.CameraTarget);
+            cb.GenerateMips(target);
+            snowIndex=next;
+            snowTime=view.Time;
+            nextSnow=now+0.65f;
+        }
+
+
         public void Bake(CommandBuffer cb, Material material, PlanetView view)
         {
             var layer=view.StormLayer;
             Prepare(layer, view.Time, Time.realtimeSinceStartup);
             if(layer==null || !layer.CoverageReady || !CloudNoise.IsValid || material.passCount<=7) return;
+            BakeSnow(cb,material,view,layer);
+            // The distant precipitation veil already reads the global layer.
+            // Do not move the local chart or schedule readbacks for a map camera.
+            if(view.Season.y>0 && view.Season.z>Mathf.Max(32,layer.BottomKm+layer.ThicknessKm+5))
+            {
+                view.RainMap=null;
+                return;
+            }
             Vector3 eye=view.WorldToBody.MultiplyVector(view.CameraPosKm);
             Vector3 anchor=eye.normalized*view.RadiusKm;
             float displacement = (anchor-centre).sqrMagnitude;
@@ -175,8 +255,12 @@ namespace ReAtmo.RenderCore
                 bake.SetVector("_RE_Season",view.Season);
                 bake.SetVector("_RW_Thermal",new Vector4(view.Terrain!=null?1:0,view.SnowSurface.w,
                     view.GroundKelvin,Mathf.Clamp01(Vector3.Dot(view.SunDir,view.CameraPosKm.normalized))));
+                // Returning from orbit can start a new chart. Seed its cold
+                // ground from the body-fixed cover rather than starting dry.
+                bool seed=reset && SnowMap!=null;
                 bake.SetVector("_RW_Bake",new Vector4(reset ? 0 : Mathf.Clamp((float)(view.Time-lastTime),0f,120f),
-                    view.FreezeFraction,reset ? 0 : 1, layer.ThicknessKm));
+                    view.FreezeFraction,seed ? -1 : reset ? 0 : 1, layer.ThicknessKm));
+                if(seed) bake.SetTexture("_RW_Previous",SnowMap);
                 if(!reset)
                 {
                     bake.SetTexture("_RW_Previous",textures[current]);

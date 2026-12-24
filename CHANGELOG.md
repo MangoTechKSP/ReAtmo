@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.3.87
+
+- Keep settled snow visible through orbital views with a body-fixed seasonal cover map. Match the precipitation field, preserve coastlines and clear stale cover on clock rewinds.
+- Skip local storm chart updates and GPU readbacks at orbital heights. Reuse the same cover for both cameras and seed cold terrain on descent.
+
 ## 1.3.86
 
 - Respect mountain relief along the view and cloud self-shadow rays. Use scaled terrain depth for the nearby main body when available, retaining the existing Mirage surface path and the sea-level fallback.

@@ -175,6 +175,7 @@ namespace ReAtmo
             }
             else flightTrails.Retain(trailSmoke.Value && !externalTrails, contrails.Value);
             if(!run || !weather.Value) { stormField.Clear(); stormOwner=null; }
+            else if(!snowCover.Value) stormField.ReleaseSnow();
             UpdateStormFeedback(run && weather.Value);
             if(!run) wheels.Clear();
             else if(!wetGrip.Value || !weather.Value || !ReAtmoScene.LocalPassActive) wheels.ReleaseGrip();
@@ -768,6 +769,9 @@ namespace ReAtmo
                 pv.CloudLightning=cloudLightning.Value;
                 Vector3 sunBody=pv.WorldToBody.MultiplyVector(pv.SunDir.normalized);
                 pv.Season=new Vector4(sunBody.y,1,alt,0);
+                // A scaled or orbital view exits before the local weather work.
+                pv.SnowSurface=new Vector4(snowCover.Value?1:0,Compat.ConflictDetector.Has("Parallax")?1:0,
+                    body.ocean?1:0,groundHeightKm);
             }
             bool localEffects=alt<=18;
             bool drawOcean=pv.UnitsToKm<=0.001f && body.ocean && body.pqsController!=null && body.pqsController.isActive;
@@ -874,8 +878,6 @@ namespace ReAtmo
                 float surfaceTemperature=groundTemperature>0 ? groundTemperature : (float)body.GetFullTemperature((Vector3d)camera);
                 pv.GroundKelvin=surfaceTemperature;
                 pv.FreezeFraction=Mathf.InverseLerp(275,269,surfaceTemperature);
-                pv.SnowSurface=new Vector4(snowCover.Value?1:0,Compat.ConflictDetector.Has("Parallax")?1:0,
-                    body.ocean?1:0,groundHeightKm);
                 if(craft!=null)
                     pv.SnowExclusion=new Vector4(offset.x,offset.y,offset.z,Mathf.Max(0.001f,craft.vesselSize.magnitude*0.00048f));
                 LocalWeather(pv,up,column,alt,clock);

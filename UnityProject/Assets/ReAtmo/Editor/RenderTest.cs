@@ -145,6 +145,7 @@ namespace ReAtmo.EditorTools
                     DynamicViews("dynamic-cloud");
                 }
                 else if (only == "precip-phase") TestPrecipitationPhase();
+                else if (only == "orbit-snow") TestOrbitSnow();
                 else if (only == "dynamic-trails") OpticalViews(trailsOnly: true);
                 else if (only == "orbital-clouds") OrbitalCloudViews();
                 else if (only == "orbital-lightning") OrbitalCloudViews(null,"-storm");
@@ -309,7 +310,11 @@ namespace ReAtmo.EditorTools
 
         private static Material Mat(string shader)
         {
-            Shader s = bundledShaders==null ? Shader.Find(shader) : Array.Find(bundledShaders, item=>item!=null && item.name==shader);
+            // Test meshes use Unity's own Standard material. Keep every game
+            // shader on the strict bundle-only path during packaged tests.
+            bool fixture = shader=="Standard" || shader=="Hidden/ReAtmo/Test/WindContinuity";
+            Shader s = bundledShaders==null || fixture ? Shader.Find(shader)
+                : Array.Find(bundledShaders, item=>item!=null && item.name==shader);
             if (s == null || !s.isSupported) throw new Exception("Unity shader unavailable: " + shader);
             var m = new Material(s) { hideFlags = HideFlags.HideAndDontSave };
             garbage.Add(m);
@@ -3137,6 +3142,259 @@ namespace ReAtmo.EditorTools
             {
                 RenderTexture.active = previous;
                 UnityEngine.Object.DestroyImmediate(pixels);
+            }
+        }
+
+        // Use a fully developed liquid deck, then remove it. Keeping the
+        // camera and the surface colour fixed isolates settled snow from the
+        // existing orbital precipitation veil and from the local rain chart.
+        private static void TestOrbitSnow()
+        {
+            foreach(bool earth in new[]{false,true})
+            {
+                if(earth)
+                {
+                    luts.Release();
+                    medium=new AtmosphereMedium
+                    {
+                        GroundRadius=6371,Height=125,RayleighScaleHeight=8,MieScaleHeight=1.2f,
+                        RayleighScattering=new Vector3(.0464f,.1085f,.2648f)/8f,
+                        MieScattering=Vector3.one*.013f/1.2f,MieExtinction=Vector3.one*.015f/1.2f,
+                        Absorption=new Vector3(.00975f,.0282f,.0013f)/15,AbsorptionCenter=25,AbsorptionHalfWidth=15
+                    };
+                    luts=new AtmosphereLuts();
+                    luts.Build(lutMaterial,medium);
+                }
+                var cam=NewCamera(.18f,2000000);
+                cam.fieldOfView=35;
+                cam.depthTextureMode=DepthTextureMode.Depth;
+                cam.cullingMask=1<<28;
+                const int size=192;
+                var rt=new RenderTexture(size,size,24,RenderTextureFormat.ARGB32,RenderTextureReadWrite.Linear);
+                cam.targetTexture=rt;
+                var layer=new VolumeCloudLayer
+                {
+                    Flat=new FlatCloudLayer { Coverage=.55f, WindSpeed=0, Evolution=0 },
+                    ThicknessKm=4, Density=48, Erosion=0, MinTop=1, BakedPhase=0,
+                    Coverage=new RenderTexture(128,128,0,RenderTextureFormat.ARGB32,RenderTextureReadWrite.Linear)
+                    { useMipMap=true,autoGenerateMips=true }
+                };
+                layer.Coverage.Create();
+                var view=new PlanetView { Name=earth?"Earth":"Kerbin",RadiusKm=medium.GroundRadius,
+                    Medium=medium,Luts=luts,Storm=new StormField(),StormLayer=layer,
+                    SunDir=Vector3.back,WaterEast=Vector3.right,Time=1000,GroundKelvin=252,FreezeFraction=1 };
+                var land=new Color(.38f,.29f,.16f);
+                var plane=GameObject.CreatePrimitive(PrimitiveType.Cube);
+                garbage.Add(plane);
+                plane.layer=28;
+                var paint=Mat("Standard");
+                paint.color=Color.black;
+                paint.EnableKeyword("_EMISSION");
+                paint.SetColor("_EmissionColor",land);
+                plane.GetComponent<Renderer>().sharedMaterial=paint;
+                var polar=Matrix4x4.Rotate(Quaternion.FromToRotation(Vector3.back,Vector3.up));
+                string prefix="orbit-snow-"+view.Name+"-";
+                Color32[] Capture(string name,bool snow,bool mesh=false,float height=2,bool local=false)
+                {
+                    float altitude=local ? 16 : view.RadiusKm*.32f;
+                    view.CameraPosKm=Vector3.back*(view.RadiusKm+altitude);
+                    view.UnitsToKm=local ? .001f : 6;
+                    view.UseMeshSurface=mesh && !local;
+                    view.UseDepth=mesh;
+                    view.Season=new Vector4(0,1,altitude,0);
+                    view.SnowSurface=new Vector4(snow?1:0,0,1,0);
+                    view.RainMap=null;
+                    plane.SetActive(mesh);
+                    float range=(altitude-height)/view.UnitsToKm;
+                    plane.transform.position=Vector3.forward*range;
+                    plane.transform.localScale=new Vector3(range,range,range*.00005f);
+                    var cb=new CommandBuffer { name="Orbital snow "+name };
+                    try
+                    {
+                        var settings=Settings();
+                        PlanetPasses.SetCamera(cb,cam,settings);
+                        PlanetPasses.DrawAtmosphere(cb,atmoMaterial,view,cam,settings);
+                        cam.AddCommandBuffer(CameraEvent.BeforeForwardAlpha,cb);
+                        cam.Render();
+                        Color32[] result=null;
+                        SaveRT(rt,prefix+name+".png",1,capture:p=>result=p);
+                        return result;
+                    }
+                    finally { cam.RemoveCommandBuffer(CameraEvent.BeforeForwardAlpha,cb); cb.Release(); }
+                }
+                void Compare(string name,Color32[] a,Color32[] b,bool white)
+                {
+                    int changed=0,peak=0;
+                    for(int y=80;y<112;y++)
+                    for(int x=80;x<112;x++)
+                    {
+                        int i=x+y*size;
+                        int delta=b[i].r+b[i].g+b[i].b-a[i].r-a[i].g-a[i].b;
+                        if(delta>12) changed++;
+                        peak=Math.Max(peak,Math.Abs(delta));
+                    }
+                    Debug.Log($"[ReAtmoTest] {prefix}{name} brighter={changed} peak={peak}");
+                    if(white ? changed<32 : peak>3) throw new Exception("Snow control "+prefix+name);
+                }
+                try
+                {
+                    view.WorldToBody=polar;
+                    cam.backgroundColor=land;
+                    Graphics.Blit(Texture2D.blackTexture,layer.Coverage);
+                    var bare=Capture("bare",false);
+                    Compare("clear",bare,Capture("clear",true),false);
+                    Graphics.Blit(Texture2D.whiteTexture,layer.Coverage);
+                    view.Time+=90;
+                    var fall=Capture("fall",true);
+                    Compare("fall",Capture("fall-off",false),fall,true);
+                    Capture("accumulation",true);
+                    var first=view.Storm.SnowMap;
+                    Graphics.Blit(Texture2D.blackTexture,layer.Coverage);
+                    view.Time+=1;
+                    var after=Capture("after",true);
+                    if(first==null || view.Storm.SnowMap!=first) throw new Exception("Snow sheet not reused");
+                    Compare("after",bare,after,true);
+                    cam.backgroundColor=new Color(.01f,.08f,.32f);
+                    var water=Capture("ocean",true);
+                    Compare("ocean",Capture("ocean-off",false),water,false);
+                    cam.backgroundColor=land;
+                    Graphics.Blit(Texture2D.whiteTexture,layer.Coverage);
+                    view.WorldToBody=Matrix4x4.identity;
+                    Compare("warm",Capture("warm-off",false),Capture("warm",true),false);
+                    view.WorldToBody=polar;
+                    Compare("mirage",Capture("mesh-off",false,true),Capture("mesh",true,true),true);
+                    paint.SetColor("_EmissionColor",new Color(.03f,.08f,.22f));
+                    Compare("ridge",Capture("ridge-off",false,true,18),Capture("ridge",true,true,18),true);
+                    paint.SetColor("_EmissionColor",land);
+                    Compare("submerged",Capture("submerged-off",false,true,-2),Capture("submerged",true,true,-2),false);
+                    Compare("foreground",Capture("near-off",false,true,60),Capture("near",true,true,60),false);
+                    Compare("local",Capture("local-off",false,true,2,true),Capture("local",true,true,2,true),true);
+                    Graphics.Blit(Texture2D.blackTexture,layer.Coverage);
+                    view.Time=100;
+                    Compare("rewind",bare,Capture("rewind",true),false);
+                    Capture("disabled",false);
+                    if(view.Storm.SnowMap!=null) throw new Exception("Retained disabled snow sheet");
+                    SnowCoast(cam,view,layer,prefix);
+                }
+                finally
+                {
+                    plane.SetActive(false);
+                    cam.targetTexture=null;
+                    rt.Release();
+                    UnityEngine.Object.DestroyImmediate(rt);
+                    view.Storm.Clear();
+                    layer.Release();
+                }
+            }
+        }
+
+
+        // A synthetic coastline and a tilted polar cap exercise a whole disc,
+        // including the limb. The unit tests above isolate individual pixels.
+        static void SnowCoast(Camera cam,PlanetView view,VolumeCloudLayer layer,string prefix)
+        {
+            var globe=GameObject.CreatePrimitive(PrimitiveType.Sphere);
+            garbage.Add(globe);
+            globe.layer=28;
+            const int size=448;
+            var target=new RenderTexture(size,size,24,RenderTextureFormat.ARGB32,RenderTextureReadWrite.Linear);
+            var before=cam.targetTexture;
+            var ground=Mat("Standard");
+            var map=new Texture2D(512,256,TextureFormat.RGBA32,true);
+            garbage.Add(map);
+            var pixels=new Color32[map.width*map.height];
+            for(int y=0;y<map.height;y++)
+            for(int x=0;x<map.width;x++)
+            {
+                float lon=x*2*Mathf.PI/map.width, lat=(y/(float)map.height-.5f)*Mathf.PI;
+                float a=Mathf.Cos(lat)*Mathf.Cos(lon),b=Mathf.Cos(lat)*Mathf.Sin(lon),c=Mathf.Sin(lat);
+                float h=0,f=1.55f;
+                for(int k=0;k<6;k++,f*=2)
+                    h+=(Mathf.PerlinNoise(5.8f+(a+.6f*c)*f,3.1f+(b-.37f*c)*f)-.49f)/f;
+                pixels[x+y*map.width]=h<-.015f ? Color.Lerp(new Color(.035f,.18f,.35f),new Color(.08f,.36f,.55f),1+8*h)
+                    : Color.Lerp(new Color(.19f,.32f,.11f),new Color(.59f,.47f,.32f),h*6);
+            }
+            map.SetPixels32(pixels);
+            map.Apply();
+            ground.mainTexture=map;
+            var front=new Texture2D(128,128,TextureFormat.RGBA32,false,true);
+            garbage.Add(front);
+            var cover=new Color32[128*128];
+            for(int v=0;v<128;v++)
+            for(int u=0;u<128;u++)
+            {
+                float band=.08f+Mathf.PerlinNoise(u*.077f,v*.083f)+.33f*Mathf.PerlinNoise(u*.21f,v*.27f);
+                cover[u+v*128]=new Color(band,1,1,1);
+            }
+            front.SetPixels32(cover);
+            front.Apply();
+            ground.SetFloat("_Glossiness",.04f);
+            globe.GetComponent<Renderer>().sharedMaterial=ground;
+            var light=NewLight();
+            light.transform.rotation=Quaternion.LookRotation(Vector3.forward);
+            try
+            {
+                view.UnitsToKm=6;
+                view.UseMeshSurface=view.UseDepth=false;
+                view.WorldToBody=Matrix4x4.Rotate(Quaternion.AngleAxis(36,Vector3.right));
+                view.CameraPosKm=Vector3.back*view.RadiusKm*2;
+                globe.transform.position=-view.CameraPosKm/view.UnitsToKm;
+                globe.transform.localScale=Vector3.one*2*view.RadiusKm/view.UnitsToKm;
+                cam.fieldOfView=67;
+                cam.targetTexture=target;
+                cam.backgroundColor=Color.black;
+                view.Storm.Clear();
+                view.Time=500;
+                view.SnowSurface=new Vector4(1,0,1,0);
+                view.RainMap=null;
+                Color32[] Frame(string id,float tilt,bool precipitation)
+                {
+                    view.Season=new Vector4(tilt,1,view.RadiusKm,0);
+                    Graphics.Blit(precipitation ? front : Texture2D.blackTexture,layer.Coverage);
+                    var cb=new CommandBuffer {name="Coast "+id};
+                    try
+                    {
+                        var settings=Settings();
+                        PlanetPasses.SetCamera(cb,cam,settings);
+                        PlanetPasses.DrawAtmosphere(cb,atmoMaterial,view,cam,settings);
+                        if(view.RainMap!=null) throw new Exception("Local storm chart requested from orbit");
+                        cam.AddCommandBuffer(CameraEvent.BeforeForwardAlpha,cb);
+                        cam.Render();
+                        Color32[] data=null;
+                        SaveRT(target,prefix+id+".png",1,capture:p=>data=p);
+                        return data;
+                    }
+                    finally { cam.RemoveCommandBuffer(CameraEvent.BeforeForwardAlpha,cb); cb.Release(); }
+                }
+                var bare=Frame("coast",-.40f,false);
+                view.Time+=90;
+                Frame("storm",-.40f,true);
+                view.Time+=1;
+                var snow=Frame("settled",-.40f,false);
+                for(int k=0;k<3;k++) { view.Time+=100; Frame("spring"+k,.85f,false); }
+                view.Time+=100;
+                var melted=Frame("thaw",.85f,false);
+                int frost=0,thaw=0,leak=0;
+                for(int j=0;j<bare.Length;j++)
+                {
+                    int x=j%size-size/2,y=j/size-size/2;
+                    if(snow[j].r>bare[j].r+12)
+                    {
+                        frost++;
+                        if(x*x+y*y>202*202) leak++;
+                        if(melted[j].r+12<snow[j].r) thaw++;
+                    }
+                }
+                Debug.Log($"[ReAtmoTest] {prefix}coast snow={frost} thaw={thaw} leak={leak}");
+                if(frost<500 || thaw<100 || leak>0) throw new Exception("Snow coast control "+prefix);
+            }
+            finally
+            {
+                light.enabled=false;
+                globe.SetActive(false);
+                cam.targetTexture=before;
+                target.Release();
+                UnityEngine.Object.DestroyImmediate(target);
             }
         }
 

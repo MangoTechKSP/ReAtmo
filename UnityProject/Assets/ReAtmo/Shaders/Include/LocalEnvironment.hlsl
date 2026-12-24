@@ -376,6 +376,53 @@ float IntersectSea(PlanetRay ray,float3 up,float3 east,float3 north,float eye,fl
 
 #include "WaterLight.hlsl"
 
+Texture2D _RE_SnowMap;
+
+// The far sheet belongs to the ground, under the air and the cloud composite.
+// Positive relief identifies mountains even when a shaded slope looks blue.
+// At unresolved coasts use the underlying colour to reject open water.
+void DistantSnow(PlanetRay ray,float3 hit,float localSnow,float blend,inout float3 scene)
+{
+    bool scaled=_RA_Radii.w>0.0011;
+    if(_RA_March.w>0.5 && (!ray.geometry || ray.sceneT>ray.surfaceT+0.001)) return;
+    float3 pointKm=ray.dir*ray.surfaceT;
+    float height=length(ray.origin+pointKm)-_RA_Radii.x;
+    bool hasRelief=scaled && ray.geometry && (_RA_Flags.x>1.5 || _RA_March.w>0.5);
+    float limit=hasRelief ? min(32.0,0.05*_RA_Radii.x) : max(12,0.0025*_RA_Radii.x);
+    if(abs(height)>limit) return;
+    if(_RE_SnowExclusion.w>0 && distance(pointKm,_RE_SnowExclusion.xyz)<_RE_SnowExclusion.w) return;
+    float noon=dot(hit,_RA_SunDir.xyz);
+    if(noon<=-0.04) return;
+    float3 base=TargetToLinear(scene);
+    float land=1;
+    if(_RE_Snow.z>0)
+    {
+        if(!scaled && ray.geometry) land=smoothstep(0.0003,0.0025,height);
+        else if(hasRelief && abs(height)>max(0.035,0.00004*_RA_Radii.x)) land=step(0,height);
+        else
+        {
+            float dry=max(base.r,base.g);
+            land=smoothstep(0.003,0.025,dry)*(1-smoothstep(0.90,1.06,base.b/max(0.001,dry)));
+        }
+    }
+    if(land<=0) return;
+    // The short-range rain lookup clamps its offset to 80 km. Project
+    // the actual receiver here so distant chart edges never smear.
+    if(ray.surfaceT>80 && _RW_Parameters.x>0.5) localSnow=SampleStorm(pointKm).z;
+    float3 body=mul((float3x3)_RE_Body,hit);
+    float angle=ray.surfaceT*_RA_March.z/_RA_Radii.x;
+    float mip=log2(max(1,angle*_RE_Season.w*0.5));
+    float sheet=_RE_SnowMap.SampleLevel(re_linear_clamp_sampler,OctEncode(body),mip).r;
+    float settled=smoothstep(0.015,0.40,max(sheet,localSnow));
+    if(settled<=0) return;
+    float light=saturate(noon);
+    float albedo=dot(base,float3(0.213,0.715,0.072));
+    float relief=lerp(0.67,1.04,saturate(sqrt(max(0,albedo))*1.5));
+    float3 powder=float3(0.90,0.95,1.0)*relief*(0.035+0.91*light);
+    float mask=blend*land*settled*smoothstep(-0.04,0.12,noon);
+    scene=LinearToTarget(lerp(base,max(base,powder),mask*0.89));
+}
+
 void ApplyEnvironment(FullscreenVaryings i,inout float3 scene,inout float3 lum,inout float3 trans,inout float shadow)
 {
     PlanetRay ray=BuildPlanetRay(i);
@@ -449,6 +496,7 @@ void ApplyEnvironment(FullscreenVaryings i,inout float3 scene,inout float3 lum,i
     }
     float wetness=_RW_Parameters.x>0.5 ? column.y : _RE_Surface.y;
     float snowCover=_RW_Parameters.x>0.5 ? column.z : _RE_Surface.z;
+    float snowBlend=_RE_Season.w>0 ? smoothstep(1.5,6.0,ray.surfaceT) : 0;
     float storm=_RW_Parameters.x>0.5
         ? 0.81*(1-exp(-0.21*(precipDepth.x+precipDepth.y)))
         : smoothstep(0.01,0.87,rain+snow);
@@ -713,10 +761,10 @@ void ApplyEnvironment(FullscreenVaryings i,inout float3 scene,inout float3 lum,i
             }
             // Composite only onto opaque depth. Parallax owns its displaced
             // geometry, normal maps and lighting; retain the incoming contrast.
-            UNITY_BRANCH if(_RE_Snow.x>0 && snowCover>0.002 && slope>0.34 && ray.sceneT<=ray.surfaceT+0.001)
+            UNITY_BRANCH if(_RE_Snow.x>0 && snowBlend<1 && snowCover>0.002 && slope>0.34 && ray.sceneT<=ray.surfaceT+0.001)
             {
-                float ground=1;
-                if(_RE_Snow.z>0) ground=smoothstep(0.0003,0.0025,alt);
+                float ground=1-snowBlend;
+                if(_RE_Snow.z>0) ground*=smoothstep(0.0003,0.0025,alt);
                 // Snow stays on a parked hull and on the ground. Fast flight
                 // scours the vessel sphere so cover cannot ride along.
                 if(_RE_SnowExclusion.w>0)
@@ -776,6 +824,9 @@ void ApplyEnvironment(FullscreenVaryings i,inout float3 scene,inout float3 lum,i
             }
         }
     }
+    UNITY_BRANCH if(snowBlend>0 && ray.hasSurface && !waveHit && _RE_Snow.x>0)
+        DistantSnow(ray,normalize(ray.origin+ray.dir*ray.surfaceT),snowCover,snowBlend,scene);
+
     // Same cloud deck, same season, same place: a camera in orbit sees the
     // curtains that the surface cameras resolve as flakes.
     float distant=smoothstep(3.2,14,surfaceAltitude);

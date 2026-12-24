@@ -694,7 +694,12 @@ namespace ReAtmo.RenderCore
                 block.SetVector("_RE_SnowExclusion",pv.SnowExclusion);
                 block.SetVector("_RE_Climate",pv.AirOpticsClimate);
                 block.SetVector("_RE_Weather",pv.Weather);
-                block.SetVector("_RE_Season",pv.Season);
+                Vector4 season=pv.Season;
+                var snowMap=pv.SnowSurface.x>0 && season.y>0 && pv.StormLayer!=null && pv.StormLayer.CoverageReady
+                    ? pv.Storm?.SnowMap : null;
+                season.w=snowMap!=null ? snowMap.width : 0;
+                if(snowMap!=null) block.SetTexture("_RE_SnowMap",snowMap);
+                block.SetVector("_RE_Season",season);
                 block.SetVector("_RE_Surface",pv.Surface);
                 block.SetVector("_RE_CamMotion",pv.CamMotion);
                 block.SetVector("_RE_SurfaceFlow",pv.SurfaceFlow);
