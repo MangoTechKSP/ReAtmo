@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.3.61
+
+- Add independent supersonic bow refraction, blast wave refraction and cloud pressure response switches. Clip the screen sampling to visible bounds and respect opaque depth, foreground cloud transmission and split cameras.
+- Render fuel- and motion-dependent fireballs, drifting smoke and vacuum flashes from paired explosion events. Merge nearby events, bound simultaneous effects to six and yield to Procedural Pyrotechnics when detected.
+- Extend the hot reentry wake from the projected hull, soften its downstream edge, integrate the shock sheath with normalized sample weights and reduce work in the distant tail. Add multi-camera flight, cloud and blast regression sequences.
+
 ## 1.3.60
 
 - Add switchable valley fog for Kerbin and Earth. Integrate the sheltered inversion relative to the basin floor, including steep views from above the local fog layer. Retain independent rain shadows.

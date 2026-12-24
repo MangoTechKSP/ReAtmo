@@ -438,7 +438,9 @@ namespace ReAtmo.RenderCore
             bool glory = CloudGloryLookup.Bind(block, pv, s, pixelAngle);
             pv.PersistentCloudBuffer = vs.History != null && scratch.Count == 1 && scale >= 2
                 && vs.History.Begin(pv,cam,scratch[0],width,height,block,
-                    HistoryOptics(pv, scratch[0].Flat, s, glory));
+                    HistoryOptics(pv, scratch[0].Flat, s, glory) |
+                    (pv.CloudShocks && pv.BowShock.w>0 ? CloudHistoryOptics.Bow : CloudHistoryOptics.None) |
+                    (pv.CloudShocks && pv.PressureGain>0 ? CloudHistoryOptics.Pulse : CloudHistoryOptics.None));
             if (pv.PersistentCloudBuffer)
             {
                 targets[0]=vs.History.Light;
@@ -471,6 +473,27 @@ namespace ReAtmo.RenderCore
                 {
                     prepared = layer;
                     FillLayer(block, pv, layer, vs);
+                    // Restrict extra work to intersecting decks. The same
+                    // property block is reused when switching between layers.
+                    float bow=0,pulse=0;
+                    if(pv.CloudShocks && (pv.BowShock.w>0 || pv.PressureGain>0))
+                    {
+                        float mid=pv.RadiusKm+layer.BottomKm+layer.ThicknessKm*0.5f;
+                        if(pv.BowShock.w>0 && Mathf.Abs((pv.CameraPosKm+(Vector3)pv.BowShock).magnitude-mid)
+                            <layer.ThicknessKm*0.5f+pv.BowFlow.w*18)
+                        {
+                            bow=pv.BowShock.w;
+                            block.SetVector("_RV_BowTip",pv.BowShock);
+                            block.SetVector("_RV_BowFlow",pv.BowFlow);
+                        }
+                        if(pv.PressureGain>0 && Mathf.Abs((pv.CameraPosKm+(Vector3)pv.PressureFront).magnitude-mid)
+                            <layer.ThicknessKm*0.5f+pv.PressureFront.w*1.5f+0.02f)
+                        {
+                            pulse=pv.PressureGain;
+                            block.SetVector("_RV_Front",pv.PressureFront);
+                        }
+                    }
+                    block.SetVector("_RV_Shocks",new Vector4(bow,pulse,pv.BowSlope,0));
                     // One lookup through the nearest overlying deck. Independent
                     // of camera sort order (also works above both layers).
                     VolumeCloudLayer upper = null;

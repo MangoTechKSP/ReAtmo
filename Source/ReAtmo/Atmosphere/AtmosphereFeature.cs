@@ -26,7 +26,8 @@ namespace ReAtmo.Atmosphere
         private BoolSetting flipCopy;
 
         private Material lutMaterial;
-        private Material material, tornadoMaterial, plasmaMaterial, trailMaterial;
+        private Material material, tornadoMaterial, plasmaMaterial, trailMaterial, blastMaterial;
+        private PlanetView vacuumBlasts;
         private FloatSetting reflectedLight;
         internal readonly PlanetLighting Lighting = new PlanetLighting();
         internal float ReflectedLightGain => moonlight.Value ? reflectedLight.Value : 0;
@@ -95,6 +96,7 @@ namespace ReAtmo.Atmosphere
             material = ShaderLibrary.CreateMaterial(PlanetPasses.AtmosphereShader);
             tornadoMaterial = ShaderLibrary.CreateMaterial(PlanetPasses.TornadoShader);
             plasmaMaterial = ShaderLibrary.CreateMaterial(PlanetPasses.PlasmaShader);
+            blastMaterial = ShaderLibrary.CreateMaterial(PlanetPasses.BlastShader);
             trailMaterial = ShaderLibrary.CreateMaterial(FlightTrailPass.ShaderName);
             PlanetPasses.SetOceanSpectrum(ShaderLibrary.FindCompute("OceanSpectrum"));
         }
@@ -107,6 +109,8 @@ namespace ReAtmo.Atmosphere
             tornadoMaterial = null;
             if (plasmaMaterial != null) Object.Destroy(plasmaMaterial);
             plasmaMaterial = null;
+            if (blastMaterial != null) Object.Destroy(blastMaterial);
+            blastMaterial = null;
             if (trailMaterial != null) Object.Destroy(trailMaterial);
             trailMaterial = null;
             lutMaterial = null;
@@ -170,6 +174,25 @@ namespace ReAtmo.Atmosphere
         {
             if (material == null) return;
             List<PlanetView> views = PlanetCollector.For(rc);
+            if (rc.Kind == CameraKind.Local || rc.Kind == CameraKind.LocalFar)
+            {
+                var env = FeatureRegistry.Get<EnvironmentFeature>();
+                PlanetView local = views.Count != 0 ? views[0] : null;
+                if (local != null) local.BlastCount = 0;
+                if (env != null && env.IsRunning && env.Blasts.Active && blastMaterial != null && blastMaterial.shader.isSupported)
+                {
+                    // An airless moon can have no configured atmosphere or collector entry.
+                    if (local == null) local = vacuumBlasts ?? (vacuumBlasts = new PlanetView());
+                    env.Blasts.Fill(local, rc);
+                    if (views.Count == 0 && local.BlastCount != 0)
+                    {
+                        rc.RequireDepth();
+                        var settings = BuildSettings(rc.Camera);
+                        PlanetPasses.DrawBlast(rc.CameraBuffer(InjectionPoint.AfterOpaque, settings),
+                            blastMaterial, local, rc.Camera, settings);
+                    }
+                }
+            }
             if (views.Count == 0) return;
 
             PassSettings s = BuildSettings(rc.Camera);
@@ -181,7 +204,7 @@ namespace ReAtmo.Atmosphere
                 for (int i = 0; i < views.Count; i++)
                 {
                     PlanetView pv = views[i];
-                    if (!pv.HasAtmosphere && (pv.Aurora.Top<=0 || s.AuroraGain<=0)) continue;
+                    if (pv.BlastCount == 0 && !pv.HasAtmosphere && (pv.Aurora.Top<=0 || s.AuroraGain<=0)) continue;
                     if (pv.HasAtmosphere && pv.Name == "Earth" && reportedEarthCameras.Add(rc.Kind))
                     {
                         string depth = pv.UseMeshSurface ? "Mirage surface" : pv.UseDepth ? "camera" : "sphere";
@@ -201,7 +224,10 @@ namespace ReAtmo.Atmosphere
                         current.ExactComposite = true;
                         rc.Hook.ExposeSeabed(pv.OceanOrigin.z);
                     }
-                    PlanetPasses.DrawAtmosphere(cb, material, pv, rc.Camera, current, trailMaterial, ref run);
+                    bool refract = (rc.Kind == CameraKind.Local || rc.Kind == CameraKind.LocalFar) &&
+                        (pv.BowShock.w > 0 || (pv.BlastRefraction && pv.RefractionGain > 0.025f));
+                    PlanetPasses.DrawAtmosphere(cb, material, pv, rc.Camera, current, trailMaterial, ref run,
+                        blastMaterial, refract ? plasmaMaterial : null);
                     PlanetPasses.DrawTornado(cb, tornadoMaterial, pv, rc.Camera, current);
                     if (rc.Kind == CameraKind.Local && pv.PlasmaCenter.w > 0 && plasmaMaterial != null && plasmaMaterial.shader.isSupported)
                     {

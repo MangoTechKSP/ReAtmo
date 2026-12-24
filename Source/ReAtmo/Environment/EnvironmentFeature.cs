@@ -20,12 +20,14 @@ namespace ReAtmo
         readonly FlightTrailHistory flightTrails = new FlightTrailHistory();
         readonly PlasmaHull plasmaHull = new PlasmaHull();
         BoolSetting trailSmoke, contrails;
-        bool externalTrails;
+        bool externalTrails, externalBlasts;
+        BoolSetting explosions,cloudShocks,blastRefraction;
+        internal readonly BlastHistory Blasts = new BlastHistory();
         readonly StormField stormField=new StormField();
         BoolSetting glStormFeedback;
         readonly WheelWeather wheels=new WheelWeather();
         readonly WaterTrail waterTrail=new WaterTrail();
-        BoolSetting jetWind,optics,haze,basinFog,rainbow,moonBow,fogBow,evaporation,wetGrip,airWash,shipFoam,lens,tornadoes,reentryPlasma;
+        BoolSetting jetWind,optics,haze,basinFog,rainbow,moonBow,fogBow,evaporation,wetGrip,airWash,shipFoam,lens,tornadoes,reentryPlasma,bowShock;
         Vector4 tornado;
         int tornadoFrame = -1;
         double tornadoSampleTime = double.NaN;
@@ -102,7 +104,11 @@ namespace ReAtmo
             interaction=b.Bool("interaction",true);
             weather=b.Bool("weather",false);
             tornadoes=b.Bool("tornadoes",true);
+            explosions=b.Bool("explosions",true);
+            cloudShocks=b.Bool("cloudShocks",true);
+            blastRefraction=b.Bool("blastRefraction",true);
             reentryPlasma=b.Bool("reentryPlasma",true);
+            bowShock=b.Bool("bowShock",true);
             trailSmoke=b.Bool("trailSmoke",true);
             contrails=b.Bool("contrails",true);
             snowCover=b.Bool("snowCover",true);
@@ -137,6 +143,7 @@ namespace ReAtmo
         {
             wake.Clear(); audio.Clear(); flight.Clear(); preview.Clear(); patch.Clear(); surface.Clear();
             engines.Clear(); flightTrails.Clear(); stormField.Clear(); wheels.Clear(); waterTrail.Clear();
+            Blasts.Sync(false);
             plasmaHull.Clear();
             owner=climateBody=null; floating=null; seaReady=false; simulating=false; vapour=particles=0;
             motions.Clear();
@@ -152,6 +159,9 @@ namespace ReAtmo
         {
             bool run=active && IsRunning;
             WindField.Enabled=run && wind.Value;
+            // A map or camera switch suspends drawing, not the flight or its event stream.
+            Blasts.Sync(run && explosions.Value && !externalBlasts && HighLogic.LoadedSceneIsFlight &&
+                FlightGlobals.ready);
             if(!run || !FlightGlobals.ready)
             {
                 if (!active || !lensEngines || !FlightGlobals.ready) engines.Clear();
@@ -449,13 +459,16 @@ namespace ReAtmo
         bool externalPlasma;
         public override void Create()
         {
+            externalBlasts = Compat.ConflictDetector.Has("ProceduralPyrotechnics");
             externalPlasma = Compat.ConflictDetector.Has("Firefly");
             externalTrails = Compat.ConflictDetector.Has("RaymarchedPlumeTrails");
         }
 
-        void PopulatePlasma(PlanetView view, Vessel craft, Vector3 camera, PlanetAssets assets, Matrix4x4 bodyToWorld)
+        void PopulatePlasma(PlanetView view, Vessel craft, Vector3 camera, PlanetAssets assets, Matrix4x4 bodyToWorld,
+            ref Vector3? vesselAir)
         {
-            if (!reentryPlasma.Value || externalPlasma || craft == null || craft.isEVA ||
+            bool plasma = reentryPlasma.Value && !externalPlasma;
+            if ((!plasma && !bowShock.Value) || craft == null || craft.isEVA ||
                 craft.ReferenceTransform == null || craft.atmDensity < 1e-7) return;
             Vector3 at = (Vector3)((craft.GetWorldPos3D() - (Vector3d)camera) * 0.001);
             if (at.sqrMagnitude > 1.35f * 1.35f) return;
@@ -463,10 +476,15 @@ namespace ReAtmo
             // independent of the surface forecast sampled at the camera.
             Vector3 air = LocalWind(assets, bodyToWorld, craft.upAxis, view.Time,
                 (float)craft.altitude, (float)craft.radarAltitude, craft.mainBody.ocean && craft.terrainAltitude <= 0);
+            vesselAir = air;
             Vector3 velocity = (Vector3)craft.srf_velocity - air;
             float speed = velocity.magnitude;
-            float mach = speed / Mathf.Max(1f, (float)craft.speedOfSound);
-            if (!(mach > 4.8f && speed > 1450f)) return;
+            float sound = (float)craft.speedOfSound;
+            if (!(sound > 1f)) return;
+            float mach = speed / sound;
+            plasma &= mach > 4.8f && speed > 1450f;
+            float strength = bowShock.Value ? BowShockPass.Strength(mach, speed, (float)craft.atmDensity) : 0;
+            if (!plasma && strength <= 0) return;
             var radius = 0.5f * craft.vesselSize;
             if (plasmaHull.TryFit(craft, out Vector3 hullCenter, out Vector3 hullRadius))
             {
@@ -476,13 +494,23 @@ namespace ReAtmo
             radius.x = Mathf.Clamp(radius.x, 0.65f, 62f);
             radius.y = Mathf.Clamp(radius.y, 0.65f, 62f);
             radius.z = Mathf.Clamp(radius.z, 0.65f, 62f);
-            float heat = PlanetPasses.PlasmaHeat(speed, mach, (float)craft.atmDensity, Mathf.Min(radius.x, Mathf.Min(radius.y, radius.z)));
+            Matrix4x4 frame = Matrix4x4.Rotate(Quaternion.Inverse(craft.ReferenceTransform.rotation));
+            float heat = plasma ? PlanetPasses.PlasmaHeat(speed, mach, (float)craft.atmDensity,
+                Mathf.Min(radius.x, Mathf.Min(radius.y, radius.z))) : 0;
+            if (bowShock.Value)
+            {
+                // Hot gas can refract even when the cold dynamic-pressure estimate is weak.
+                if (heat > 0.014f)
+                    strength = Mathf.Max(strength, heat * Mathf.SmoothStep(0,1,
+                        Mathf.InverseLerp(0.000001f,0.00007f,(float)craft.atmDensity)));
+                if (strength > 0) BowShockPass.Fit(view, at, radius * 0.001f, frame, velocity / speed, mach, strength);
+            }
             if (heat <= 0.014f) return;
             view.PlasmaCenter = new Vector4(at.x, at.y, at.z, heat);
             view.PlasmaWind = velocity / speed;
             view.PlasmaWind.w = Mathf.Clamp(mach, 4.8f, 35f);
             view.PlasmaBounds = radius * 0.001f;
-            view.PlasmaFrame = Matrix4x4.Rotate(Quaternion.Inverse(craft.ReferenceTransform.rotation));
+            view.PlasmaFrame = frame;
         }
 
         static float WrapMetres(double metres)
@@ -693,9 +721,12 @@ namespace ReAtmo
             if (body.bodyName == "Earth") PopulateTornado(pv,body,camera,air,rainy);
             else if (tornadoes.Value && rainy && alt <= 11)
                 PopulateWetFunnel(pv, body, camera, air, a, inv);
-            PopulatePlasma(pv,craft,camera,a,inv);
+            Vector3? vesselAir = null;
+            if (pv.UnitsToKm <= 0.001f) PopulatePlasma(pv,craft,camera,a,inv,ref vesselAir);
             flightTrails.Fill(pv, body, camera, body.scaledBody != null ? body.scaledBody.transform.rotation : body.transform.rotation,
                 trailSmoke.Value && !externalTrails, contrails.Value);
+            pv.CloudShocks=cloudShocks.Value && interaction.Value;
+            pv.BlastRefraction=blastRefraction.Value && explosions.Value;
             bool basins=haze.Value && basinFog.Value && (body.bodyName=="Kerbin" || body.bodyName=="Earth");
             if(alt<9 || (rainy && alt<12) || (basins && alt<=32) || craft!=null) PopulateOptics(pv,body,craft,camera,up,air,alt,column);
             // Always pin the precipitation lattice to this camera, even when
@@ -734,7 +765,7 @@ namespace ReAtmo
             Vector3 offset=craft!=null ? (Vector3)(craft.GetWorldPos3D()-(Vector3d)camera)*0.001f : Vector3.zero;
             if(interaction.Value && craft!=null && offset.sqrMagnitude<225 && WithinWakeAltitude(a,(float)craft.altitude*0.001f))
             {
-                var flow=LocalWind(a,inv,craft.upAxis,pv.Time,(float)craft.altitude,(float)craft.radarAltitude,body.ocean && craft.terrainAltitude<=0);
+                var flow=vesselAir ?? LocalWind(a,inv,craft.upAxis,pv.Time,(float)craft.altitude,(float)craft.radarAltitude,body.ocean && craft.terrainAltitude<=0);
                 wake.Fill(pv,craft,camera,flow,engines);
             }
             else wake.Clear();
