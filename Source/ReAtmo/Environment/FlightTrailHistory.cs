@@ -223,10 +223,20 @@ namespace ReAtmo
         {
             // Ice remains in the spreading wake once the velocity deficit has
             // decayed. Warm smoke rises and entrains surrounding air.
-            float response = ice ? 0.16f : 0.63f;
-            float relax = (1 - Mathf.Exp(-response * age)) / response;
+            float relax, lift;
+            if (ice)
+            {
+                // Match Mathf.Exp's float input and round each decay before use.
+                double halfDecay = Math.Exp((float)(-(double)0.08f * age));
+                relax = (1 - (float)(halfDecay * halfDecay)) / 0.16f;
+                lift = -2.1f * (1 - (float)halfDecay);
+            }
+            else
+            {
+                relax = (1 - Mathf.Exp(-0.63f * age)) / 0.63f;
+                lift = 0.58f * Mathf.Pow(age, 1.12f);
+            }
             Vector3 downwind = knot.Wind * age + knot.Exit * relax;
-            float lift = ice ? -2.1f * (1 - Mathf.Exp(-0.08f * age)) : 0.58f * Mathf.Pow(age, 1.12f);
             radius = (knot.Radius + (ice ? 0.74f * age : 1.25f * Mathf.Sqrt(age))) * 0.001f;
             Vector3d center = knot.Origin + (Vector3d)downwind + knot.Origin.normalized * lift;
             return (Vector3)(rotation * (center - camera)) * 0.001f;

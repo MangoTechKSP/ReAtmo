@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.3.46
+
+- Reuse one exponential evaluation for ice trail relaxation and lift, with the original rounding and segment boundaries.
+
 ## 1.3.45
 
 - Offer opt-in OpenGL storm feedback for nearby weather audio, wet grip, and CPU weather effects. Read the prior chart at low cadence while local weather needs it.
