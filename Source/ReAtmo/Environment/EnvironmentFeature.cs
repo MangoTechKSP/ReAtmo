@@ -22,6 +22,7 @@ namespace ReAtmo
         BoolSetting trailSmoke, contrails;
         bool externalTrails;
         readonly StormField stormField=new StormField();
+        BoolSetting glStormFeedback;
         readonly WheelWeather wheels=new WheelWeather();
         readonly WaterTrail waterTrail=new WaterTrail();
         BoolSetting jetWind,optics,haze,rainbow,moonBow,fogBow,evaporation,wetGrip,airWash,shipFoam,lens,tornadoes,reentryPlasma;
@@ -82,6 +83,7 @@ namespace ReAtmo
         public override void DeclareSettings(SettingsBuilder b)
         {
             wind=b.Bool("wind",true);
+            glStormFeedback=b.Bool("glStormFeedback",false);
             jetWind=b.Bool("jetWind",true);
             optics=b.Bool("optics",true);
             haze=b.Bool("haze",true);
@@ -155,6 +157,7 @@ namespace ReAtmo
             }
             else flightTrails.Retain(trailSmoke.Value && !externalTrails, contrails.Value);
             if(!run || !weather.Value) stormField.Clear();
+            UpdateStormFeedback(run && weather.Value);
             if(!run) wheels.Clear();
             else if(!wetGrip.Value || !weather.Value || !ReAtmoScene.LocalPassActive) wheels.ReleaseGrip();
             if(!run || previousMode!=mode.Value || !FlightGlobals.ready) ReleaseFlight();
@@ -169,6 +172,21 @@ namespace ReAtmo
             }
             else waterTrail.Retain(airWash.Value,shipFoam.Value);
             if(!run) preview.Clear();
+        }
+
+        void UpdateStormFeedback(bool active)
+        {
+            if (!active || !glStormFeedback.Value || !PlatformCaps.IsOpenGL || !ReAtmoScene.LocalPassActive)
+            {
+                stormField.UpdateSynchronousReadback(false, 0);
+                return;
+            }
+
+            CelestialBody body = FlightGlobals.currentMainBody;
+            if (owner != body) stormField.Clear();
+            bool nearWeather = body != null && owner == body &&
+                body.GetAltitude(ReAtmoScene.LocalCamera.transform.position) < 12000;
+            stormField.UpdateSynchronousReadback(nearWeather, nearWeather ? Planetarium.GetUniversalTime() : 0);
         }
 
         internal static Vector3 LocalWind(PlanetAssets assets, Matrix4x4 frame, Vector3 up, double time,

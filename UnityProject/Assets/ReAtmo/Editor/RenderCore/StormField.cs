@@ -1,5 +1,6 @@
 using System;
 using UnityEngine;
+using UnityEngine.Experimental.Rendering;
 using UnityEngine.Rendering;
 
 namespace ReAtmo.RenderCore
@@ -21,8 +22,21 @@ namespace ReAtmo.RenderCore
         double lastTime;
         float deadline;
 
+        const float SyncInterval = 1.5f, SyncMaxAge = 4f;
+        const double SyncMaxTimeJump = 120;
+        const GraphicsFormat SyncFormat = GraphicsFormat.R8G8B8A8_UNorm;
+        RenderTexture staging;
+        Texture2D readback;
+        bool syncDemand, syncReadable, syncFailed;
+        int syncFrame = -1, syncGeneration;
+        Vector3 syncCentre, syncEast, syncNorth;
+        double syncTime, lastSyncTime;
+        float syncRecordedAt, lastSyncRecordedAt, nextSync;
+
         public void Clear()
         {
+            ReleaseSynchronousReadback();
+            syncFailed = false;
             if(current<0 && textures[0]==null && textures[1]==null) return;
             for(int i=0;i<textures.Length;i++)
             {
@@ -106,6 +120,9 @@ namespace ReAtmo.RenderCore
                     sentGeneration=generation;
                     cb.RequestAsyncReadback(textures[current],0,TextureFormat.RGBA32,Complete);
                 }
+                else if (syncDemand)
+                    StageSynchronousReadback(cb, textures[current], centre, east, north, view.Time,
+                        Time.frameCount, Time.realtimeSinceStartup);
                 cb.SetRenderTarget(BuiltinRenderTextureType.CameraTarget);
             }
 
@@ -135,9 +152,128 @@ namespace ReAtmo.RenderCore
             readable=true;
         }
 
+        // Call from the scene update before rendering. Clear the field on a body change,
+        // even if the next camera has not yet populated the new body's weather.
+        public void UpdateSynchronousReadback(bool localDemand, double universalTime)
+        {
+            if (!localDemand && !syncDemand && !syncFailed) return;
+            UpdateSynchronousReadback(localDemand && !SystemInfo.supportsAsyncGPUReadback &&
+                SystemInfo.graphicsDeviceType == GraphicsDeviceType.OpenGLCore,
+                universalTime, Time.frameCount, Time.realtimeSinceStartup);
+        }
+
+        internal void UpdateSynchronousReadback(bool localDemand, double universalTime, int frame, float now)
+        {
+            if (!localDemand)
+            {
+                ReleaseSynchronousReadback();
+                syncFailed = false;
+                return;
+            }
+            if (syncFailed) return;
+            syncDemand = true;
+            if (syncReadable && (universalTime < lastSyncTime || universalTime - lastSyncTime > SyncMaxTimeJump ||
+                now - lastSyncRecordedAt > SyncMaxAge)) syncReadable = false;
+            if (syncFrame < 0 || frame <= syncFrame) return;
+            syncFrame = -1;
+            if (syncGeneration != generation || universalTime < syncTime || universalTime - syncTime > SyncMaxTimeJump ||
+                now - syncRecordedAt > SyncMaxAge || staging == null || !staging.IsCreated()) return;
+
+            RenderTexture previous = RenderTexture.active;
+            string failure = null;
+            try
+            {
+                RenderTexture.active = staging;
+                readback.ReadPixels(new Rect(0, 0, Side, Side), 0, 0, false);
+                readback.GetRawTextureData<Color32>().CopyTo(sample);
+                sampleCentre = syncCentre;
+                sampleEast = syncEast;
+                sampleNorth = syncNorth;
+                lastSyncTime = syncTime;
+                lastSyncRecordedAt = syncRecordedAt;
+                syncReadable = true;
+            }
+            catch (Exception exception)
+            {
+                failure = exception.Message;
+            }
+            finally
+            {
+                RenderTexture.active = previous;
+            }
+            if (failure != null) DisableSynchronousReadback(failure);
+        }
+
+        internal bool StageSynchronousReadback(CommandBuffer cb, RenderTexture source, Vector3 chartCentre,
+            Vector3 chartEast, Vector3 chartNorth, double universalTime, int frame, float now)
+        {
+            if (!syncDemand || syncFailed || syncFrame >= 0 || now < nextSync) return false;
+            if (staging == null)
+            {
+                try
+                {
+                    if (!SystemInfo.IsFormatSupported(SyncFormat, FormatUsage.Render) ||
+                        !SystemInfo.IsFormatSupported(SyncFormat, FormatUsage.Sample))
+                        throw new InvalidOperationException("linear RGBA8 is unavailable");
+                    staging = new RenderTexture(new RenderTextureDescriptor(Side, Side)
+                    {
+                        graphicsFormat = SyncFormat, depthBufferBits = 0, msaaSamples = 1,
+                        useMipMap = false, autoGenerateMips = false
+                    }) { name = "ReAtmo storm readback staging", hideFlags = HideFlags.HideAndDontSave };
+                    readback = new Texture2D(Side, Side, SyncFormat, TextureCreationFlags.None)
+                        { name = "ReAtmo storm readback pixels", hideFlags = HideFlags.HideAndDontSave };
+                    if (!staging.Create() || staging.graphicsFormat != SyncFormat || readback.graphicsFormat != SyncFormat)
+                        throw new InvalidOperationException("could not match linear RGBA8 readback formats");
+                }
+                catch (Exception exception)
+                {
+                    DisableSynchronousReadback(exception.Message);
+                    return false;
+                }
+            }
+
+            if (!staging.IsCreated() && !staging.Create())
+            {
+                DisableSynchronousReadback("could not recreate the staging texture");
+                return false;
+            }
+            cb.Blit(source, staging);
+            syncFrame = frame;
+            syncGeneration = generation;
+            syncCentre = chartCentre;
+            syncEast = chartEast;
+            syncNorth = chartNorth;
+            syncTime = universalTime;
+            syncRecordedAt = now;
+            nextSync = now + SyncInterval;
+            return true;
+        }
+
+        void DisableSynchronousReadback(string reason)
+        {
+            ReleaseSynchronousReadback();
+            syncFailed = true;
+            Debug.LogWarning("[ReAtmo] Synchronous storm readback unavailable: " + reason);
+        }
+
+        void ReleaseSynchronousReadback()
+        {
+            syncDemand = syncReadable = false;
+            syncFrame = -1;
+            nextSync = 0;
+            CloudNoise.DestroyTexture(staging);
+            staging = null;
+            if (readback != null)
+            {
+                if (Application.isPlaying) UnityEngine.Object.Destroy(readback);
+                else UnityEngine.Object.DestroyImmediate(readback);
+                readback = null;
+            }
+        }
+
         public Vector4 Sample(Vector3 point)
         {
-            if(!readable) return Vector4.zero;
+            if(!readable && !syncReadable) return Vector4.zero;
             Vector3 rel=point-sampleCentre;
             float u=(Vector3.Dot(rel,sampleEast)/Span+0.5f)*Side-0.5f;
             float v=(Vector3.Dot(rel,sampleNorth)/Span+0.5f)*Side-0.5f;

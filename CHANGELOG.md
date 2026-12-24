@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.3.45
+
+- Offer opt-in OpenGL storm feedback for nearby weather audio, wet grip, and CPU weather effects. Read the prior chart at low cadence while local weather needs it.
+
 ## 1.3.44
 
 - Allow search words in any order in feature labels. Reuse localized label matches while the search stays the same.
