@@ -1,4 +1,5 @@
 float4 _RE_Season;
+float4 _RW_SnowGlobe; // body-space sunlight, snow sheet width (zero for local weather)
 float4x4 _RW_ToLayer;
 float4 _RW_HeightX, _RW_HeightY, _RW_Thermal;
 float4 _RW_Centre, _RW_Bake, _RW_BakeEast, _RW_BakeNorth, _RW_PreviousEast, _RW_PreviousNorth;
@@ -7,7 +8,18 @@ sampler2D _RW_Previous;
 float4 BakeStorm(FullscreenVaryings i):SV_Target
 {
     float3 plane=(i.uv.x-0.5)*_RW_BakeEast.xyz+(i.uv.y-0.5)*_RW_BakeNorth.xyz;
-    float3 dir=normalize(mul((float3x3)_RW_ToLayer,_RW_Centre.xyz+plane));
+    bool globe=_RW_SnowGlobe.w>0;
+    float3 body=globe ? OctDecode(i.uv) : normalize(_RW_Centre.xyz+plane);
+    float lat=body.y;
+    float seasonal=286-34*lat*lat+18*lat*_RE_Season.x;
+    float prior=0;
+    UNITY_BRANCH if(globe)
+    {
+        if(_RW_Bake.z>0) prior=tex2Dlod(_RW_Previous,float4(i.uv,0,0)).r;
+        // Warm, bare regions need neither the cloud column nor a melt step.
+        if(seasonal>=275 && prior<=0) return 0;
+    }
+    float3 dir=normalize(mul((float3x3)_RW_ToLayer,body));
     float2 weather=LayerWeather(dir,0.55/_RW_Centre.w);
     float cover=weather.x;
     float optical=0;
@@ -31,7 +43,8 @@ float4 BakeStorm(FullscreenVaryings i):SV_Target
         rain *= _RV_Morphology > 1.5 ? 0 : max(convective, rainSheet*0.46);
     }
     float2 accumulated=0;
-    if(_RW_Bake.z>0)
+    if(globe) accumulated.y=prior;
+    else if(_RW_Bake.z>0)
     {
         float2 uv=float2(dot(plane,_RW_PreviousEast.xyz)+_RW_PreviousEast.w,
                         dot(plane,_RW_PreviousNorth.xyz)+_RW_PreviousNorth.w);
@@ -42,9 +55,7 @@ float4 BakeStorm(FullscreenVaryings i):SV_Target
     {
         // Winter follows the hemisphere tilted away from the sun. The same
         // field is what an orbital camera reads, so the snow line moves with the year.
-        float lat=normalize(_RW_Centre.xyz+plane).y;
-        float seasonal=286-34*lat*lat+18*lat*_RE_Season.x;
-        kelvin=lerp(kelvin,seasonal,0.72);
+        kelvin=globe ? seasonal : lerp(kelvin,seasonal,0.72);
     }
     if (_RW_Thermal.x>0)
     {
@@ -56,9 +67,11 @@ float4 BakeStorm(FullscreenVaryings i):SV_Target
         float top=_RV_Shell.y-_RW_Centre.w;
         rain*=1-local*smoothstep(top-0.45,top,terrain);
     }
-    float snow=rain*saturate((275-kelvin)/6);
+    float frozen=saturate((275-kelvin)/6);
+    if(_RW_Bake.z<0) accumulated.y=tex2Dlod(_RW_Previous,float4(OctEncode(body),0,0)).r*frozen;
+    float snow=rain*frozen;
     float liquid=rain-snow;
-    float sun=_RW_Thermal.w;
+    float sun=globe ? saturate(dot(body,_RW_SnowGlobe.xyz)) : _RW_Thermal.w;
     float melt=min(accumulated.y,_RW_Bake.x*(0.002+0.007*sun+0.006*liquid)
         *smoothstep(272.4,277.4,kelvin));
     // Melt becomes surface water. Rain wets the ground; snow leaves a thin
@@ -67,5 +80,6 @@ float4 BakeStorm(FullscreenVaryings i):SV_Target
     float dry=(1-smoothstep(0.015,0.10,falling))*(0.0035+0.016*sun)*smoothstep(273.2,291,kelvin);
     accumulated.x=saturate(accumulated.x+melt+_RW_Bake.x*(liquid*0.034+snow*0.003-dry));
     accumulated.y=saturate(accumulated.y+_RW_Bake.x*snow*0.012-melt);
+    if(globe) return accumulated.y;
     return float4(rain,accumulated,saturate(cloudDepth*0.38));
 }

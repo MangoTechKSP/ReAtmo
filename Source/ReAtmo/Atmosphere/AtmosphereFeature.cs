@@ -217,6 +217,10 @@ namespace ReAtmo.Atmosphere
                     bool localOcean = (rc.Kind == CameraKind.Local || rc.Kind == CameraKind.LocalFar) &&
                         pv.Surface.x > 0 && pv.OceanOrigin.w > 0 && pv.UseDepth && material.shader.isSupported;
                     PassSettings current = s;
+                    // Remote snow needs the underlying land colour, including
+                    // scaled surfaces that have no local depth attachment.
+                    if (pv.SnowSurface.x>0 && pv.StormLayer!=null && pv.StormLayer.CoverageReady)
+                        current.ExactComposite = true;
                     if (localOcean)
                     {
                         // The approximate atmosphere compositor itself remains
