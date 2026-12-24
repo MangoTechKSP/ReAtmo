@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.3.57
+
+- Keep rotated sub-cell vessel parts in the shared CPU and GPU wind-tunnel obstacle mask at every precision level. Existing covered cells and the boundary guard are unchanged.
+
 ## 1.3.56
 
 - Feed the local season to the precipitation chart so winter snow and summer surface water follow the hemisphere.

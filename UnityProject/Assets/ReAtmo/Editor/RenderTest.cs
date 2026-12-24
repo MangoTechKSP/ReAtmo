@@ -2153,6 +2153,10 @@ namespace ReAtmo.EditorTools
                 for(int quality=0; quality<3; quality++)
                 {
                     var grid = new TunnelGrid(quality);
+                    grid.Clear(55,false);
+                    grid.Obstacle(18.5f,12.5f,0.5f,0.5f,22*Mathf.Deg2Rad);
+                    if (Array.IndexOf(grid.solid,1) < 0)
+                        throw new Exception("Rotated small obstacle missing at " + grid.Columns);
                     grid.Clear();
                     float scale = grid.Columns/80f;
                     grid.Obstacle(30*scale,20*scale,16*scale,5*scale,0.08f);
