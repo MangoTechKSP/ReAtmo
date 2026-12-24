@@ -59,6 +59,16 @@ Shader "ReAtmo/Atmosphere/EntryPlasma"
             {
                 PlanetRay view = BuildPlanetRay(input);
                 float sceneLimit = view.surfaceT;
+                float sceneStart = 0, cameraEnd = 1e8;
+                UNITY_BRANCH if (_RP_Time.z + _RP_Time.w > 0)
+                {
+                    // Clip the shell and the wake in eye depth, not range.
+                    float cosine = max(1e-4, -mul(view.worldDir,(float3x3)_RA_CamToWorld).z);
+                    sceneStart = _RP_Time.z / cosine;
+                    if (_RP_Time.w > 0) cameraEnd = _RP_Time.w / cosine;
+                    sceneLimit = min(sceneLimit, cameraEnd);
+                    if (sceneStart >= sceneLimit) discard;
+                }
                 float3 origin = -_RP_Centre.xyz;
                 float3 halfSize = max(_RP_Radii.xyz, 0.0005);
                 float3 inverse = rcp(halfSize);
@@ -76,7 +86,7 @@ Shader "ReAtmo/Atmosphere/EntryPlasma"
                 float tau = 0;
                 UNITY_BRANCH if (HitEllipsoid(localOrigin,localDirection,outerRadius,shell))
                 {
-                    shell = float2(max(shell.x,0), min(shell.y,sceneLimit));
+                    shell = float2(max(shell.x,sceneStart), min(shell.y,sceneLimit));
                     if (HitEllipsoid(localOrigin,localDirection,innerRadius,clear))
                     {
                         Sheath(float2(shell.x,min(shell.y,clear.x)),localOrigin,localDirection,localFlow,
@@ -99,7 +109,7 @@ Shader "ReAtmo/Atmosphere/EntryPlasma"
                 // Clip against both caps and the cylindrical wall before
                 // sampling. Treat parallel rays without dividing by zero.
                 float start = 0;
-                float stop = sceneLimit;
+                float stop = 1e8;
                 float endCap = _RP_Flow.w;
                 if (abs(axialD) > 1e-5)
                 {
@@ -121,6 +131,14 @@ Shader "ReAtmo/Atmosphere/EntryPlasma"
                 }
                 else if (dot(radialO,radialO) > wall*wall) stop = 0;
 
+                // Estimate the full column before encoding portions into the
+                // gamma target. Otherwise two half columns add up brighter
+                // than the same wake seen by one camera at the split.
+                float share = 1;
+                if (stop > start && (sceneStart > start || cameraEnd < stop))
+                    share = clamp((min(stop,cameraEnd)-max(start,sceneStart))/(stop-start),0.02,1);
+                start = max(start,sceneStart);
+                stop = min(stop,sceneLimit);
                 UNITY_BRANCH if (stop > start)
                 {
                     float farWake=saturate((axialO+0.5*(start+stop)*axialD)/endCap);
@@ -156,11 +174,12 @@ Shader "ReAtmo/Atmosphere/EntryPlasma"
                     }
                 }
                 if (tau < 0.001) discard;
+                emission /= share;
                 float3 color = _RA_Flags.w > 0.5 ? emission*1.6 : 1-exp(-emission*1.10);
                 // Keep gamma encoding from turning the last faint samples
                 // into a visible cutoff on the edge of the wake envelope.
-                float edgeFade = smoothstep(0.001,0.041,tau);
-                return float4(LinearToTarget(color)*edgeFade,min(0.58,1.0-exp(-tau))*edgeFade);
+                float edgeFade = smoothstep(0.001,0.041,tau/share);
+                return float4(LinearToTarget(color)*(edgeFade*share),min(0.58,1.0-exp(-tau))*edgeFade);
             }
             ENDCG
         }

@@ -229,10 +229,13 @@ namespace ReAtmo.Atmosphere
                     PlanetPasses.DrawAtmosphere(cb, material, pv, rc.Camera, current, trailMaterial, ref run,
                         blastMaterial, refract ? plasmaMaterial : null);
                     PlanetPasses.DrawTornado(cb, tornadoMaterial, pv, rc.Camera, current);
-                    if (rc.Kind == CameraKind.Local && pv.PlasmaCenter.w > 0 && plasmaMaterial != null && plasmaMaterial.shader.isSupported)
+                    if ((rc.Kind == CameraKind.Local || rc.Kind == CameraKind.LocalFar) && pv.PlasmaCenter.w > 0 && plasmaMaterial != null && plasmaMaterial.shader.isSupported)
                     {
-                        stockEntry.Suppress();
-                        lastPlasmaFrame = Time.frameCount;
+                        if (rc.Kind == CameraKind.Local)
+                        {
+                            stockEntry.Suppress();
+                            lastPlasmaFrame = Time.frameCount;
+                        }
                         PlanetPasses.DrawPlasma(cb, plasmaMaterial, pv, rc.Camera, s);
                     }
                 }
