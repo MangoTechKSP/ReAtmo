@@ -233,7 +233,7 @@ namespace ReAtmo.Clouds
                     targets[targetFps.Value] > 0, budget);
                 CloudStepPlan.ApplyWork(ref current, settings);
                 current.History = temporal.Value && rc.Kind != CameraKind.LocalFar ? history : null;
-                if (view.UseDepth) rc.RequireDepth();
+                if (view.UseDepth || view.UseScaledTerrainDepth) rc.RequireDepth();
                 CommandBuffer cb = rc.CameraBuffer(InjectionPoint.AfterOpaque, settings);
 
                 if (!VolumeCloudPass.Draw(cb, volumeMaterial, view, rc.Camera, settings, current)) continue;

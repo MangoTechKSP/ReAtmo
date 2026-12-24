@@ -98,7 +98,7 @@ float LayerCoverage(float3 dirLayer, float footprint)
 }
 
 sampler2D _RV_Terrain;
-float _RV_TerrainShadows;
+float _RV_TerrainShadows, _RV_TerrainLift;
 float4 _RV_Relief; // height span, floor, peak, cold-air pooling
 float GroundHeight(float encoded)
 {
@@ -160,10 +160,15 @@ float2 TerrainUV(float3 rel)
     return float2(dot(rel, _RV_East.xyz) + _RV_East.w, dot(rel, _RV_North.xyz) + _RV_North.w);
 }
 
-float CloudClearance(float r, float elevation)
+float CloudClearance(float r, float4 ridge)
 {
     float margin = 0.035 + _RV_Relief.x * (0.5 / 255);
-    return smoothstep(margin, margin + 0.18, r - _RA_Radii.x - GroundHeight(elevation));
+    float gap = r - _RA_Radii.x - GroundHeight(ridge.r);
+    float clear = smoothstep(margin, margin + 0.18, gap);
+    // Modulate existing condensate only. Dry air stays clear and the
+    // relief margin still excludes every sample inside a summit.
+    float lift = _RV_TerrainLift*saturate((128.0-ridge.b*255)/127.0);
+    return clear*(1+0.58*lift*(1-smoothstep(.30,2.0,gap)));
 }
 
 // Optical paths use the same survey as the view march. Layers entirely
@@ -174,8 +179,8 @@ float ClearTerrainLightPath(float3 relative, float r)
     float2 uv = TerrainUV(relative);
     float edge = TerrainEdge(uv);
     UNITY_BRANCH if (edge >= 0.5) return 1;
-    float elevation = tex2Dlod(_RV_Terrain, float4(uv,0,0)).r;
-    return lerp(CloudClearance(r, elevation), 1.0, smoothstep(0.39,0.50,edge));
+    float4 ridge = tex2Dlod(_RV_Terrain, float4(uv,0,0));
+    return lerp(CloudClearance(r, ridge), 1.0, smoothstep(0.39,0.50,edge));
 }
 
 // G holds the height of the shadow cast by the local horizon, B the

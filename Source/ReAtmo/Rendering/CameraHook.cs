@@ -21,6 +21,7 @@ namespace ReAtmo.Rendering
         private readonly FrameContext frame = new FrameContext();
         private RenderContext context;
         private bool depthAdded;
+        private bool depthRequested;
 
         public FrameContext Frame { get { return frame; } }
 
@@ -69,6 +70,7 @@ namespace ReAtmo.Rendering
 
         public void RequireDepth()
         {
+            depthRequested = true;
             // Other camera effects can replace the flags after the hook is attached.
             DepthTextureMode mode = Cam.depthTextureMode;
             if ((mode & DepthTextureMode.Depth) != 0) return;
@@ -105,7 +107,17 @@ namespace ReAtmo.Rendering
             restoreFog=false;
         }
         private void OnPostRender() { RestoreOcean(); }
-        private void OnDisable() { RestoreOcean(); }
+        private void OnDisable() { RestoreOcean(); ReleaseScaledDepth(); }
+
+        // A map zoom or returning to local flight can remove the only
+        // consumer of scaled depth. Leave pre-existing depth flags intact.
+        private void ReleaseScaledDepth()
+        {
+            if (!depthAdded || Kind != CameraKind.Scaled || Cam == null ||
+                (OriginalDepthMode & DepthTextureMode.Depth) != 0) return;
+            Cam.depthTextureMode &= ~DepthTextureMode.Depth;
+            depthAdded = false;
+        }
 
         private void OnPreCull()
         {
@@ -113,7 +125,8 @@ namespace ReAtmo.Rendering
             if (Cam == null) return;
 
             foreach (CommandBuffer cb in buffers.Values) cb.Clear();
-            if (!ReAtmoScene.Active || failed) return;
+            if (!ReAtmoScene.Active || failed) { ReleaseScaledDepth(); return; }
+            depthRequested = false;
             ReAtmo.Atmosphere.StockSuppressor.BeforeCamera();
 
             try
@@ -122,6 +135,7 @@ namespace ReAtmo.Rendering
                 if (context == null) context = new RenderContext(this, frame);
                 context.ResetCameraState();
                 FeatureRegistry.Render(context);
+                if (!depthRequested) ReleaseScaledDepth();
             }
             catch (System.Exception e)
             {

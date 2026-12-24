@@ -179,7 +179,7 @@ Shader "ReAtmo/Clouds/Volume"
                 // The corner gather replaces all four scene-depth fields on coarse pixels.
                 // A displaced scaled surface needs the exact depth path, including
                 // its ellipsoid path scale and the below-sea-level mesh exception.
-                bool coarseDepth = _RA_Flags.x > 0.5 && _RV_Light.z > 1.5 && _RA_March.w < 0.5;
+                bool coarseDepth = _RA_Flags.x > 0.5 && _RA_Flags.x < 1.5 && _RV_Light.z > 1.5 && _RA_March.w < 0.5;
                 PlanetRay ray = BuildPlanetRay(i, !coarseDepth);
                 if (BehindBody(ray.worldDir)) discard;
 
@@ -485,7 +485,7 @@ Shader "ReAtmo/Clouds/Volume"
                         {
                             float4 ridge = tex2Dlod(_RV_Terrain, float4(uv,0,0));
                             float blend = 1.0 - smoothstep(0.39,0.50,edge);
-                            float cover = r < _RV_Offset.w ? CloudClearance(r, ridge.r) : 1.0;
+                            float cover = r < _RV_Offset.w ? CloudClearance(r, ridge) : 1.0;
                             if (_RV_TerrainShadows > 0)
                             {
                                 float lee=_RV_Relief.x>0 ? saturate((ridge.b*255-128)/127)*0.63 : ridge.b;
@@ -549,6 +549,10 @@ Shader "ReAtmo/Clouds/Volume"
                             blocker = Density(q, qr, lightSpan, lightFade,
                                 detailed && k == 0 && lightFade.y > 0 && lightSpan*_RV_Noise.y < 0.085, 0.0);
                         }
+                        // Do not let cloud removed inside a ridge keep shading
+                        // neighbouring billows. The terrain shadow remains independent.
+                        UNITY_BRANCH if (blocker > 0 && qr < _RV_Offset.w)
+                            blocker *= ClearTerrainLightPath(relative + _RA_SunDir.xyz * (along + span*0.52), qr);
                         // Estimate the sun-facing density gradient using the two
                         // nearest shadow samples, without extra normal probes.
                         float reliefWeight = _RV_Morphology > 0.5 && _RV_Morphology < 1.5
@@ -572,7 +576,10 @@ Shader "ReAtmo/Clouds/Volume"
                         float coverage=field.x;
                         float ceiling=_RV_Morphology>0 ? 0.28+0.43*smoothstep(0.14,0.87,field.y)+0.28*coverage
                             : lerp(_RV_Noise.w,0.85,coverage);
-                        depth+=min(tail,thickness*1.8)*smoothstep(0.28,0.88,coverage)*
+                        float tailCover = smoothstep(0.28,0.88,coverage);
+                        UNITY_BRANCH if (tailCover > 0 && farR < _RV_Offset.w)
+                            tailCover *= ClearTerrainLightPath(relative + _RA_SunDir.xyz * (along + tail*0.31), farR);
+                        depth+=min(tail,thickness*1.8)*tailCover*
                             smoothstep(0.03,0.19,farHeight)*(1-smoothstep(ceiling*0.55,ceiling,farHeight))*
                             0.41*smoothstep(0.4,1.2,tail)*smoothstep(0.0005,0.004,remaining)*
                             (1-smoothstep(1.55,2.8,depth*sigma));

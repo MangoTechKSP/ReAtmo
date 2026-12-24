@@ -4,7 +4,7 @@ using UnityEngine.Rendering;
 namespace ReAtmo.RenderCore
 {
     [System.Flags]
-    internal enum CloudHistoryOptics { None = 0, IceHalo = 1, IcePillars = 2, Corona = 4, Glory = 8, Pressure = 16, Clearance = 32, TerrainShadows = 64, Lightning = 256 }
+    internal enum CloudHistoryOptics { None = 0, IceHalo = 1, IcePillars = 2, Corona = 4, Glory = 8, Pressure = 16, Clearance = 32, TerrainShadows = 64, ScaledRelief = 128, Lightning = 256, TerrainLift = 512 }
 
     // One local camera, one volume. The write pair replaces the transient MRTs.
     // No full-resolution history, no separate colour copy or extra resolve pass.

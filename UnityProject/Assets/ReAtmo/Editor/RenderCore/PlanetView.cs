@@ -104,6 +104,8 @@ namespace ReAtmo.RenderCore
         public bool UseDepth;
         /// <summary>The scaled terrain shader writes the displaced surface to the depth buffer.</summary>
         public bool UseMeshSurface;
+        /// <summary>Only accept scaled terrain in front of the sea-level sphere.</summary>
+        public bool UseScaledTerrainDepth;
         public bool RestoreMenuDaylight;
         // ScaledSpace often provides no usable depth for opaque bodies.
         public readonly Vector4[] Foreground = new Vector4[8];
@@ -158,7 +160,7 @@ namespace ReAtmo.RenderCore
         public VolumeSettings ShadowSettings;
         public float ShaftStrength;
         public Texture Terrain, FogTerrain;
-        public bool TerrainShadows=true, CloudClearance=true;
+        public bool TerrainShadows=true, CloudClearance=true, TerrainLift;
         public Vector4 TerrainEast, TerrainNorth;
         // Height span, floor, highest basin and fog switch. Zero span denotes legacy maps.
         public Vector4 TerrainRelief;

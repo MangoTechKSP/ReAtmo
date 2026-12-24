@@ -367,7 +367,7 @@ namespace ReAtmo.RenderCore
             if (!view.CloudClearance || view.Terrain == null || view.TerrainEast.w <= 0) return 0;
             Vector4 relief = view.TerrainRelief;
             float top = relief.x > 0 ? relief.x + relief.y : 16f;
-            top += 0.216f + relief.x * (0.5f / 255f);
+            top += view.TerrainLift && !layer.Flat.Cirrus && relief.x>.25f ? 2.0f : 0.216f + relief.x * (0.5f / 255f);
             return top > layer.BottomKm ? view.RadiusKm + top : 0;
         }
 
@@ -386,6 +386,7 @@ namespace ReAtmo.RenderCore
             float drift = (float)System.Math.Sin(phase);
             float cross = (float)(1.0 - System.Math.Cos(phase));
 
+            block.SetFloat("_RV_TerrainLift",pv.TerrainLift && pv.TerrainRelief.x>.25f && !flat.Cirrus && flat.Jets<.5f ? 1 : 0);
             block.SetFloat("_RV_TileActive",layer.LocalTile!=null?1:0);
             block.SetFloat("_RV_Morphology", flat.Cirrus ? 2 : flat.WeatherTypes ? 1 : 0);
             // Keep imported and synthetic decks on the same wind field as
@@ -489,8 +490,10 @@ namespace ReAtmo.RenderCore
             pv.PersistentCloudBuffer = vs.History != null && scratch.Count == 1 && scale >= 2
                 && vs.History.Begin(pv,cam,scratch[0],width,height,block,
                     HistoryOptics(pv, scratch[0].Flat, s, glory) |
+                    (pv.UseScaledTerrainDepth ? CloudHistoryOptics.ScaledRelief : CloudHistoryOptics.None) |
                     (pv.CloudShocks ? CloudHistoryOptics.Pressure : CloudHistoryOptics.None) |
                     (pv.CloudLightning ? CloudHistoryOptics.Lightning : CloudHistoryOptics.None) |
+                    (pv.TerrainLift ? CloudHistoryOptics.TerrainLift : CloudHistoryOptics.None) |
                     (ClearanceCeiling(pv, scratch[0]) > 0 ? CloudHistoryOptics.Clearance : CloudHistoryOptics.None) |
                     (pv.Terrain != null && pv.TerrainShadows ? CloudHistoryOptics.TerrainShadows : CloudHistoryOptics.None));
             if (pv.PersistentCloudBuffer)

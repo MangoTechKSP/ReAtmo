@@ -11,7 +11,7 @@ namespace ReAtmo.RenderCore
         public Vector3 CameraPosKm, SunDir;
         public float RadiusKm;
         public Matrix4x4 WorldToBody = Matrix4x4.identity;
-        public bool TerrainShadows;
+        public bool TerrainShadows, TerrainLift;
         public Texture2D Terrain, FogTerrain;
         public Vector4 TerrainEast, TerrainNorth, TerrainRelief;
     }
@@ -102,6 +102,27 @@ namespace ReAtmo
                 for(int i=0;i<150 && !pv.TerrainShadows;i++) Tick(true,Vector3.right,0.01f);
                 if(!pv.TerrainShadows || body.samples!=576+120 || pv.Terrain.uploads!=4)
                     throw new Exception("Lost sliding cache or failed to refresh shadows");
+                // Changing wind reuses the sampled gradient and never
+                // changes the static fog/shelter map or the ocean mask.
+                int before=body.samples;
+                pv.TerrainLift=true;
+                Tick(false,Vector3.left*15,1.1f);
+                var a=pv.Terrain.pixels;
+                var fog=pv.FogTerrain.pixels;
+                pv.TerrainLift=true;
+                Tick(false,Vector3.right*15,1.1f);
+                int upslope=0, reverse=0;
+                for(int k=0;k<a.Length;k++)
+                {
+                    byte b=pv.Terrain.pixels[k].b;
+                    if(a[k].b<100 && b>=128) upslope++;
+                    if(a[k].b>=128 && b<100) reverse++;
+                    if(a[k].a!=pv.Terrain.pixels[k].a || fog[k].b!=pv.FogTerrain.pixels[k].b)
+                        throw new Exception("Wind changed bathymetry or fog");
+                }
+                if(upslope==0 || reverse==0 || body.samples!=before)
+                    throw new Exception("Missing windward response or extra surveys");
+                Console.WriteLine("Windward cells {0}/{1}, extra terrain probes {2}",upslope,reverse,body.samples-before);
                 patch.Clear();
             }
         }

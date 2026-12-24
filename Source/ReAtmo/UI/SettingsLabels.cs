@@ -308,6 +308,8 @@ namespace ReAtmo.UI
                 "Wolken über dem Gelände halten", "Maintenir les nuages au-dessus du relief", "Mantener las nubes sobre el terreno", "Manter as nuvens acima do relevo", "Mantieni le nuvole sopra il terreno"),
             ["set_environment_cloudLightning"] = Text("Cloud illumination by lightning", "闪电照亮云层", "閃電照亮雲層", "Подсветка облаков молниями", "稲妻による雲の発光",
                 "Wolken durch Blitze beleuchten", "Éclairage des nuages par les éclairs", "Iluminar las nubes con relámpagos", "Iluminar nuvens com relâmpagos", "Illuminazione delle nubi con i lampi"),
+            ["set_environment_terrainLift"] = Text("Windward cloud thickening", "迎风坡云层增厚", "迎風坡雲層增厚", "Уплотнение облаков на наветренном склоне", "風上斜面の雲の発達",
+                "Wolkenverdichtung an Luvhängen", "Nuages plus denses au vent du relief", "Nubes más densas a barlovento", "Nuvens mais densas a barlavento", "Nubi più dense sui versanti sopravvento"),
             ["set_environment_fogBow"] = Text("Fog bows", "雾虹", "霧虹", "Туманные радуги", "白虹",
                 "Nebelbögen", "Arcs de brouillard", "Arcos de niebla", "Arcos de neblina", "Archi di nebbia"),
             ["set_environment_explosions"] = Text("Volumetric explosions", "体积爆炸效果", "體積爆炸效果", "Объёмные взрывы", "立体的な爆発エフェクト",
