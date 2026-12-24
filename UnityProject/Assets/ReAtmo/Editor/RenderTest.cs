@@ -22,6 +22,8 @@ namespace ReAtmo.EditorTools
         private const int SequenceWidth = 480, SequenceHeight = 270;
 
         private static string outDir;
+        private static AssetBundle testBundle;
+        private static Shader[] bundledShaders;
         private static Material lutMaterial, atmoMaterial, cloudMaterial, flareMaterial, noiseMaterial, volumeMaterial, tornadoMaterial, plasmaMaterial;
         private static bool volumetric;
         private static VolumeCloudLayer volumeLayer;
@@ -49,6 +51,14 @@ namespace ReAtmo.EditorTools
                 Debug.Log("[ReAtmoTest] device=" + SystemInfo.graphicsDeviceType + " colorSpace=" + QualitySettings.activeColorSpace
                     + " reversedZ=" + SystemInfo.usesReversedZBuffer);
 
+                string bundlePath=Environment.GetEnvironmentVariable("REATMO_TEST_BUNDLE");
+                if(!string.IsNullOrEmpty(bundlePath))
+                {
+                    testBundle=AssetBundle.LoadFromFile(Path.GetFullPath(bundlePath));
+                    if(testBundle==null) throw new Exception("Cannot open test bundle " + bundlePath);
+                    bundledShaders=testBundle.LoadAllAssets<Shader>();
+                    Debug.Log("[ReAtmoTest] Loaded " + bundledShaders.Length + " raster shaders from " + bundlePath);
+                }
                 lutMaterial = Mat(AtmosphereLuts.ShaderName);
                 atmoMaterial = Mat(PlanetPasses.AtmosphereShader);
                 tornadoMaterial = Mat(PlanetPasses.TornadoShader);
@@ -69,7 +79,9 @@ namespace ReAtmo.EditorTools
                 SaveRT(luts.MultiScatter, "lut-multiscatter.png", 20f);
 
                 string only = Environment.GetEnvironmentVariable("REATMO_TEST_ONLY");
-                var ocean = AssetDatabase.LoadAssetAtPath<ComputeShader>("Assets/ReAtmo/Shaders/Ocean/OceanSpectrum.compute");
+                const string oceanPath="Assets/ReAtmo/Shaders/Ocean/OceanSpectrum.compute";
+                var ocean = testBundle==null ? AssetDatabase.LoadAssetAtPath<ComputeShader>(oceanPath)
+                    : testBundle.LoadAsset<ComputeShader>(oceanPath);
                 PlanetPasses.SetOceanSpectrum(ocean);
                 bool review = only == "review";
                 if (review || string.IsNullOrEmpty(only) || only.Contains("sea-waves") || only == "dynamic" || only == "dynamic-waves")
@@ -134,6 +146,7 @@ namespace ReAtmo.EditorTools
                 }
                 else if (only == "precip-phase") TestPrecipitationPhase();
                 else if (only == "dynamic-trails") OpticalViews(trailsOnly: true);
+                else if (only == "orbital-clouds") OrbitalCloudViews();
                 else if (only == "cloud-decks") CloudDeckViews();
                 else if (only == "cloud-density") CloudDensityViews();
                 else if (only == "cryogenic") CryogenicViews();
@@ -185,6 +198,9 @@ namespace ReAtmo.EditorTools
                 drawFlare = true;
                 foreach (UnityEngine.Object o in garbage) if (o != null) UnityEngine.Object.DestroyImmediate(o);
                 garbage.Clear();
+                bundledShaders=null;
+                if(testBundle!=null) testBundle.Unload(true);
+                testBundle=null;
             }
             Debug.Log("[ReAtmoTest] finished, success=" + ok);
             if (Application.isBatchMode) EditorApplication.Exit(ok ? 0 : 1);
@@ -292,7 +308,7 @@ namespace ReAtmo.EditorTools
 
         private static Material Mat(string shader)
         {
-            Shader s = Shader.Find(shader);
+            Shader s = bundledShaders==null ? Shader.Find(shader) : Array.Find(bundledShaders, item=>item!=null && item.name==shader);
             if (s == null || !s.isSupported) throw new Exception("Unity shader unavailable: " + shader);
             var m = new Material(s) { hideFlags = HideFlags.HideAndDontSave };
             garbage.Add(m);
@@ -1887,9 +1903,9 @@ namespace ReAtmo.EditorTools
                     EarthWeather.TryTornado(t, 67f, -98f, out _))
                     throw new Exception("Tornado generated outside a plausible corridor");
             }
-            if (!found || CloudStepPlan.OrbitalVolumeWeight(35f, 140f) != 1f ||
-                Mathf.Abs(CloudStepPlan.OrbitalVolumeWeight(385f, 140f) - 0.5f) > 0.001f ||
-                CloudStepPlan.OrbitalVolumeWeight(800f, 140f) != 0f)
+            if (!found || CloudStepPlan.OrbitalVolumeWeight(6371f, 6371f) != 1f ||
+                Mathf.Abs(CloudStepPlan.OrbitalVolumeWeight(7963.75f, 6371f) - 0.5f) > 0.001f ||
+                CloudStepPlan.OrbitalVolumeWeight(9556.5f, 6371f) != 0f)
                 throw new Exception("Earth weather or orbital cloud transition");
             Debug.Log("[ReAtmoTest] seasonal tornado corridors, orbital cloud transition, yearly wind and cyclones passed; peak active cyclones=" + maxCount);
         }
@@ -3277,6 +3293,95 @@ namespace ReAtmo.EditorTools
 
             if (failures.Count > 0) throw new Exception(string.Join("; ", failures));
             Debug.Log($"[ReAtmoTest] mapped precipitation phases matched; storm mask left {rainMask} rain and {snowMask} snow pixels");
+        }
+
+        // Reuse a fixed sun, date, orbit and coverage for comparisons of effects
+        // that depend on the cloud buffer. The optional callback runs before each draw.
+        static void OrbitalCloudViews(Action<PlanetView, VolumeCloudLayer, float> configure = null, string suffix = "")
+        {
+            bool oldFlare = drawFlare;
+            drawFlare = false;
+            var cam = NewCamera(0.5f, 30000f);
+            cam.depthTextureMode = DepthTextureMode.Depth;
+            cam.fieldOfView = 69;
+            cam.transform.rotation = Quaternion.LookRotation(Vector3.down, Vector3.forward);
+            var sphere = GameObject.CreatePrimitive(PrimitiveType.Sphere);
+            garbage.Add(sphere);
+            var surface = new Material(Shader.Find("Standard")) { color = new Color(.06f, .17f, .30f) };
+            garbage.Add(surface);
+            surface.SetFloat("_Glossiness", .06f);
+            sphere.GetComponent<Renderer>().sharedMaterial = surface;
+            var light = NewLight();
+            var sun = new Vector3(.93f,.31f,-.23f).normalized;
+            light.transform.rotation = Quaternion.LookRotation(-sun);
+            try
+            {
+                foreach (bool earth in new[] { false, true })
+                {
+                    var air = earth ? new AtmosphereMedium
+                    {
+                        GroundRadius = 6371, Height = 140, RayleighScaleHeight = 8, MieScaleHeight = 1.2f,
+                        RayleighScattering = new Vector3(.0464f,.1085f,.2648f) / 8,
+                        MieScattering = Vector3.one * .013f / 1.2f, MieExtinction = Vector3.one * .015f / 1.2f,
+                        Absorption = new Vector3(.00975f,.0282f,.0013f) / 15, AbsorptionCenter = 25, AbsorptionHalfWidth = 15
+                    } : KerbinMedium();
+                    var tables = new AtmosphereLuts();
+                    var pv = new PlanetView { Name = earth ? "Earth" : "Kerbin", RadiusKm = air.GroundRadius,
+                        Medium = air, Luts = tables, Time = TyphoonTime, SunDir = sun, UseDepth = true,
+                        UnitsToKm = 6, ApplyBackground = true };
+                    sphere.transform.localScale = Vector3.one * (2 * pv.RadiusKm / pv.UnitsToKm);
+                    var layer = new VolumeCloudLayer
+                    {
+                        BottomKm = earth ? 1.15f : 1.5f, ThicknessKm = earth ? 10f : 6.2f,
+                        ShapeSizeKm = earth ? 12f : 5f, Density = 4f, ShadowStrength = .65f,
+                        Flat = new FlatCloudLayer { WeatherTypes = true, AnnualWeather = earth, VolumeProxy = true,
+                            Coverage = .62f, DetailFrequency = 85, BaseFrequency = 5, Seed = 9.82f, Opacity = .86f }
+                    };
+                    layer.Flat.ThicknessKm = layer.ThicknessKm;
+                    layer.Flat.AltitudeKm = layer.BottomKm + .5f * layer.ThicknessKm;
+                    layer.Flat.ShellRadiusM = (pv.RadiusKm + layer.Flat.AltitudeKm) * 1000;
+                    try
+                    {
+                        tables.Build(lutMaterial, air);
+                        string prefix = "dynamic-orbit-" + pv.Name + "-";
+                        foreach (int percent in new[] { 100, 125, 150 })
+                        {
+                            float altitude = pv.RadiusKm * (percent * .01f);
+                            pv.CameraPosKm = Vector3.up * (pv.RadiusKm + altitude);
+                            cam.transform.position = pv.CameraPosKm / pv.UnitsToKm;
+                            pv.Clouds.Clear();
+                            pv.Volumes.Clear();
+                            pv.SunOccluders.Clear();
+                            pv.ShadowLayer = null;
+                            Color32[] clear = null;
+                            if (percent == 100)
+                                Render(prefix + "clear" + suffix, cam, pv, capture: image => clear = image);
+                            float weight = CloudStepPlan.OrbitalVolumeWeight(altitude, pv.RadiusKm);
+                            if (Mathf.Abs(weight - (150 - percent) / 50f) > .0001f)
+                                throw new Exception("Orbital cloud handoff " + percent);
+                            pv.VolumeWeight = weight;
+                            pv.FadeVolumeProxies = weight > 0 && weight < 1;
+                            if (weight > 0) pv.Volumes.Add(layer);
+                            if (weight < 1) pv.Clouds.Add(layer.Flat);
+                            pv.SunOccluders.Add(layer.Flat);
+                            configure?.Invoke(pv, layer, percent * .01f);
+                            Color32[] frame = null;
+                            Render(prefix + percent + suffix, cam, pv, capture: image => frame = image);
+                            if (weight > 0 && (pv.ShadowLayer != layer || pv.ShaftStrength != 0 || layer.LocalTile != null))
+                                throw new Exception("Incorrect orbital shadow, shaft or local weather state");
+                            if (clear == null) continue;
+                            int changed = 0;
+                            for (int i = 0; i < frame.Length; ++i)
+                                if (Math.Abs(clear[i].r-frame[i].r) + Math.Abs(clear[i].g-frame[i].g) +
+                                    Math.Abs(clear[i].b-frame[i].b) > 6) changed++;
+                            Debug.Log("[ReAtmoTest] " + pv.Name + " one-radius volume pixels=" + changed);
+                            if (changed < frame.Length / 500) throw new Exception("Missing one-radius volume " + pv.Name);
+                        }
+                    }
+                    finally { layer.Release(); tables.Release(); }
+                }
+            }
+            finally { drawFlare = oldFlare; sphere.SetActive(false); light.enabled = false; }
         }
 
         private static void CloudDeckViews()

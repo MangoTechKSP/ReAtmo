@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.3.84
+
+- Keep full volumetric clouds through one local body radius above sea level, then blend to the matching shell by 1.5 radii. Flight and map cameras follow the same scale, including rescaled systems.
+- Use wide orbital cloud distances where supported. Keep multiple samples across thin decks and resolve adjacent cloud columns against the curved horizon without four extra filter probes per orbital pixel.
+- Add direct verification of packaged raster shaders with REATMO_TEST_BUNDLE and eight orbital reference views for Earth and Kerbin.
+
 ## 1.3.83
 
 - Clip the detached plasma sheath and expanding wake against both flight cameras. Terrain, cockpit geometry and far vessels now occlude the correct segment, with split-column brightness compensation.

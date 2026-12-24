@@ -176,7 +176,9 @@ Shader "ReAtmo/Clouds/Volume"
             MarchOutput Frag(FullscreenVaryings i)
             {
                 // The corner gather replaces all four scene-depth fields on coarse pixels.
-                bool coarseDepth = _RA_Flags.x > 0.5 && _RV_Light.z > 1.5;
+                // A displaced scaled surface needs the exact depth path, including
+                // its ellipsoid path scale and the below-sea-level mesh exception.
+                bool coarseDepth = _RA_Flags.x > 0.5 && _RV_Light.z > 1.5 && _RA_March.w < 0.5;
                 PlanetRay ray = BuildPlanetRay(i, !coarseDepth);
                 if (BehindBody(ray.worldDir)) discard;
 
@@ -292,7 +294,12 @@ Shader "ReAtmo/Clouds/Volume"
                 // From orbit each sample already integrates many lobes.
                 // Spend the saved steps following sunlight to distant towers.
                 float orbit = _RV_Morphology>0 ? smoothstep(0.035,0.09,startA*_RA_March.z*_RV_Noise.x) : 0;
+                // A high orbit can project a whole cloud system into a pixel.
+                // Preserve zoomed-in detail and still integrate the shell in 3D.
+                float highOrbit = smoothstep(0.15,0.60,(ray.originRadius-rt)/_RA_Radii.x);
+                float unresolved = highOrbit * smoothstep(0.12,0.5,startA*_RA_March.z*_RV_Noise.x);
                 steps = (int)lerp(steps,min(steps,16),orbit);
+                steps = (int)lerp(steps,min(steps,12),unresolved);
                 lightSteps = (int)lerp(lightSteps,min(lightSteps,3),orbit);
 
                 // The phase only depends on the view and sun directions, so evaluate it once per ray.
@@ -371,6 +378,10 @@ Shader "ReAtmo/Clouds/Volume"
                 // Add samples only for a long path through cloud. The remaining
                 // distance sets a coverage floor even on the last iteration.
                 int maxSteps = steps + (int)(steps * 0.5 * smoothstep(6.0, 24.0, span));
+                // A 12 m near stride would grow past 27 km at one Earth radius.
+                // Keep several vertical samples even on a nadir ray through a
+                // thin deck. The remaining-step floor still bounds grazing work.
+                float orbitalStride = span / max(1e-6, highOrbit * (8.0 - 2.0 * unresolved));
                 bool second = false;
                 UNITY_LOOP for (int s = 0; s < maxSteps; s++)
                 {
@@ -393,7 +404,8 @@ Shader "ReAtmo/Clouds/Volume"
                     // classifying the surface from a separate weather sample.
                     float stride = lerp(1.22, 0.72, smoothstep(0.002, 0.045, prevDensity))
                         + 0.52 * smoothstep(0.16, 0.42, prevDensity);
-                    float spacing = max(nominal * stride, pathLeft / remainingSteps);
+                    float spacing = max(min(nominal * stride, orbitalStride),
+                        pathLeft / remainingSteps);
                     float lo = cursor;
                     float hi = min(segmentEnd, cursor + spacing);
                     cursor = hi;
@@ -699,7 +711,7 @@ Shader "ReAtmo/Clouds/Volume"
                 if (BehindBody(ray.worldDir)) discard;
                 if (!ray.geometry && _RA_Flags.y < 0.5) discard;
                 float distance;
-                float4 c = SampleCloudBuffers(i.uv, ray.surfaceT, distance);
+                float4 c = SampleCloudBuffers(i.uv, ray, distance);
                 float shadow = VolumeGroundShadow(ray);
                 if (c.a > 0.999 && shadow > 0.999) discard;
                 float3 radiance = c.rgb;

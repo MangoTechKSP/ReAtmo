@@ -25,10 +25,11 @@ namespace ReAtmo.RenderCore
             settings.StepLength = (settings.StepLength >= 0.5f ? settings.StepLength : 12f) / work;
         }
 
-        public static float OrbitalVolumeWeight(float altitudeKm, float atmosphereKm)
+        // Height above sea level, not distance from the centre. Keep the entire
+        // volume through one body radius and hand off over the next half-radius.
+        public static float OrbitalVolumeWeight(float altitudeKm, float radiusKm)
         {
-            float unit = Mathf.Max(12f, atmosphereKm);
-            return 1f - Mathf.SmoothStep(0f, 1f, Mathf.InverseLerp(1.75f * unit, 3.75f * unit, altitudeKm));
+            return 1f - Mathf.SmoothStep(0f, 1f, Mathf.InverseLerp(radiusKm, 1.5f * radiusKm, altitudeKm));
         }
 
         /// <param name="baseline">Manual step setting, used as the floor for ordinary views.</param>

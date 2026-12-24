@@ -46,16 +46,18 @@ namespace ReAtmo.RenderCore
 
         internal bool Begin(PlanetView pv, Camera cam, VolumeCloudLayer current, int w, int h, MaterialPropertyBlock block, CloudHistoryOptics optics)
         {
-            long bytes = (long)w*h*24;
-            if (bytes > 32*1024*1024 || !SystemInfo.SupportsRenderTextureFormat(RenderTextureFormat.RGHalf))
+            bool wide = VolumeCloudPass.WideMoments(pv);
+            var format = wide ? RenderTextureFormat.RGFloat : RenderTextureFormat.RGHalf;
+            long bytes = (long)w*h*(wide ? 32 : 24);
+            if (bytes > 32*1024*1024 || !SystemInfo.SupportsRenderTextureFormat(format))
             { Release(); return false; }
-            if (Light == null || Light.width != w || Light.height != h || !Light.IsCreated() || !Moments.IsCreated() ||
+            if (Light == null || Light.width != w || Light.height != h || !Light.IsCreated() || !Moments.IsCreated() || Moments.format != format ||
                 !buffers[2-previous].IsCreated() || !buffers[3-previous].IsCreated())
             {
                 Release();
                 for (int i=0; i<4; i++)
                 {
-                    buffers[i] = new RenderTexture(w,h,0,i%2==0 ? RenderTextureFormat.ARGBHalf : RenderTextureFormat.RGHalf, RenderTextureReadWrite.Linear)
+                    buffers[i] = new RenderTexture(w,h,0,i%2==0 ? RenderTextureFormat.ARGBHalf : format, RenderTextureReadWrite.Linear)
                     {
                         name="ReAtmo cloud history", filterMode=FilterMode.Bilinear, wrapMode=TextureWrapMode.Clamp,
                         hideFlags=HideFlags.HideAndDontSave

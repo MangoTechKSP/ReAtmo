@@ -39,7 +39,7 @@ namespace ReAtmo.Clouds
         internal bool TryGetBudgetStatus(out BudgetStatus status)
         {
             status = default(BudgetStatus);
-            if (!IsRunning || !ReAtmoScene.Active || !ReAtmoScene.LocalPassActive ||
+            if (!IsRunning || !ReAtmoScene.Active ||
                 Time.frameCount - lastDrawFrame > 1 || lastDivisor <= 0) return false;
             int fps = targets[targetFps.Value];
             bool feedback = fps > 0 && (efficient.Value || autoSteps.Value) && budget.ObservedFps == fps &&
@@ -76,7 +76,8 @@ namespace ReAtmo.Clouds
             float delta=Time.unscaledDeltaTime*1000;
             averageMs=averageMs==0 ? delta : Mathf.Lerp(averageMs,delta,0.035f);
 #endif
-            bool inactive=!IsRunning || !ReAtmoScene.LocalPassActive || !ReAtmoScene.Active;
+            bool inactive=!IsRunning || !ReAtmoScene.Active ||
+                (!ReAtmoScene.LocalPassActive && Time.frameCount - lastDrawFrame > 2);
             bool adapt = (efficient != null && efficient.Value) || (autoSteps != null && autoSteps.Value);
             if (inactive || !adapt || Time.frameCount - lastDrawFrame > 2) budget.Reset();
             else if (Application.isFocused && Time.timeScale > 0)
@@ -178,8 +179,7 @@ namespace ReAtmo.Clouds
                 if (efficient.Value)
                     while (perLayer>512 && (long)perLayer*perLayer*assets.VolumeLayers.Count>4096L*4096)
                         perLayer/=2;
-                // Scaled planets use their shell directly. Keep the large
-                // octahedral weather map only for the local camera's body.
+                // Only the main body requests volumes, in flight or on the map.
                 if (Time.frameCount - assets.LastVolumeRequest > 180)
                 {
                     foreach (var old in assets.VolumeLayers)
@@ -199,13 +199,16 @@ namespace ReAtmo.Clouds
 
         public override bool AcceptsCamera(CameraKind kind)
         {
-            return kind == CameraKind.Local || kind == CameraKind.LocalFar;
+            return kind == CameraKind.Local || kind == CameraKind.LocalFar ||
+                (kind == CameraKind.Scaled && !ReAtmoScene.LocalPassActive);
         }
 
         public override void Render(RenderContext rc)
         {
-            if (!CanDraw) return;
+            if (volumeMaterial == null) return;
+            // Collect first so even a volume-only setup can request its first bake.
             List<PlanetView> views = PlanetCollector.For(rc);
+            if (!CanDraw) return;
             AtmosphereFeature air = FeatureRegistry.Get<AtmosphereFeature>();
             PassSettings settings = air.BuildSettings(rc.Camera);
             var volume = new VolumeSettings
@@ -229,7 +232,7 @@ namespace ReAtmo.Clouds
                 CloudStepPlan.Configure(ref current, view, rc.Camera, efficient.Value, autoSteps.Value,
                     targets[targetFps.Value] > 0, budget);
                 CloudStepPlan.ApplyWork(ref current, settings);
-                current.History = temporal.Value && rc.Kind == CameraKind.Local ? history : null;
+                current.History = temporal.Value && rc.Kind != CameraKind.LocalFar ? history : null;
                 if (view.UseDepth) rc.RequireDepth();
                 CommandBuffer cb = rc.CameraBuffer(InjectionPoint.AfterOpaque, settings);
 

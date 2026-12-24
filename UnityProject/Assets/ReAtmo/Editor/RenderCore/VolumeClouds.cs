@@ -195,6 +195,13 @@ namespace ReAtmo.RenderCore
         internal static RenderTextureFormat MomentFormat(bool supportsRGHalf) =>
             supportsRGHalf ? RenderTextureFormat.RGHalf : RenderTextureFormat.ARGBHalf;
 
+        // At orbital ranges half-precision distance / opacity can put a low
+        // cloud behind the ground, and giant-planet distances can exceed 65504 km.
+        internal static bool WideMoments(PlanetView view) =>
+            view != null && view.CameraPosKm.magnitude - view.RadiusKm >= 512f &&
+            SystemInfo.SupportsRenderTextureFormat(RenderTextureFormat.RGFloat) &&
+            SystemInfo.SupportsBlendingOnRenderTextureFormat(RenderTextureFormat.RGFloat);
+
         internal static bool WakeInRange(List<VolumeCloudLayer> layers, float altitudeKm, float distanceSquaredKm)
         {
             if (!(distanceSquaredKm < 225f)) return false;
@@ -493,6 +500,7 @@ namespace ReAtmo.RenderCore
                 if (vs.History != null && vs.History.Bytes > 0) vs.History.Release();
                 cb.GetTemporaryRT(ShaderIds.VolBuffer0, width, height, 0, FilterMode.Bilinear, RenderTextureFormat.ARGBHalf, RenderTextureReadWrite.Linear);
                 cb.GetTemporaryRT(ShaderIds.VolBuffer1, width, height, 0, FilterMode.Bilinear,
+                    WideMoments(pv) ? RenderTextureFormat.RGFloat :
                     MomentFormat(SystemInfo.SupportsRenderTextureFormat(RenderTextureFormat.RGHalf)), RenderTextureReadWrite.Linear);
                 targets[0] = ShaderIds.VolBuffer0;
                 targets[1] = ShaderIds.VolBuffer1;
@@ -502,7 +510,7 @@ namespace ReAtmo.RenderCore
             // DrawProcedural snapshots the block. Keep camera and planet data for the
             // whole march, including the larger pixel angle of the cloud buffers.
             block.SetVector(ShaderIds.VolEnable, new Vector4(0f, 0f, 0f, vs.NearDetail ? 1f : 0f));
-            block.SetVector(ShaderIds.March, new Vector4(s.Steps, Mathf.Clamp01(s.Jitter), pixelAngle, 0f));
+            block.SetVector(ShaderIds.March, new Vector4(s.Steps, Mathf.Clamp01(s.Jitter), pixelAngle, pv.UseMeshSurface ? 1f : 0f));
             VolumeCloudLayer prepared = null;
             int count = scratch.Count;
             for (int i = 0; i < (splitShells ? 2*count : count); i++)
