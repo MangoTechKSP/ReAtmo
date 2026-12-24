@@ -113,6 +113,7 @@ namespace ReAtmo.EditorTools
                     OrbitViews("orbit-mask");
                 }
                 else if (only == "scene-copy") TestSceneCopyReuse();
+                else if (only == "storm-readback") StormReadbackTest.Run(volumeMaterial, atmoMaterial, medium, outDir);
                 else if (only == "cloud-budget")
                 {
                     TestCloudBudgetFeedback();
