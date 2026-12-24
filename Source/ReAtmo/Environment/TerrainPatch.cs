@@ -7,7 +7,13 @@ namespace ReAtmo
     // Anchored in body space so floating-origin changes do not invalidate the cache.
     internal sealed class TerrainPatch
     {
-        const int N=24;
+        const int N=24, Inner=8, Inset=(N-Inner)/2;
+        // First publish the centre of a cold survey. Never extrapolate a
+        // peak into an unsampled valley or spend an extra PQS query.
+        bool centreFirst, centreReady;
+        Texture2D centreTexture;
+        Color32[] centreMask;
+        Vector4 centreRelief;
         const float Cell=1.25f, Span=Cell*N;
         float[] heights=new float[N*N], spareHeights=new float[N*N];
         byte[] depths=new byte[N*N], spareDepths=new byte[N*N];
@@ -30,6 +36,9 @@ namespace ReAtmo
 
         public void Clear()
         {
+            if(centreTexture!=null) Object.Destroy(centreTexture);
+            centreTexture=null;
+            centreFirst=centreReady=false;
             if(texture!=null) Object.Destroy(texture);
             if(fogTexture!=null) Object.Destroy(fogTexture);
             texture=fogTexture=null; owner=null; remaining=0; published=false;
@@ -38,7 +47,7 @@ namespace ReAtmo
         // Keep the same tangent lattice across small moves. A five-column shift
         // needs 120 new PQS queries instead of all 576. Rebase periodically so
         // the plane remains close to the sphere, especially on smaller bodies.
-        void Begin(Vector3 anchor,float radius,bool canReuse)
+        void Begin(Vector3 anchor,float radius,bool canReuse,bool clearance)
         {
             int dx=0,dy=0;
             if(canReuse)
@@ -57,12 +66,15 @@ namespace ReAtmo
             }
             else
             {
+                dx=dy=0;
                 center=anchor;
                 east=Vector3.Cross(Mathf.Abs(center.y)<0.98f*radius?Vector3.up:Vector3.right,center).normalized;
                 north=Vector3.Cross(center,east).normalized;
             }
             groundCenter=center.normalized*radius;
             remaining=0; refresh=0;
+            centreReady=false;
+            centreFirst=clearance && !published && !canReuse;
             for(int i=0;i<N*N;i++)
             {
                 int x=i%N+dx,y=i/N+dy;
@@ -71,7 +83,13 @@ namespace ReAtmo
                     heights[i]=spareHeights[x+y*N];
                     depths[i]=spareDepths[x+y*N];
                 }
-                else missing[remaining++]=i;
+                else if(!centreFirst || (uint)(x-Inset)>=Inner || (uint)(y-Inset)>=Inner)
+                    missing[remaining++]=i;
+            }
+            if(centreFirst)
+            {
+                for(int y=Inset;y<Inset+Inner;y++)
+                    for(int x=Inset;x<Inset+Inner;x++) missing[remaining++]=y*N+x;
             }
         }
 
@@ -90,7 +108,7 @@ namespace ReAtmo
             if(owner!=body || moved>(remaining==0 ? 36 : 225))
             {
                 if(owner!=body || (anchor-shownGround).sqrMagnitude>225) published=false;
-                Begin(anchor,pv.RadiusKm,owner==body && remaining==0);
+                Begin(anchor,pv.RadiusKm,owner==body && remaining==0,pv.CloudClearance);
                 owner=body;
             }
             var inv=local.transpose;
@@ -111,7 +129,9 @@ namespace ReAtmo
             }
             if(remaining>0)
             {
-                Bind(pv,pos,inv,anchor);
+                if(centreFirst && pv.CloudClearance && remaining<=N*N-Inner*Inner)
+                    BindCentre(pv,pos,inv,anchor);
+                else Bind(pv,pos,inv,anchor);
                 return;
             }
             if(texture==null) texture=new Texture2D(N,N,TextureFormat.RGBA32,false,true)
@@ -177,6 +197,45 @@ namespace ReAtmo
             Bind(pv,pos,inv,anchor);
         }
 
+        void BindCentre(PlanetView pv,Vector3 pos,Matrix4x4 inv,Vector3 anchor)
+        {
+            const float width=Inner*Cell;
+            if((anchor-groundCenter).sqrMagnitude>width*width*.25f) return;
+            if(!centreReady)
+            {
+                centreReady=true;
+                float low=float.MaxValue,high=0;
+                for(int i=0;i<Inner*Inner;i++)
+                {
+                    float h=heights[(i/Inner+Inset)*N+(i%Inner+Inset)];
+                    low=Mathf.Min(low,h); high=Mathf.Max(high,h);
+                }
+                centreRelief=new Vector4(Mathf.Max(.25f,high-low),low,0,0);
+                // A flat sea cannot intersect a positive cloud base.
+                if(high<=0) { centreFirst=false; return; }
+                if(centreTexture==null)
+                {
+                    centreTexture=new Texture2D(Inner,Inner,TextureFormat.RGBA32,false,true)
+                        {filterMode=FilterMode.Bilinear,wrapMode=TextureWrapMode.Clamp};
+                    centreMask=new Color32[Inner*Inner];
+                }
+                for(int i=0;i<Inner*Inner;i++)
+                {
+                    int k=(i/Inner+Inset)*N+(i%Inner+Inset);
+                    byte elevation=(byte)Mathf.RoundToInt(255*(heights[k]-low)/centreRelief.x);
+                    centreMask[i]=new Color32(elevation,0,128,depths[k]);
+                }
+                centreTexture.SetPixels32(centreMask);
+                centreTexture.Apply(false,false);
+            }
+            Vector4 e=inv.MultiplyVector(east)/width,n=inv.MultiplyVector(north)/width;
+            e.w=.5f+Vector3.Dot(pos-center,east)/width;
+            n.w=.5f+Vector3.Dot(pos-center,north)/width;
+            pv.TerrainEast=e; pv.TerrainNorth=n; pv.Terrain=centreTexture;
+            pv.TerrainRelief=centreRelief;
+            pv.TerrainShadows=pv.TerrainLift=false;
+        }
+
         void Bind(PlanetView pv,Vector3 pos,Matrix4x4 inv,Vector3 anchor)
         {
             if(!published || (anchor-shownGround).sqrMagnitude>225) return;
@@ -194,7 +253,7 @@ namespace ReAtmo
         // The cloud pass always reads its independent lee-side moisture deficit.
         public void BindFog(PlanetView pv)
         {
-            if(pv.Terrain==null || relief.z<=0) return;
+            if(!published || pv.Terrain!=texture || pv.Terrain==null || relief.z<=0) return;
             if(fogTexture==null)
             {
                 fogTexture=new Texture2D(N,N,TextureFormat.RGBA32,false,true)

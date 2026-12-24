@@ -11,7 +11,7 @@ namespace ReAtmo.RenderCore
         public Vector3 CameraPosKm, SunDir;
         public float RadiusKm;
         public Matrix4x4 WorldToBody = Matrix4x4.identity;
-        public bool TerrainShadows, TerrainLift;
+        public bool TerrainShadows, TerrainLift, CloudClearance;
         public Texture2D Terrain, FogTerrain;
         public Vector4 TerrainEast, TerrainNorth, TerrainRelief;
     }
@@ -161,6 +161,52 @@ namespace ReAtmo
                     Tick(true,(Vector3.right+Vector3.forward*(i*.003f)).normalized,1.1f);
                 }
                 if(pv.FogTerrain.uploads!=uploads+17) throw new Exception("Lost cumulative solar drift");
+                patch.Clear();
+
+                // New flight, two cameras and a high valley at the centre.
+                // Query the eight-by-eight inner lattice once, without lending
+                // its undecided outer channels to fog or horizon shadows.
+                pv.CloudClearance=true;
+                pv.CameraPosKm=Vector3.forward*(radius+5);
+                body.samples=0;
+                int frames=0;
+                for(;frames<600 && body.samples<64;frames++)
+                {
+                    int probes=body.samples;
+                    Tick(true,Vector3.right,.02f);
+                    patch.Sample(pv,body,Vector3.left);
+                    if(body.samples-probes>8) throw new Exception("Survey exceeded frame budget");
+                    if(body.samples<64 && pv.Terrain!=null) throw new Exception("Incomplete inner lattice");
+                }
+                if(pv.Terrain==null || pv.Terrain.pixels.Length!=64 || pv.Terrain.uploads!=1 ||
+                    pv.FogTerrain!=null || pv.TerrainShadows || pv.TerrainLift ||
+                    Mathf.Abs(pv.TerrainEast.x-.1f)>.00001f || Mathf.Abs(pv.TerrainEast.w-.5f)>.0001f)
+                    throw new Exception("Missing cold clearance or stale fog");
+                int first=body.samples;
+                var inner=pv.Terrain;
+                var range=pv.TerrainRelief;
+                for(int i=0;i<600 && body.samples<576;i++) Tick(true,Vector3.right,.02f);
+                if(pv.Terrain==inner || pv.Terrain==null || body.samples!=576 || inner.uploads!=1 ||
+                    pv.FogTerrain==null || !pv.TerrainShadows) throw new Exception("Full survey handoff");
+                for(int i=0;i<64;i++)
+                {
+                    var small=inner.pixels[i];
+                    var full=pv.Terrain.pixels[(8+i/8)*24+8+i%8];
+                    float h=small.r*range.x/255+range.y;
+                    float other=full.r*pv.TerrainRelief.x/255+pv.TerrainRelief.y;
+                    if(Mathf.Abs(h-other)>(range.x+pv.TerrainRelief.x)/510+.00001f ||
+                        small.a!=full.a || small.b!=128) throw new Exception("Inner handoff mismatch");
+                }
+                Console.WriteLine("Inner clearance after {0} samples in {1} frames, full after {2}",first,frames,body.samples);
+                // Reject reuse after a large jump and do not borrow the
+                // previous body's heights or its shelter during a cold start.
+                pv.CameraPosKm=Vector3.right*(radius+5);
+                Tick(true,Vector3.right,.02f);
+                if(pv.Terrain!=null || pv.FogTerrain!=null) throw new Exception("Stale relief on jump");
+                body=new CelestialBody();
+                pv.CameraPosKm=Vector3.forward*(radius+5);
+                Tick(true,Vector3.right,.02f);
+                if(pv.Terrain!=null || pv.FogTerrain!=null) throw new Exception("Stale relief on body switch");
                 patch.Clear();
             }
         }

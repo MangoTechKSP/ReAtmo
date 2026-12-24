@@ -4463,6 +4463,34 @@ namespace ReAtmo.EditorTools
                     var off=Capture("off",false,false);
                     var on=Capture("on",true,false);
                     var both=Capture("both",true,true);
+                    // An 8x8 central survey spans 10 km at the same 1.25 km
+                    // pitch. Compare the overlapping unfeathered interior.
+                    var inner=new Texture2D(8,8,TextureFormat.RGBA32,false,true)
+                        { filterMode=FilterMode.Bilinear,wrapMode=TextureWrapMode.Clamp };
+                    garbage.Add(inner);
+                    inner.SetPixels(terrain.GetPixels(8,8,8,8));
+                    inner.Apply(false,false);
+                    view.Terrain=inner;
+                    view.TerrainEast=new Vector4(.1f,0,0,.5f);
+                    view.TerrainNorth=new Vector4(0,0,.1f,.5f);
+                    var initial=Capture("initial",true,false);
+                    int early=0, valley=0, changed=0;
+                    for(int sy=light.height/4;sy<light.height*3/4;sy++)
+                    for(int sx=light.width/4;sx<light.width*3/4;sx++)
+                    {
+                        int j=(sy*light.width+sx)*8+6;
+                        ushort warm=BitConverter.ToUInt16(initial,j);
+                        ushort full=BitConverter.ToUInt16(on,j);
+                        ushort bare=BitConverter.ToUInt16(off,j);
+                        if(sx>light.width*.61f && warm==0x3c00 && bare<0x3bf0) early++;
+                        if(sx<light.width*.39f && warm==bare && bare<0x3bf0) valley++;
+                        if(Math.Abs((int)warm-full)>2) changed++;
+                    }
+                    Debug.Log($"[ReAtmoTest] {view.Name} first survey cleared={early} valley={valley} handoff={changed}");
+                    if(early<200 || valley<200 || changed>10) throw new Exception("Early survey handoff");
+                    view.Terrain=terrain;
+                    view.TerrainEast=new Vector4(1f/30,0,0,.5f);
+                    view.TerrainNorth=new Vector4(0,0,1f/30,.5f);
                     Survey(false);
                     view.TerrainRelief=new Vector4(.25f,0,0,0);
                     if(VolumeCloudPass.ClearanceCeiling(view,layer)!=0) throw new Exception("Low terrain did not bypass clearance");
