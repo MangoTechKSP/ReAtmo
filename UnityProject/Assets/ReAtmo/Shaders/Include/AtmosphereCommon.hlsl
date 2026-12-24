@@ -27,6 +27,7 @@ struct MediumSample
     float3 scatR;
     float3 scatM;
     float3 ext;
+    float2 densityMR; // Mie and Rayleigh profiles before scattering and haze
 };
 
 MediumSample SampleMedium(float altitude)
@@ -37,6 +38,7 @@ MediumSample SampleMedium(float altitude)
     // Smooth the centre and both ends while preserving integrated opacity.
     float dA = 1.0-smoothstep(0.0,1.0,abs(h-_RA_AbsorbShape.x)*_RA_AbsorbShape.y);
     MediumSample m;
+    m.densityMR = float2(dM, dR);
     m.scatR = _RA_Rayleigh.rgb * dR;
     m.scatM = _RA_MieScat.rgb * dM;
     m.ext = m.scatR + _RA_MieExt.rgb * dM + _RA_Absorb.rgb * dA;
