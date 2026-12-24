@@ -23,7 +23,9 @@ namespace ReAtmo
         readonly FlightTrailHistory flightTrails = new FlightTrailHistory();
         readonly PlasmaHull plasmaHull = new PlasmaHull();
         BoolSetting trailSmoke, contrails;
-        bool externalTrails, externalBlasts;
+        bool externalTrails, externalBlasts, externalAero, externalContrails, externalWake;
+        bool DrawContrails => contrails.Value && !externalContrails;
+        bool DrawShipFoam => shipFoam.Value && !externalWake;
         BoolSetting explosions,cloudShocks,blastRefraction;
         internal readonly BlastHistory Blasts = new BlastHistory();
         readonly StormField stormField=new StormField();
@@ -139,7 +141,7 @@ namespace ReAtmo
         }
 
         public void ClosePanel() { preview.Clear(); }
-        public void Panel() { if(IsRunning) preview.Panel(mode.Value,airflowPrecision.Value,flight); else preview.Clear(); }
+        public void Panel() { if(IsRunning && !externalAero) preview.Panel(mode.Value,airflowPrecision.Value,flight); else preview.Clear(); }
         public void ReleaseFlight()
         {
             if(!simulating) return;
@@ -147,7 +149,7 @@ namespace ReAtmo
             simulating=false;
         }
 #if DEBUG
-        public string AirStatus => "mode="+mode.Value+" wind="+(wind.Value && affectVessel.Value)+" jets="+engines.Count+" "+flight.Status;
+        public string AirStatus => externalAero ? "FAR" : "mode="+mode.Value+" wind="+(wind.Value && affectVessel.Value)+" jets="+engines.Count+" "+flight.Status;
 #endif
         public override void Render(RenderContext rc) {}
         public override void Destroy()
@@ -181,7 +183,7 @@ namespace ReAtmo
                 wake.Clear();
                 flightTrails.Clear();
             }
-            else flightTrails.Retain(trailSmoke.Value && !externalTrails, contrails.Value);
+            else flightTrails.Retain(trailSmoke.Value && !externalTrails, DrawContrails);
             if (!run || !FlightGlobals.ready || !weather.Value || !jetHeat.Value) heatMarks.Clear();
             if(!run || !weather.Value) { stormField.Clear(); stormOwner=null; }
             else if(!snowCover.Value) stormField.ReleaseSnow();
@@ -207,7 +209,7 @@ namespace ReAtmo
                 seaReady=false;
                 waterTrail.Clear();
             }
-            else waterTrail.Retain(airWash.Value,shipFoam.Value);
+            else waterTrail.Retain(airWash.Value,DrawShipFoam);
             if(!run) preview.Clear();
         }
 
@@ -265,19 +267,19 @@ namespace ReAtmo
             }
             else wheels.ReleaseGrip();
             bool jets=WindField.Enabled && jetWind.Value;
-            bool jetLoads=mode.Value!=0 && affectVessel.Value;
+            bool jetLoads=!externalAero && mode.Value!=0 && affectVessel.Value;
             bool jetVisuals=weather.Value || (ripples.Value && craft?.mainBody?.ocean==true);
             bool smoke = trailSmoke.Value && !externalTrails;
             bool sharedJets = interaction.Value || (jets && (jetLoads || jetVisuals));
             bool heat = jetHeat.Value && weather.Value && craft != null && craft.altitude - craft.terrainAltitude < 245;
-            UpdateEngines(craft, lensEngines || sharedJets || smoke || contrails.Value || heat, sharedJets);
+            UpdateEngines(craft, lensEngines || sharedJets || smoke || DrawContrails || heat, sharedJets);
             if (heat && engines.Count > 0) heatMarks.Record(craft, engines, Planetarium.GetUniversalTime());
-            bool sampleTrails = (smoke || contrails.Value) && engines.Count > 0 && craft.mainBody?.atmosphere == true;
+            bool sampleTrails = (smoke || DrawContrails) && engines.Count > 0 && craft.mainBody?.atmosphere == true;
             double trailTime = sampleTrails ? Planetarium.GetUniversalTime() : 0;
             Vector3? trailWind = null;
             // Advance the existing sample cadence even when the active ports leave no trail.
             if (sampleTrails && flightTrails.NeedsSample(craft, trailTime) &&
-                engines.HasTrailSource(smoke, contrails.Value))
+                engines.HasTrailSource(smoke, DrawContrails))
             {
                 var b = craft.mainBody;
                 Quaternion rotation = b.scaledBody != null ? b.scaledBody.transform.rotation : b.transform.rotation;
@@ -288,7 +290,7 @@ namespace ReAtmo
                 float wave = Mathf.Sin(local.z * 11.9f - local.y * 19.6f + local.x * 4.2f);
                 float jetBand = Mathf.Exp(-12 * Mathf.Pow(Mathf.Abs(local.y) - 0.62f, 2));
                 float humidity = Mathf.Clamp(0.71f + 0.16f * front + 0.12f * wave + 0.17f * jetBand, 0.18f, 1.26f);
-                flightTrails.Record(craft, engines, rotation, drift, humidity, trailTime, smoke, contrails.Value);
+                flightTrails.Record(craft, engines, rotation, drift, humidity, trailTime, smoke, DrawContrails);
             }
             if(waveForce.Value && seaReady && ReAtmoScene.LocalPassActive && Time.frameCount-waveFrame<=1 &&
                craft!=null && craft==floating && craft.Splashed && !craft.packed && craft.loaded &&
@@ -312,6 +314,8 @@ namespace ReAtmo
                     if(!float.IsNaN(vertical)) rb.AddForce(up*(Mathf.Clamp(vertical,-limit,limit)*Mathf.Clamp01((float)part.submergedPortion*4)),ForceMode.Acceleration);
                 }
             }
+            // FAR owns the vessel loads. Keep weather, wakes and ocean forces above independent.
+            if(externalAero) { ReleaseFlight(); return; }
             bool stockWind = mode.Value==0 && WindField.Enabled && affectVessel.Value;
             if((mode.Value==0 && !stockWind) || craft==null || craft.packed || !craft.loaded || craft.atmDensity<0.0001 || craft.isEVA)
             {
@@ -356,7 +360,7 @@ namespace ReAtmo
             if(craft==null || craft.terrainAltitude>0.25) return Vector4.zero;
             float altitude=(float)craft.altitude;
             bool ship=craft.Splashed;
-            if(ship ? !shipFoam.Value : !airWash.Value || craft.Landed || altitude>=60 || altitude<0) return Vector4.zero;
+            if(ship ? !DrawShipFoam : !airWash.Value || craft.Landed || altitude>=60 || altitude<0) return Vector4.zero;
             Vector3 up=craft.upAxis;
             Vector3 speedOnGround=Vector3.ProjectOnPlane((Vector3)craft.srf_velocity,up);
             float speed=speedOnGround.magnitude;
@@ -484,9 +488,12 @@ namespace ReAtmo
         bool externalPlasma;
         public override void Create()
         {
-            externalBlasts = Compat.ConflictDetector.Has("ProceduralPyrotechnics");
+            externalContrails = Compat.ConflictDetector.Has("Contrails");
+            externalWake = Compat.ConflictDetector.Has("WakeSplashEffects");
+            externalAero = Compat.ConflictDetector.Has("FAR");
+            externalBlasts = Compat.ConflictDetector.Has("ProceduralPyrotechnics") || Compat.ConflictDetector.Has("VolumetricExplosionFX");
             externalPlasma = Compat.ConflictDetector.Has("Firefly");
-            externalTrails = Compat.ConflictDetector.Has("RaymarchedPlumeTrails");
+            externalTrails = Compat.ConflictDetector.Has("RaymarchedPlumeTrails") || Compat.ConflictDetector.Has("VolumetricSmoke");
         }
 
         void PopulatePlasma(PlanetView view, Vessel craft, Vector3 camera, PlanetAssets assets, Matrix4x4 bodyToWorld,
@@ -494,7 +501,7 @@ namespace ReAtmo
         {
             bool plasma = reentryPlasma.Value && !externalPlasma;
             if ((!plasma && !bowShock.Value) || craft == null || craft.isEVA ||
-                craft.ReferenceTransform == null || craft.atmDensity < 1e-7) return;
+                craft.ReferenceTransform == null || !(craft.atmDensity > 0)) return;
             Vector3 at = (Vector3)((craft.GetWorldPos3D() - (Vector3d)camera) * 0.001);
             if (at.sqrMagnitude > 1.35f * 1.35f) return;
             // The shock follows the same altitude-dependent wind as the vessel,
@@ -505,12 +512,17 @@ namespace ReAtmo
             Vector3 velocity = (Vector3)craft.srf_velocity - air;
             float speed = velocity.magnitude;
             float sound = (float)craft.speedOfSound;
-            if (!(sound > 1f)) return;
+            if (!(sound > 0 && speed > 0) || float.IsInfinity(speed)) return;
             float mach = speed / sound;
-            plasma &= mach > 4.8f && speed > 1450f;
+            float density = (float)craft.atmDensity;
+            float ambient = (float)craft.atmosphericTemperature;
+            float gamma = (float)craft.mainBody.atmosphereAdiabaticIndex;
             float pressurePa = 0;
-            float strength = bowShock.Value ? BowShockPass.Strength(mach, speed, (float)craft.atmDensity, out pressurePa) : 0;
-            if (!plasma && strength <= 0) return;
+            float strength = bowShock.Value ? BowShockPass.Strength(mach, speed, density, out pressurePa) : 0;
+            // The smallest permitted nose gives an upper bound. Skip the
+            // mesh fit in ordinary flight when neither effect can be visible.
+            if (strength <= 0 && (!plasma ||
+                !(PlanetPasses.PlasmaHeat(speed,mach,density,0.65f,ambient,gamma) > 0))) return;
             var radius = 0.5f * craft.vesselSize;
             if (plasmaHull.TryFit(craft, out Vector3 hullCenter, out Vector3 hullRadius))
             {
@@ -521,20 +533,20 @@ namespace ReAtmo
             radius.y = Mathf.Clamp(radius.y, 0.65f, 62f);
             radius.z = Mathf.Clamp(radius.z, 0.65f, 62f);
             Matrix4x4 frame = Matrix4x4.Rotate(Quaternion.Inverse(craft.ReferenceTransform.rotation));
-            float heat = plasma ? PlanetPasses.PlasmaHeat(speed, mach, (float)craft.atmDensity,
-                Mathf.Min(radius.x, Mathf.Min(radius.y, radius.z))) : 0;
+            float heat = plasma ? PlanetPasses.PlasmaHeat(speed, mach, density,
+                Mathf.Min(radius.x, Mathf.Min(radius.y, radius.z)), ambient, gamma) : 0;
             if (bowShock.Value)
             {
                 // Hot gas can refract even when the cold dynamic-pressure estimate is weak.
-                if (heat > 0.014f)
+                if (heat > 0)
                     strength = Mathf.Max(strength, heat * Mathf.SmoothStep(0,1,
                         Mathf.InverseLerp(0.000001f,0.00007f,(float)craft.atmDensity)));
                 if (strength > 0) BowShockPass.Fit(view, at, radius * 0.001f, frame, velocity / speed, mach, strength, pressurePa);
             }
-            if (heat <= 0.014f) return;
+            if (!(heat > 0)) return;
             view.PlasmaCenter = new Vector4(at.x, at.y, at.z, heat);
             view.PlasmaWind = velocity / speed;
-            view.PlasmaWind.w = Mathf.Clamp(mach, 4.8f, 35f);
+            view.PlasmaWind.w = mach;
             view.PlasmaBounds = radius * 0.001f;
             view.PlasmaFrame = frame;
         }
@@ -738,7 +750,7 @@ namespace ReAtmo
             // finishes. Delay trail extraction so submerged cameras can skip it.
             if (flightTrails.HasOwner && !pv.BelowWater)
                 flightTrails.Fill(pv, body, camera, body.scaledBody != null ? body.scaledBody.transform.rotation : body.transform.rotation,
-                    trailSmoke.Value && !externalTrails, contrails.Value);
+                    trailSmoke.Value && !externalTrails, DrawContrails);
             if (avalanches.Value && snowCover.Value && pv.StormLayer != null && pv.UnitsToKm <= 0.001f &&
                 !pv.BelowWater && HighLogic.LoadedSceneIsFlight && FlightGlobals.ready)
                 avalanche.Populate(pv,body,camera,FlightGlobals.ActiveVessel);

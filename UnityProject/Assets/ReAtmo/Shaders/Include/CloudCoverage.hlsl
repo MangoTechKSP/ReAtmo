@@ -141,7 +141,13 @@ float2 BaseWeather(float3 p, float footprint)
     float pixel = footprint * _RC_Noise.x;
     float front = PerlinFbm(advected * float3(1.13, 1.94, 1.13), pixel * (1.6 + winding * 3.4), 6);
     float showers = PerlinFbm((local + flow * (0.18 - winding * 0.15)) * 6.7, pixel * 6.7, 6);
-    front = lerp(front, Perlin3(local * 1.72 + 0.13 * flow), winding * 0.25);
+    // Keep the locations of pressure systems. Where the rotating chart
+    // has stretched a front, give the round, unturned parcels more weight.
+    // This uses the same noise sample for the shell and the volume bake.
+    float liquid = _RC_Climate.y < 0.5 && _RC_Jets <= 0 ? 1.0 : 0.0;
+    float breakup = winding * 0.25 + liquid * (0.08 + 0.05*winding);
+    float parcels = Perlin3(local * 1.72 + 0.13 * flow);
+    front = lerp(front, parcels, breakup) * (1 + liquid * 0.06 * (1-winding));
     float latitude = asin(clamp(p.y, -1.0, 1.0)) + flow.y * 0.14;
     float belt = cos(latitude * 6.7) * (1.0 - smoothstep(1.10, 1.53, abs(latitude)));
     float moisture = 0.495 + belt * (0.063 * _RC_Shape.x) + front * 1.52;
@@ -185,13 +191,18 @@ float2 CloudWeather(float3 p, float footprint)
     if (_RC_Climate.w < 0.5) return BaseWeather(p, footprint);
     float4 cyclone;
     float3 wind = EarthFlow(p, footprint, cyclone);
+    // Bound only the backtrace of fast liquid parcels. A displaced chart
+    // should not stretch a small cumulus cell over a whole forecast interval.
+    // The physical wind, cyclone masks and high ice advection are unchanged.
+    bool liquid = _RC_Climate.y < 0.5 && _RC_Jets <= 0;
+    float3 chartWind = liquid ? wind * rsqrt(1 + dot(wind,wind) / 1764.0) : wind;
     float2 weather;
     if (_RC_Map.x > 0.5)
     {
         // Crossfade two offset advections; each resets at zero weight.
         // Integer cycles make the final frame continuous into the next year.
         float t = frac(_RW_Season.x * 730);
-        float3 stepDir = wind * lerp(43229.0, 64844.0, _RC_Climate.y) / 6371000.0;
+        float3 stepDir = chartWind * lerp(43229.0, 64844.0, _RC_Climate.y) / 6371000.0;
         // Interpolate across adjacent quantised contour levels, keeping
         // the original chart in the blend even at the finest page pitch.
         float lod = log2(max(footprint * _RC_Map.y / (2 * RA_PI), 1.6));
@@ -204,12 +215,14 @@ float2 CloudWeather(float3 p, float footprint)
         float3 parcel = p * 117 + _RC_Shape.z;
         float3 tangent = wind * rsqrt(49 + dot(wind,wind));
         float cells = PerlinFbm(parcel, footprint * 117, 3);
-        float3 drift = tangent * (0.39 + 0.22*cells);
-        cells = 0.46*cells + 0.27*(Perlin3(parcel-drift)+Perlin3(parcel+drift));
+        float3 drift = tangent * (liquid ? 0.24 + 0.14*cells : 0.39 + 0.22*cells);
+        float along = 0.5 * (Perlin3(parcel-drift)+Perlin3(parcel+drift));
+        float weight = liquid ? 0.39 * (1-smoothstep(0.17,0.48,footprint*117)) : 0.54;
+        cells = lerp(cells,along,weight);
         weather.x = weather.x * _RC_Map.w + cells * 0.31;
         weather.y = saturate(weather.y * 2.25 + cells * 0.36);
     }
-    else weather = BaseWeather(normalize(p - wind * 0.0018), footprint);
+    else weather = BaseWeather(normalize(p - chartWind * 0.0018), footprint);
     float belt = p.y - 0.06 - 0.13 * _RW_Season.y;
     float moisture = 1 - smoothstep(0.02, 0.22, abs(belt));
     weather += float2(0.11, 0.18) * moisture;

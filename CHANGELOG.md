@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.4.1
+
+- Scan installed plugins at startup. Block competing Scatterer and EVE runtimes, warn about TUFX and overlapping effects, and show automatic handoffs in Overview. Yield flight loads to FAR without changing saved settings.
+- Add optional solar refraction near the horizon, soften the violet atmospheric rim and correct off-axis stellar disc projection and depth sampling.
+- Add optional brief hull arcs when entering an active aurora. Keep them off when an external aurora renderer is present.
+- Refine stock and RSS orbital clouds with animated spherical detail. Reduce elongated liquid clouds and high-altitude sampling bands.
+- Control distant ocean glint in gamma, linear and HDR rendering while retaining nearby reflections.
+- Use air pressure, heating and ambient conditions for plasma onset without a fixed altitude gate. Correct double attenuation of pressure in the optional fluid aerodynamic model.
+- Provide CKAN metadata with explicit conflicts and optional Parallax Continued and KSPCommunityFixes recommendations.
+
 ## 1.4.0
 
 - Use flat clouds throughout map view and the tracking station. Keep altitude-based blending for flight cameras.

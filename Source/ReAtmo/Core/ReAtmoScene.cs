@@ -46,10 +46,11 @@ namespace ReAtmo
                 Destroy(this);
                 return;
             }
-            if (!ReAtmoLoader.EnsureInitialized())
+            bool ready = ReAtmoLoader.EnsureInitialized();
+            if (HighLogic.LoadedScene == GameScenes.MAINMENU && ReAtmoLoader.Instance != null)
+                ReAtmoLoader.Instance.ShowConflictDialogOnce();
+            if (!ready)
             {
-                if (HighLogic.LoadedScene == GameScenes.MAINMENU && ReAtmoLoader.Instance != null)
-                    ReAtmoLoader.Instance.ShowConflictDialogOnce();
                 Destroy(this);
                 return;
             }

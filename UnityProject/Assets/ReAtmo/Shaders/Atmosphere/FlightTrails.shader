@@ -169,6 +169,62 @@ Shader "ReAtmo/Environment/FlightTrails"
             }
             ENDCG
         }
+        Pass
+        {
+            Name "AuroraArc"
+            Blend One One
+            ZTest LEqual
+            ColorMask RGB
+            CGPROGRAM
+            #pragma target 3.5
+            #pragma vertex ArcVertex
+            #pragma fragment ArcPixel
+            #include "UnityCG.cginc"
+
+            // Eye-space metres, one camera-facing strip per pair of hull contacts.
+            // Also compare sampled depth when the camera colour target is detached.
+            UNITY_DECLARE_DEPTH_TEXTURE(_CameraDepthTexture);
+            float4 _AA_Eye[13], _AA_Params;
+            struct ArcVaryings
+            {
+                float4 position : SV_POSITION;
+                float4 screen : TEXCOORD0;
+                float2 offsetDepth : TEXCOORD1;
+            };
+
+            ArcVaryings ArcVertex(uint vertex : SV_VertexID)
+            {
+                uint index=vertex/6, v=vertex%6;
+                float3 a=_AA_Eye[index].xyz, b=_AA_Eye[index+1].xyz;
+                float4 p=mul(UNITY_MATRIX_P,float4(a,1));
+                float4 q=mul(UNITY_MATRIX_P,float4(b,1));
+                float2 dir=(q.xy/max(0.001,q.w)-p.xy/max(0.001,p.w))*_ScreenParams.xy;
+                dir*=rsqrt(max(1e-8,dot(dir,dir)));
+                float end=(v==1 || v==2 || v==4) ? 1 : 0;
+                float side=(v==2 || v==4 || v==5) ? 1 : -1;
+                float4 pos=lerp(p,q,end);
+                float depth=-lerp(a.z,b.z,end);
+                float core=clamp(0.5*_ScreenParams.y*abs(UNITY_MATRIX_P._m11)*_AA_Params.x/max(depth,0.001),0.72,3.2);
+                pos.xy+=(float2(-dir.y,dir.x)*side*4+dir*(end-0.5))*core*2*pos.w/_ScreenParams.xy;
+                ArcVaryings o;
+                o.position=pos;
+                o.screen=ComputeScreenPos(pos);
+                o.offsetDepth=float2(side*4,depth);
+                return o;
+            }
+
+            float4 ArcPixel(ArcVaryings i) : SV_Target
+            {
+                float depth=i.offsetDepth.y;
+                if (depth<_AA_Params.z || (_AA_Params.w>0 && depth>=_AA_Params.w)) discard;
+                float surface=LinearEyeDepth(SAMPLE_DEPTH_TEXTURE_PROJ(_CameraDepthTexture,UNITY_PROJ_COORD(i.screen)));
+                if (depth>surface) discard;
+                float x=i.offsetDepth.x;
+                float3 light=float3(0.86,0.96,1)*exp(-1.7*x*x)+float3(0.085,0.27,0.66)*exp(-0.30*x*x);
+                return float4(light*_AA_Params.y,0);
+            }
+            ENDCG
+        }
     }
     Fallback Off
 }

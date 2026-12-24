@@ -43,7 +43,8 @@ namespace ReAtmo.RenderCore
             // Depth rows may differ, but both cameras must trace the same rays.
             var p=near.projectionMatrix;
             return (p.GetRow(0)-projection.GetRow(0)).sqrMagnitude<1e-9f &&
-                (p.GetRow(1)-projection.GetRow(1)).sqrMagnitude<1e-9f;
+                (p.GetRow(1)-projection.GetRow(1)).sqrMagnitude<1e-9f &&
+                (p.GetRow(3)-projection.GetRow(3)).sqrMagnitude<1e-9f;
         }
 
         internal void Capture(CommandBuffer cb, Material lens, SunFlareView source, int key, Vector2 screen)
@@ -64,7 +65,7 @@ namespace ReAtmo.RenderCore
             keys[count++]=key;
             var block=PlanetPasses.block;
             block.Clear();
-            block.SetVector("_RL_Source",new Vector4(screen.x,screen.y,SunFlarePass.DiscRadius(source,owner),owner.aspect));
+            SunFlarePass.BindDisc(block,source,owner,screen);
             block.SetVector("_RL_Ray",new Vector4(0,0,0,source.EyeDepth));
             cb.DrawProcedural(Matrix4x4.identity,lens,2,MeshTopology.Triangles,3,1,block);
         }

@@ -18,8 +18,10 @@ namespace ReAtmo.Atmosphere
 
         private IntSetting steps, gpuBudget;
         private FloatSetting exposure;
-        private BoolSetting aurora, moonlight, moonShadows, eclipseLighting, oceanSpectrum, oceanReflections, dropletOptics, icePillars, iceHalo, cloudCorona, cloudGlory;
+        private BoolSetting aurora, auroraArcs, moonlight, moonShadows, eclipseLighting, oceanSpectrum, oceanReflections, dropletOptics, icePillars, iceHalo, cloudCorona, cloudGlory;
+        private bool externalAurora;
         private FloatSetting auroraBrightness;
+        private readonly AuroraDischarge discharge = new AuroraDischarge();
         private FloatSetting jitter;
         private ChoiceSetting composite;
         private BoolSetting flipRays;
@@ -57,6 +59,7 @@ namespace ReAtmo.Atmosphere
             cloudCorona = settings.Bool("cloudCorona", false);
             exposure = settings.Float("exposure", 10f, 2f, 30f);
             aurora = settings.Bool("aurora",true);
+            auroraArcs = settings.Bool("auroraArcs",true);
             auroraBrightness = settings.Float("auroraBrightness",1f,0f,2f);
             jitter = settings.Float("jitter", 0.6f, 0f, 1f);
             composite = settings.Choice("composite", new[] { "opt_composite_exact", "opt_composite_blend" }, 0);
@@ -67,7 +70,11 @@ namespace ReAtmo.Atmosphere
         internal bool CanReplaceSky => IsRunning && material != null && lutMaterial != null;
         public bool CanDraw(PlanetView view) { return CanReplaceSky && view.HasAtmosphere; }
 
-        public override void Create() { CreateMaterials(); }
+        public override void Create()
+        {
+            externalAurora = Compat.ConflictDetector.Has("RealisticVolumetricAurorae");
+            CreateMaterials();
+        }
 
         public override void OnShadersReloaded()
         {
@@ -103,6 +110,7 @@ namespace ReAtmo.Atmosphere
 
         private void DestroyMaterials()
         {
+            discharge.Clear();
             if (lutMaterial != null) Object.Destroy(lutMaterial);
             if (material != null) Object.Destroy(material);
             if (tornadoMaterial != null) Object.Destroy(tornadoMaterial);
@@ -128,7 +136,7 @@ namespace ReAtmo.Atmosphere
                 WorkFraction = budget * 0.01f,
                 Jitter = jitter.Value,
                 Exposure = exposure.Value,
-                AuroraGain = aurora.Value ? auroraBrightness.Value : 0,
+                AuroraGain = aurora.Value && !externalAurora ? auroraBrightness.Value : 0,
                 DisableOceanSpectrum = !oceanSpectrum.Value,
                 DisableSeaReflections = !oceanReflections.Value,
                 DisableDropletOptics = !dropletOptics.Value,
@@ -148,6 +156,8 @@ namespace ReAtmo.Atmosphere
 
         internal void SyncEntry(bool active)
         {
+            if (!active || !IsRunning || !ReAtmoScene.LocalPassActive || externalAurora || !aurora.Value ||
+                !auroraArcs.Value || auroraBrightness.Value<=0) discharge.Clear();
             if (!active || !IsRunning || !ReAtmoScene.LocalPassActive || Time.frameCount - lastPlasmaFrame > 1)
                 stockEntry.Restore();
         }
@@ -178,6 +188,7 @@ namespace ReAtmo.Atmosphere
             {
                 var env = FeatureRegistry.Get<EnvironmentFeature>();
                 PlanetView local = views.Count != 0 ? views[0] : null;
+                if (local == null || local.Aurora.Top<=0) discharge.Clear();
                 if (local != null) local.BlastCount = 0;
                 if (env != null && env.IsRunning && env.Blasts.Active && blastMaterial != null && blastMaterial.shader.isSupported)
                 {
@@ -242,6 +253,9 @@ namespace ReAtmo.Atmosphere
                         }
                         PlanetPasses.DrawPlasma(cb, plasmaMaterial, pv, rc.Camera, s);
                     }
+                    if (auroraArcs.Value && s.AuroraGain>0 && pv.Aurora.Top>0 &&
+                        (rc.Kind==CameraKind.Local || rc.Kind==CameraKind.LocalFar))
+                        discharge.Render(rc,cb,trailMaterial,pv,s.AuroraGain);
                 }
             }
             finally { run.Close(cb); }

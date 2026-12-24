@@ -14,8 +14,28 @@ Shader "ReAtmo/Optics/Lens"
         float4 _RL_Lens, _RL_Diffraction, _RL_Internal, _RL_SensorBloom;
         float4 _RL_Image[8], _RL_Tint[8];
         float4 _RL_Disc, _RL_Limbs[8];
+        float4 _RL_DiscMap, _RL_DiscInverse, _RL_Perspective;
         float _RL_Shaped;
         float4 _RL_Curves[8], _RL_Fronts[8];
+
+        // The sensor and far tile are indexed by the same stellar tangent
+        // coordinates as the eclipse masks. Depth is sampled in camera UV.
+        float2 DiscScreenUV(float2 disc)
+        {
+            float2 offset = disc;
+            if (_RL_Perspective.w > 0)
+                offset = float2(dot(_RL_DiscMap.xy,disc),dot(_RL_DiscMap.zw,disc)) /
+                    max(1e-5, 1 + dot(_RL_Perspective.xy,disc));
+            return 0.5 + 0.5 * _RL_Source.xy + offset * _RL_Source.z / float2(_RL_Source.w,1);
+        }
+
+        float2 DiscCoordinates(float2 offset)
+        {
+            if (_RL_Perspective.w <= 0) return offset;
+            float2 q = float2(dot(_RL_DiscInverse.xy,offset),dot(_RL_DiscInverse.zw,offset));
+            float z = 1 - dot(_RL_Perspective.xy,q);
+            return z > 1e-5 ? q / z : float2(2,2);
+        }
 
         float DiscClearance(float2 p)
         {
@@ -45,8 +65,7 @@ Shader "ReAtmo/Optics/Lens"
 
         float CaptureFar(FullscreenVaryings i) : SV_Target
         {
-            float2 offset = (i.uv - 0.5) * (2.4 * _RL_Source.z);
-            float2 uv = 0.5 + 0.5 * _RL_Source.xy + offset / float2(_RL_Source.w, 1);
+            float2 uv = DiscScreenUV((i.uv - 0.5) * 2.4);
             if (any(uv < 0) || any(uv > 1)) return 1;
             return LocalDepth(uv);
         }
@@ -108,15 +127,15 @@ Shader "ReAtmo/Optics/Lens"
                 bool centre = (taps & 1) != 0 && k == 0;
                 float ring = centre ? 0 : sqrt((pair * 2.0 + 1.0 + (taps & 1)) / taps);
                 float phase = pair * 2.3999632 + ((k & 1) != 0 ? 3.14159265 : 0);
-                float2 delta = float2(cos(phase), sin(phase)) * (ring * _RL_Source.z);
-                float2 uv = 0.5 + _RL_Source.xy * 0.5 + delta / float2(_RL_Source.w, 1);
+                float2 disc = float2(cos(phase), sin(phase)) * ring;
+                float2 uv = DiscScreenUV(disc);
                 if (any(uv < 0) || any(uv > 1)) continue;
                 // The CPU already integrates celestial masks. Condition depth
                 // probes on the exposed part to avoid counting the limb twice.
-                if (_RL_Disc.x > 0 && DiscClearance(delta / _RL_Source.z) <= 0) continue;
+                if (_RL_Disc.x > 0 && DiscClearance(disc) <= 0) continue;
                 // Classify the depth taps before averaging. A bilinear fringe
                 // between complementary near and far blockers is not open sky.
-                visible += smoothstep(0.502, 0.92, OpenDepth(uv, delta / _RL_Source.z));
+                visible += smoothstep(0.502, 0.92, OpenDepth(uv, disc));
                 count++;
             }
             float clouds = _RL_Transmission.z > 0.5 ? tex2D(_RL_CloudMask, float2(0.5,0.5)).r : 1;
@@ -191,14 +210,16 @@ Shader "ReAtmo/Optics/Lens"
                 element = 4;
             }
             extent = max(extent, 0.001);
-            float2 offset = corner * extent;
+            // A wide-angle photosphere may extend past the normal glow quad.
+            // Preserve the optical falloff radius independently of raster bounds.
+            float2 offset = corner * (element == 0 ? max(extent, _RL_Perspective.z) : extent);
             float2 p = center + 2 * (axis * offset.x + float2(-axis.y,axis.x) * offset.y) / float2(_RL_Source.w, 1);
             float4 sensor = tex2Dlod(_RL_Sensor, float4(0.5,0.5,0,0));
             float3 light = sensor.rgb * gain;
             if (max(light.r,max(light.g,light.b)) < 0.00002) p = 3;
             p.y *= _ProjectionParams.x * _RA_Flip.x;
             o.position = float4(p, 0, 1);
-            o.lensOffset = corner * extent;
+            o.lensOffset = offset;
             o.lighting = float4(light, sensor.a);
             o.optics = float4(extent, _RL_Source.z, _RL_SensorBloom.z);
             o.element = element;
@@ -222,12 +243,12 @@ Shader "ReAtmo/Optics/Lens"
             }
             else if (i.element == 0)
             {
-                float core = 1 - smoothstep(i.optics.z * 0.84, i.optics.z * 1.12, r);
+                float2 discUV = DiscCoordinates(i.lensOffset / i.optics.z);
+                float core = 1 - smoothstep(0.84, 1.12, length(discUV));
                 // Occlusion clips the source image, while the integrated
                 // sensor response still drives every reflection and halo.
                 UNITY_BRANCH if (_RL_Disc.y > 0 && core > 0)
                 {
-                    float2 discUV = i.lensOffset / i.optics.z;
                     float clear = 1;
                     if (_RL_Disc.x > 0)
                         clear = smoothstep(-_RL_Disc.z, _RL_Disc.z, DiscClearance(discUV));
@@ -247,8 +268,8 @@ Shader "ReAtmo/Optics/Lens"
                 float wing = pow(1 + q * q, -1.62) * _RL_Lens.y;
                 float ring = r / max(0.0005, width);
                 float diffract = abs(sin(ring * 3.8317)) / (1 + ring * ring);
-                response = core * 1.7 + wing * 0.52 + diffract * _RL_Lens.z * 0.065;
-                response *= 1 - smoothstep(0.73, 1, r / i.optics.x);
+                response = core * 1.7 + (wing * 0.52 + diffract * _RL_Lens.z * 0.065) *
+                    (1 - smoothstep(0.73, 1, r / i.optics.x));
             }
             else if (i.element == 1)
             {

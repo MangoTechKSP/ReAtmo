@@ -84,6 +84,7 @@ Shader "ReAtmo/Clouds/Flat"
             CGPROGRAM
             #pragma vertex FullscreenVert
             #pragma fragment Frag
+            #include "../Include/FlatCloudDetail.hlsl"
 
             float4 Frag(FullscreenVaryings i) : SV_Target
             {
@@ -110,19 +111,9 @@ Shader "ReAtmo/Clouds/Flat"
                         float cosView = abs(dot(n, ray.dir));
                         float footprint = tc * _RA_March.z / (rc * max(cosView, 0.08));
                         float3 dir = mul(toLayer,n);
-                        float2 weather = ShellWeather(dir,footprint);
-                        float a = CloudOpacity(dir,footprint,true,weather.x);
-                        if (_RC_Climate.y > 0.5 && a > 0.002)
-                        {
-                            float frequency = _RC_Noise.y * 0.67;
-                            float resolved = 1.0-smoothstep(0.07,0.42,footprint*frequency);
-                            if (resolved > 0.001)
-                            {
-                                float3 advected = dir * frequency * float3(0.52,1.64,0.52) + _RC_Shape.z * 0.58;
-                                float fibers = PerlinFbm(advected,float(footprint*frequency),3);
-                                a *= lerp(1.0,smoothstep(-0.31,0.27,fibers),0.53*resolved);
-                            }
-                        }
+                        float2 weather = FlatWeather(dir,footprint);
+                        float detailRelief;
+                        float a = FlatOpacity(dir,footprint,weather,detailRelief);
 
                         if (a > 0.002)
                         {
@@ -140,7 +131,7 @@ Shader "ReAtmo/Clouds/Flat"
                                     float h=CloudTop(weather);
                                     float reach = _RC_Shell.y / rc * 0.51 / max(muSun,0.14);
                                     float3 n2 = normalize(n + tangent * reach);
-                                    float2 neighbour = ShellWeather(mul(toLayer,n2),footprint);
+                                    float2 neighbour = FlatWeather(mul(toLayer,n2),footprint);
                                     float rise = CloudTop(neighbour)-h + 0.54*(neighbour.x-weather.x);
                                     float tau = smoothstep(-0.04,0.47,rise)*saturate(tl*1.7);
                                     // A taller windward neighbour masks direct light;
@@ -160,18 +151,7 @@ Shader "ReAtmo/Clouds/Flat"
                             float wrap = saturate((muSun + 0.3) / 1.3);
                             float3 direct = sunLight * wrap * relief;
 
-                            if (_RC_Shape.y > 0 && !below && _RC_Jets < 0.5)
-                            {
-                                float frequency = _RC_Noise.y * 2.8;
-                                float resolved = 1.0 - smoothstep(0.06, 0.38, footprint * frequency);
-                                if (resolved > 0.001)
-                                {
-                                    float top = CloudTop(weather);
-                                    float sculpt = PerlinFbm(dir * frequency + _RC_Noise.w, footprint * frequency, 3);
-                                    float contrast = lerp(0.17, 0.34, top);
-                                    direct *= 1.0 + (sculpt - 0.48) * contrast * resolved;
-                                }
-                            }
+                            direct *= 1 + detailRelief * (below ? 0.22 : 0.68);
 
                             // From underneath, thick cloud lets little sunlight through; from above it is bright.
                             float through = exp(-a * 2.2) * 0.9 + 0.1;
@@ -181,7 +161,7 @@ Shader "ReAtmo/Clouds/Flat"
                             float silver = forward * (exp(-1.3*a*slant) - exp(-5.2*a*slant));
                             direct *= below ? through : lerp(0.54, 0.92, core);
                             direct += sunLight * silver * 0.27;
-                            alpha = SlantAlpha(a, cosView);
+                            alpha = SlantAlpha(a, cosView) * FlatLimb(rc,tc,cosView,ray.originRadius);
                             bool corona = _RA_SunDir.w > 0 && _RC_Climate.x > 0 && _RC_Climate.y < 0.5 && _RC_Jets < 0.5;
                             bool sunCorona = corona && dot(ray.dir, sunDir) > 0.99;
                             float thin = saturate(1 - alpha / max(_RC_Weight, 1e-4));

@@ -66,7 +66,7 @@ namespace ReAtmo.Flares
         private IntSetting taps;
         private ChoiceSetting reflections;
         private BoolSetting discDetail, diffraction, fineRings, irisHalo, sensorBloom, clouds, exhaustFlare, lightFlare;
-        private BoolSetting farOcclusion;
+        private BoolSetting farOcclusion, refraction;
         private readonly LensDepthAtlas farDepth = new LensDepthAtlas();
         private int farLamps, farNozzles;
         private readonly VesselLightFlares lamps = new VesselLightFlares();
@@ -89,6 +89,7 @@ namespace ReAtmo.Flares
             sensorBloom = builder.Bool("streak", true, false, false, true, true);
             clouds = builder.Bool("cloudOcclusion", true, false, true, true, true);
             farOcclusion = builder.Bool("farOcclusion", true);
+            refraction = builder.Bool("refraction", true);
             exhaustFlare = builder.Bool("exhaustFlare", true, false, true, true, true);
             lightFlare = builder.Bool("lightFlare", true, false, true, true, true);
         }
@@ -198,6 +199,8 @@ namespace ReAtmo.Flares
             emitter.ResetLimbs();
             emitter.UseDepth = menu || local;
             emitter.EyeDepth = 0;
+            emitter.VerticalScale = 1;
+            emitter.ApparentUp = Vector3.zero;
             emitter.SourceDistance = 0;
             emitter.Visibility = emitter.Brightness = 1;
             if (menu)
@@ -213,7 +216,7 @@ namespace ReAtmo.Flares
                     if (!planet.AtmosphereFrame.Equals(Matrix4x4.identity))
                     {
                         if (emitter.AddSpheroid(-planet.CameraPosKm,planet.RadiusKm,planet.AtmosphereFrame,
-                            emitter.Direction,camera.transform.up,emitter.AngularRadius)) return;
+                            emitter.Direction,SunFlarePass.CameraUp(camera),emitter.AngularRadius)) return;
                         continue;
                     }
                     emitter.Visibility *= Occlusion(-planet.CameraPosKm, emitter.Direction, planet.RadiusKm, emitter.AngularRadius, camera);
@@ -240,17 +243,37 @@ namespace ReAtmo.Flares
                 emitter.Style = profile;
                 emitter.Direction = direction;
                 emitter.AngularRadius = (float)Math.Asin(body.Radius / distance);
+                emitter.VerticalScale = 1;
+                emitter.ApparentUp = Vector3.zero;
+                CelestialBody refractor = null;
+                if (refraction.Value && atmosphere?.IsRunning == true)
+                {
+                    var air = SunFlarePass.FindAir(planets, emitter.Direction);
+                    if (air != null)
+                    {
+                        for (int n = 0; n < bodies.Count; n++)
+                        {
+                            var source = bodies[n].Body;
+                            if (source == null || source.bodyName != air.Name) continue;
+                            if (SolarRefraction.Apply(emitter, air, (float)source.atmospherePressureSeaLevel))
+                                refractor = source;
+                            break;
+                        }
+                    }
+                }
                 if (!OnScreen(out Vector2 screen, out float edge)) continue;
                 if (far) { Submit(screen, edge, i); continue; }
                 double baseline = home == null || sunBody == null ? distance : (home.position - sunBody.position).magnitude;
                 emitter.Brightness = Mathf.Clamp((float)Math.Pow(Math.Max(1, baseline) / distance, 2 * profile.DistanceFalloff), 0.015f, 8);
                 emitter.ResetLimbs();
-                emitter.Visibility = StarVisibility(position, direction, distance, emitter.AngularRadius, i, camera);
+                emitter.Visibility = StarVisibility(position, direction, distance, emitter.AngularRadius, i, camera, refractor);
                 Submit(screen, edge, i);
             }
 
             if (!local) return;
             PlanetView sea = planets.Count > 0 && planets[0].OceanOrigin.w > 0 ? planets[0] : null;
+            emitter.VerticalScale = 1;
+            emitter.ApparentUp = Vector3.zero;
             if (exhaustFlare.Value) SubmitNozzle();
             if (lightFlare.Value)
             {
@@ -278,7 +301,7 @@ namespace ReAtmo.Flares
             }
         }
 
-        private float StarVisibility(Vector3d position, Vector3d direction, double distance, double lightRadius, int star, Camera camera)
+        private float StarVisibility(Vector3d position, Vector3d direction, double distance, double lightRadius, int star, Camera camera, CelestialBody refractor)
         {
             var bodies = BodyRegistry.All;
             float clear = 1;
@@ -289,7 +312,13 @@ namespace ReAtmo.Flares
                 if (n == star || bodies[n].Body == null) continue;
                 Vector3d rel = bodies[n].Body.position - position;
                 if (rel.sqrMagnitude >= distance * distance) continue;
-                float candidate = Occlusion(rel, direction, bodies[n].Radius, lightRadius, camera, bodies[n]);
+                // Distant eclipsers share the apparent displacement of the
+                // star. The local planet clips its flattened, lifted image.
+                bool localLimb = bodies[n].Body == refractor;
+                float candidate = localLimb
+                    ? Occlusion(rel, ((Vector3d)emitter.Direction).normalized, bodies[n].Radius,
+                        lightRadius * emitter.VerticalScale, camera, bodies[n])
+                    : Occlusion(rel, direction, bodies[n].Radius, lightRadius, camera, bodies[n]);
                 if (candidate >= 1) continue;
                 if (candidate <= 0) return 0;
                 if (candidate < clear) clear = candidate;
@@ -324,7 +353,7 @@ namespace ReAtmo.Flares
                 var frame = PlanetCollector.LensFrame(body);
                 if (!frame.Equals(Matrix4x4.identity))
                     return emitter.AddSpheroid(center.x,center.y,center.z,radius,frame,(Vector3)towardLight,
-                        camera.transform.up,lightRadius) ? 0 : 1;
+                        SunFlarePass.CameraUp(camera),lightRadius) ? 0 : 1;
             }
             if (ahead < -distance * lightRadius) return 1;
             double sine = Math.Min(1, radius / distance);
@@ -339,7 +368,7 @@ namespace ReAtmo.Flares
             {
                 Vector3 axis = towardLight;
                 Vector3 tangent = Vector3d.Cross(towardLight, cross).normalized;
-                Vector3 right = Vector3.Cross(camera.transform.up, axis).normalized;
+                Vector3 right = Vector3.Cross(SunFlarePass.CameraUp(camera), axis).normalized;
                 Vector3 up = Vector3.Cross(axis, right);
                 Vector2 plane = new Vector2(Vector3.Dot(tangent, right), Vector3.Dot(tangent, up));
                 emitter.AddLimb(plane.normalized, angle / lightRadius, angular / lightRadius);

@@ -282,6 +282,13 @@ namespace ReAtmo.UI
             GUILayout.Label(Loc.T("ov_mods") + ": "
                 + (ConflictDetector.Detected.Count > 0 ? string.Join(", ", ConflictDetector.Detected.ToArray()) : Loc.T("none")), dimStyle);
 
+            if (ConflictDetector.Has("TUFX")) GUILayout.Label(Loc.T("compat_tufx"), dimStyle);
+            if (ConflictDetector.Overlaps.Count != 0) GUILayout.Label(Loc.T("compat_overlap"), dimStyle);
+            foreach (var item in ConflictDetector.Overlaps)
+                GUILayout.Label(item.Key + " / " + Loc.T(item.Value), dimStyle);
+            foreach (var item in ConflictDetector.Delegated)
+                GUILayout.Label(Loc.T(item.Value) + " → " + item.Key, dimStyle);
+
             int configured = 0;
             foreach (BodyBinding b in BodyRegistry.All) if (b.Config != null) configured++;
             GUILayout.Label(Loc.T("ov_bodies") + ": " + configured + " / " + BodyRegistry.All.Count, dimStyle);

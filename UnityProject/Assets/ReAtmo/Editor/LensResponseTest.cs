@@ -95,6 +95,58 @@ namespace ReAtmo.EditorTools
                 }
 
                 void Check(bool valid, string reason) { if (!valid) throw new Exception(reason); }
+                // Track both solar limbs through sunrise at the surface,
+                // in the stratosphere and from low Earth orbit.
+                var savedSource = source;
+                var savedControls = controls;
+                var savedRotation = camera.transform.rotation;
+                float savedFov = camera.fieldOfView;
+                try
+                {
+                    controls = new FlareSettings { ResolveDisc=true, HdrGain=1, Intensity=1 };
+                    source = new SunFlareView { Style=new SunFlareStyle { Glow=0, Rays=0, Ghosts=0 },
+                        AngularRadius=.00465f };
+                    camera.fieldOfView=3;
+                    foreach (int altitude in new[] { 0,45,400 })
+                    {
+                        var world = new PlanetView { RadiusKm=6371, CameraPosKm=Vector3.up*(6371+altitude),
+                            Medium=new AtmosphereMedium { GroundRadius=6371, Height=100, RayleighScaleHeight=8 } };
+                        float solarHorizon=-Mathf.Acos(6371f/(6371+altitude));
+                        camera.transform.rotation=Quaternion.Euler(-solarHorizon*Mathf.Rad2Deg,0,0);
+                        float previous=-2;
+                        int step=0;
+                        foreach(float degrees in new[] { -34f/60,0,.56f })
+                        {
+                            float altitudeAngle=solarHorizon+degrees*Mathf.Deg2Rad;
+                            var direction=new Vector3(0,Mathf.Sin(altitudeAngle),Mathf.Cos(altitudeAngle));
+                            source.Direction=direction;
+                            Check(!SolarRefraction.Apply(source,world,0) && source.Direction==direction,
+                                "Refraction without pressure");
+                            Check(SolarRefraction.Apply(source,world,101.325f),"Missing refraction");
+                            float apparent=Mathf.Asin(source.Direction.y);
+                            float minutes=(apparent-altitudeAngle)*Mathf.Rad2Deg*60;
+                            Debug.Log("[LensTest] sunrise km="+altitude+" liftArcmin="+minutes+" scale="+source.VerticalScale);
+                            Check(apparent>previous && minutes>0 && source.VerticalScale<1 &&
+                                source.VerticalScale>.08f, "Sunrise inversion or disc collapse");
+                            if (altitude==0 && step==0) Check(minutes>31 && minutes<36,"Earth solarHorizon calibration");
+                            previous=apparent;
+                            Check(Frame("sunrise-"+altitude+"km-"+step)>0,"Empty solar disc");
+                            step++;
+                        }
+                        source.Direction=Vector3.up;
+                        Check(!SolarRefraction.Apply(source,world,101.325f) && source.VerticalScale==1,"Bent zenith");
+                        world.Medium.IsVacuum=true;
+                        source.Direction=Vector3.forward;
+                        Check(!SolarRefraction.Apply(source,world,101.325f),"Refraction in vacuum");
+                    }
+                }
+                finally
+                {
+                    camera.fieldOfView=savedFov;
+                    camera.transform.rotation=savedRotation;
+                    controls=savedControls;
+                    source=savedSource;
+                }
                 // A scaled gas giant is wider at the equator. The ray grazes
                 // real air even though it misses a sphere in camera space.
                 var gas = new PlanetView { RadiusKm=600, AtmosphereFrame=Matrix4x4.Scale(new Vector3(.8f,1,.8f)),
@@ -178,6 +230,71 @@ namespace ReAtmo.EditorTools
                 double unobscured = Frame("disc-full");
                 float centreLight=Pixel(0,0), offAxis=Pixel(-11,0);
                 Check(centreLight>offAxis && offAxis>Pixel(-21,0),"Missing stellar limb darkening");
+                // Use independent pinhole rays, not the renderer's homography.
+                // A circular billboard can conserve total energy while losing a
+                // large part of the limb in a wide-angle corner.
+                void ProjectedDisc(float u, float v, Quaternion orientation, float squash, bool transit, string label)
+                {
+                    camera.fieldOfView = 82;
+                    camera.worldToCameraMatrix = Matrix4x4.Scale(new Vector3(1,1,-1)) *
+                        Matrix4x4.Rotate(Quaternion.Inverse(orientation));
+                    float f = Mathf.Tan(camera.fieldOfView * Mathf.Deg2Rad * .5f);
+                    Vector3 RayAt(float x, float y) => orientation *
+                        new Vector3((2*x-1)*f*w/h, (2*y-1)*f, 1).normalized;
+                    Vector3 axis = RayAt(u,v);
+                    Vector3 right = Vector3.Cross(orientation * Vector3.up,axis).normalized;
+                    Vector3 up = Vector3.Cross(axis,right);
+                    Vector3 vertical = .6f * right + .8f * up;
+                    source.Direction = axis;
+                    source.AngularRadius = .065f;
+                    source.ApparentUp = vertical;
+                    source.VerticalScale = squash;
+                    source.Visibility = transit ? .5f : 1;
+                    source.ResetLimbs();
+                    if (transit) source.AddLimb(new Vector2(.8f,-.6f),1000000,1000000);
+                    Frame("disc-projection-" + label);
+                    Color[] frame = read.GetPixels();
+                    int inside=0, outside=0, missed=0, leaked=0;
+                    float tangent = Mathf.Tan(source.AngularRadius);
+                    for (int y=(int)(v*h)-65; y<=(int)(v*h)+65; y++)
+                    for (int x=(int)(u*w)-65; x<=(int)(u*w)+65; x++)
+                    {
+                        Vector3 ray = RayAt((x+.5f)/w,(y+.5f)/h);
+                        Vector3 p = (ray / Vector3.Dot(ray,axis) - axis) / tangent;
+                        p += vertical * (Vector3.Dot(p,vertical) * (1/squash-1));
+                        float edge = transit ? Vector3.Dot(p,.8f*right-.6f*up) : -1;
+                        float red = frame[y*w+x].r;
+                        if (p.sqrMagnitude < .84f*.84f && edge < -.08f)
+                        {
+                            inside++;
+                            if (red < .3f) missed++;
+                        }
+                        if (p.sqrMagnitude > 1.13f*1.13f || edge > .08f)
+                        {
+                            outside++;
+                            if (red > .01f) leaked++;
+                        }
+                    }
+                    Check(inside > 120 && outside > 1000 && missed == 0 && leaked == 0,
+                        $"Off-axis photosphere {label}: missing {missed}/{inside}, leaked {leaked}/{outside}");
+                    Debug.Log($"[LensTest] {label} verified {inside} inner and {outside} outer rays");
+                }
+                source.UseDepth = false;
+                ProjectedDisc(.22f,.22f,Quaternion.identity,1,false,"lower-left");
+                ProjectedDisc(.78f,.22f,Quaternion.identity,1,false,"lower-right");
+                ProjectedDisc(.22f,.78f,Quaternion.identity,1,false,"upper-left");
+                ProjectedDisc(.78f,.78f,Quaternion.identity,1,false,"upper-right");
+                var overridePose = Quaternion.Euler(13,27,41);
+                ProjectedDisc(.78f,.78f,overridePose,.56f,false,"flattened");
+                ProjectedDisc(.78f,.78f,overridePose,.56f,true,"masked");
+                camera.ResetWorldToCameraMatrix();
+                camera.fieldOfView = 43;
+                source.UseDepth = true;
+                source.ResetLimbs();
+                source.Visibility = source.VerticalScale = 1;
+                source.ApparentUp = Vector3.zero;
+                source.AngularRadius = .047f;
+                Aim(.5f,.5f,0);
                 // Compare the conic against independent ray/spheroid hits,
                 // including tilted axes, grazing views and a second moon.
                 float oldRadius = source.AngularRadius;
@@ -314,6 +431,45 @@ namespace ReAtmo.EditorTools
                     nearWall.SetActive(false);
                     CaptureFar(15);
                     Check(Math.Abs(Frame("split-reset")/unobscured-1)<.002,"Stale split mask");
+                    // The same diagonal edge on either side of the camera split
+                    // must clip the same off-axis, flattened stellar image.
+                    distant.fieldOfView = camera.fieldOfView = 82;
+                    Aim(.78f,.72f,0);
+                    source.ApparentUp = Vector3.up;
+                    source.VerticalScale = .58f;
+                    shield.transform.rotation = Quaternion.AngleAxis(-31,Vector3.forward);
+                    shield.transform.position = source.Direction * (40/source.Direction.z) + shield.transform.up * 6;
+                    atlas.Begin(distant,camera,++index);
+                    farCommands.Clear();
+                    PlanetPasses.SetCamera(farCommands,distant,settings);
+                    Check(SunFlarePass.Project(distant,source.Direction,out Vector2 projected),"Off-axis projection");
+                    atlas.Capture(farCommands,lens,source,1,projected);
+                    atlas.End(farCommands);
+                    distant.Render();
+                    atlas.Bind(source,1);
+                    Check(source.FarMask != null, "Missing oblique far mask");
+                    Frame("split-oblique-far");
+                    var obliqueFar = read.GetPixels();
+                    source.FarMask = null;
+                    camera.clearFlags = CameraClearFlags.SolidColor;
+                    shield.transform.position *= .125f;
+                    shield.transform.localScale *= .125f;
+                    Frame("split-oblique-near");
+                    var obliqueNear = read.GetPixels();
+                    int covered = 0, mismatch = 0;
+                    for (int i=0;i<obliqueNear.Length;i++)
+                    {
+                        bool nearVisible = obliqueNear[i].r > .08f, farVisible = obliqueFar[i].r > .08f;
+                        if (nearVisible) covered++;
+                        if (nearVisible != farVisible) mismatch++;
+                    }
+                    Check(covered > 70 && mismatch < covered*.12f,
+                        $"Split camera projection mismatched {mismatch} of {covered} visible pixels");
+                    shield.transform.rotation = Quaternion.identity;
+                    source.VerticalScale = 1;
+                    source.ApparentUp = Vector3.zero;
+                    distant.fieldOfView = camera.fieldOfView = 43;
+                    atlas.Begin(distant,camera,++index);
                     Check(!atlas.Matches(distant,distant,index),"Different partner camera reused mask");
                     camera.worldToCameraMatrix=Matrix4x4.Rotate(Quaternion.AngleAxis(1,Vector3.up))*camera.worldToCameraMatrix;
                     Check(!atlas.Matches(distant,camera,index),"Overridden view matrix reused mask");
