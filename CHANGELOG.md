@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.3.79
+
+- Respect an explicit zero base altitude on volumetric cloud layers. Continue to use default heights for missing or invalid values and for ground-coincident flat-only layers.
+- Apply the renderer's existing 50 m minimum volume thickness before computing the orbital cloud proxy, its weather scale and shadow height.
+
 ## 1.3.78
 
 - Exclude deployed and reefed ModuleParachute canopies from reentry and bow shock fitting, including multiple canopies on one part. Keep the rigid housing in the fit.

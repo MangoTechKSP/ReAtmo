@@ -58,7 +58,9 @@ namespace ReAtmo.Clouds
 
             // With no atmosphere depth to relate to, fall back to fractions of the radius.
             double h = atmosphereHeightM > 0.0 ? atmosphereHeightM : radiusM * 0.1;
-            double altitudeM = MediumBuilder.LengthOr(node, "altitude", (cfg.Volumetric ? 0.02 : 0.07) * h, radiusM, h);
+            // A volume may start at sea level. A flat shell there would coincide with the ground.
+            double altitudeM = MediumBuilder.LengthOr(node, "altitude", (cfg.Volumetric ? 0.02 : 0.07) * h,
+                radiusM, h, allowZero: cfg.Volumetric);
             double thicknessM = MediumBuilder.LengthOr(node, "thickness", (cfg.Volumetric ? 0.05 : 0.02) * h, radiusM, h);
             // Translated layers describe vertical extent on each type.
             // Use their union when no explicit thickness overrides it.
@@ -83,6 +85,8 @@ namespace ReAtmo.Clouds
             // Derive the proxy, weather frequencies and wind radius from the same shell.
             if (cfg.Volumetric)
             {
+                // Match the marcher's minimum extent before computing the proxy and weather scale.
+                thicknessM = System.Math.Max(50.0, thicknessM);
                 bottomKm = (float)(altitudeM / 1000.0);
                 altitudeM += thicknessM * 0.5;
             }
