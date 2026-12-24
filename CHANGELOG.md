@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.3.86
+
+- Respect mountain relief along the view and cloud self-shadow rays. Use scaled terrain depth for the nearby main body when available, retaining the existing Mirage surface path and the sea-level fallback.
+- Add optional windward cloud thickening using slopes from the existing terrain patch. Keep basin fog independent and avoid extra terrain queries.
+
 ## 1.3.85
 
 - Illuminate storm clouds from orbit and below using cloud coverage, convection and optical depth. The same moving storm cells feed the volumetric layer and its distant shell, with local light diffusing from branched discharge channels.

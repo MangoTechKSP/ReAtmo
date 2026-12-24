@@ -13,7 +13,8 @@ namespace ReAtmo
         byte[] depths=new byte[N*N], spareDepths=new byte[N*N];
         readonly int[] missing=new int[N*N];
         int remaining;
-        bool published, directionalReady;
+        bool published, directionalReady, liftReady;
+        float lastSpeed;
         Vector3 shownCenter,shownEast,shownNorth,groundCenter,shownGround;
         readonly Color32[] mask=new Color32[N*N];
         CelestialBody owner;
@@ -79,6 +80,7 @@ namespace ReAtmo
             // Water, snow and basin fog need static relief even with shadows off.
             // A pending patch may still bind the previous, unshaded texture.
             if(!pv.TerrainShadows) directionalReady=false;
+            if(!pv.TerrainLift) liftReady=false;
             var local=pv.WorldToBody;
             Vector3 pos=local.MultiplyVector(pv.CameraPosKm);
             Vector3 anchor=pos.normalized*pv.RadiusKm;
@@ -112,14 +114,21 @@ namespace ReAtmo
             }
             if(texture==null) texture=new Texture2D(N,N,TextureFormat.RGBA32,false,true)
                 {filterMode=FilterMode.Bilinear,wrapMode=TextureWrapMode.Clamp};
-            if(refresh==0 || (pv.TerrainShadows && (!directionalReady || Time.realtimeSinceStartup>=refresh)))
+            bool directional=pv.TerrainShadows || pv.TerrainLift;
+            if(refresh==0 || (directional && (pv.TerrainShadows!=directionalReady || pv.TerrainLift!=liftReady ||
+                Time.realtimeSinceStartup>=refresh)))
             {
                 if(refresh==0) PrepareRelief();
                 var sun=local.MultiplyVector(pv.SunDir);
                 var air=local.MultiplyVector(wind).normalized;
-                if(refresh==0 || !directionalReady || (sun-oldSun).sqrMagnitude>0.0001f || (air-oldWind).sqrMagnitude>0.005f)
+                float speed=pv.TerrainLift ? Mathf.Min(wind.magnitude,35) : 0;
+                if(refresh==0 || pv.TerrainShadows!=directionalReady || pv.TerrainLift!=liftReady ||
+                    (pv.TerrainShadows && (sun-oldSun).sqrMagnitude>0.0001f) ||
+                    (air-oldWind).sqrMagnitude>0.005f || Mathf.Abs(speed-lastSpeed)>.75f)
                 {
                     directionalReady=pv.TerrainShadows;
+                    liftReady=pv.TerrainLift;
+                    lastSpeed=speed;
                     oldSun=sun;oldWind=air;
                     Vector2 light=new Vector2(Vector3.Dot(east,sun),Vector3.Dot(north,sun));
                     Vector2 lee=new Vector2(-Vector3.Dot(east,air),-Vector3.Dot(north,air));
@@ -131,6 +140,17 @@ namespace ReAtmo
                         float shade=directionalReady ? Ridge(k,light,slope,Cell*Cell/(2*pv.RadiusKm)) : 0;
                         float barrier=directionalReady ? Ridge(k,lee,0.09f) : 0;
                         float deficit=Mathf.Clamp01((barrier-h-0.4f)*0.45f);
+                        // Approximate w = horizontal wind dot terrain gradient.
+                        // Use the other half of B for ascent, retaining the
+                        // existing leeward shading and separate fog mask.
+                        if(liftReady && deficit<=0)
+                        {
+                            int x=k%N, y=k/N;
+                            float dx=heights[x<N-1?k+1:k]-heights[x>0?k-1:k];
+                            float dy=heights[y<N-1?k+N:k]-heights[y>0?k-N:k];
+                            float climb=-speed*(lee.x*dx+lee.y*dy)/(2*Cell);
+                            deficit=-Mathf.SmoothStep(0,1,Mathf.InverseLerp(.24f,4.5f,climb));
+                        }
                         Color32 value=new Color((h-relief.y)/relief.x,Mathf.Clamp01((shade-relief.y)/relief.x),
                             (128+deficit*127)/255,1);
                         value.a=depths[k];
@@ -154,6 +174,7 @@ namespace ReAtmo
             pv.TerrainEast=e; pv.TerrainNorth=n; pv.Terrain=texture;
             pv.TerrainRelief=relief;
             pv.TerrainShadows &= directionalReady;
+            pv.TerrainLift &= liftReady;
         }
 
         // Only the atmospheric pass needs the shelter channel. Supply a

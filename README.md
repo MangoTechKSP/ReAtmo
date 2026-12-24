@@ -73,7 +73,9 @@ The Overview shows the latest 3D cloud resolution and march settings while the m
 
 **Vessel airflow grid** switches the fluid mode and wind-tunnel preview among 48 × 24, 80 × 40 and 128 × 64 cells. The default is 80 × 40. The two-dimensional D2Q9 solver consumes completed GPU snapshots. It uses a CPU fallback and transitions to compressible panel loads near Mach 1.
 
-**Valley and basin fog** follows sheltered ground on Kerbin and Earth in calm, moist conditions. It shares the local terrain survey with cloud clearance, terrain shadows and shallow water. **Keep clouds above local terrain** uses the same PQS elevation survey even with local terrain shadows and rain shadow turned off. It also removes the corresponding cloud opacity from shafts, ground shadows and lens transmission. Details displaced only by a terrain shader depend on camera depth.
+**Valley and basin fog** follows sheltered ground on Kerbin and Earth in calm, moist conditions. It shares the local terrain survey with cloud clearance, terrain shadows and shallow water. **Keep clouds above local terrain** uses the same PQS elevation survey even with local terrain shadows and rain shadow turned off. It also removes the corresponding cloud opacity from shafts, ground shadows and lens transmission. Clouds also clear the same slopes along their own light paths. **Windward cloud thickening** uses the local wind and the cached slope to increase existing cloud density where air rises. The 30 km survey follows the camera up to 32 km altitude. It cannot resolve individual rocks or displacement added only by a terrain shader.
+
+In scaled space, cloud clearance can use visible main-body terrain depth when the body radius spans at least 20 pixels. Mirage keeps its displaced surface path. Where no usable depth exists, the renderer falls back to the reference sphere.
 
 **Bow shock refraction** bends the view along a detached front in supersonic flight. Reentry adds a hot sheath and a longer, fading wake shaped by the projected hull. During a ReAtmo reentry effect, the stock heating overlay and its camera shake are suppressed.
 

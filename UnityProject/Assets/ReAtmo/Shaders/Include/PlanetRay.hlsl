@@ -13,7 +13,7 @@ float4 _RA_Sun;     // rgb sunlight colour and strength, a exposure
 float4 _RA_Reflector; // direction to the strongest reflecting body, angular radius
 float4 _RA_Reflected; // night-adapted colour of the reflecting body, strength in w
 float _RA_DropletOptics;
-float4 _RA_Flags;   // x 1 = read the depth texture, y 1 = also treat pixels without geometry, z 1 = target stores gamma-encoded colour, w 1 = target is HDR
+float4 _RA_Flags;   // x 1 = scene depth, 2 = scaled relief only, y 1 = also treat pixels without geometry, z 1 = target stores gamma-encoded colour, w 1 = target is HDR
 float4 _RA_March;   // x step count, y jitter, z pixel angle in radians, w prefer actual scaled surface
 
 UNITY_DECLARE_DEPTH_TEXTURE(_CameraDepthTexture);
@@ -83,6 +83,16 @@ PlanetRay BuildPlanetRay(FullscreenVaryings i, bool readCenterDepth)
     float g0, g1;
     ray.hitGround = RaySphere(o, ray.dir, rg, g0, g1) && g0 > 0.0;
     ray.groundT = ray.hitGround ? g0 : 1e20;
+
+    // Stock scaled depth can contain sky, map icons or another planet.
+    // Only a near-side mountain can shorten this ray. Ocean and missing or
+    // unrelated depth retain the analytic surface, including at the limb.
+    UNITY_BRANCH if (_RA_Flags.x > 1.5 && ray.geometry)
+    {
+        float r = length(o + ray.dir * ray.sceneT);
+        ray.geometry = ray.sceneT <= -dot(o,ray.dir) && r > rg && r <= rg * 1.05;
+        if (!ray.geometry) ray.sceneT = 1e20;
+    }
 
     ray.surfaceT = min(ray.sceneT, ray.groundT);
     // Mirage displaces its scaled surface on both sides of sea level. A

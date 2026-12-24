@@ -4086,6 +4086,158 @@ namespace ReAtmo.EditorTools
                     }
                     Debug.Log($"[ReAtmoTest] {view.Name} clear mountain pixels={clipped}, retained valley pixels={open}");
                     if (clipped<200 || open<200) throw new Exception("Clearance fixture lacked a cloud boundary");
+
+                    // Hold density and sunlight fixed. In the upwind half the
+                    // encoded terrain gradient should only increase opacity.
+                    view.TerrainRelief=new Vector4(5.8f,0,0,0);
+                    layer.Density=1.2f;
+                    for(int y=0;y<24;y++) for(int x=0;x<24;x++)
+                        terrain.SetPixel(x,y,new Color(.30f+.035f*(x-11.5f),0,x<12?1f/255:128f/255,0));
+                    terrain.Apply(false,false);
+                    var calm=Capture("calm",true,false);
+                    view.TerrainLift=true;
+                    var rising=Capture("rising",true,false);
+                    int lifted=0;
+                    for(int k=6;k<calm.Length;k+=8)
+                    {
+                        ushort a=BitConverter.ToUInt16(calm,k),b=BitConverter.ToUInt16(rising,k);
+                        if(b+2<a) lifted++;
+                        if((k/8)%light.width>light.width*.75f && a!=b)
+                            throw new Exception("Upwind mask leaked across gradient");
+                    }
+                    Debug.Log($"[ReAtmoTest] {view.Name} windward samples={lifted}");
+                    if(lifted<150) throw new Exception("No windward response");
+
+                    // Cross a ridge using a continuous depth mesh and a much
+                    // coarser, camera-relative survey matching the runtime grid.
+                    float Height(float x,float z)
+                    {
+                        float fold=Mathf.PerlinNoise(x*.31f+5,z*.72f+23)-.5f;
+                        float bend=x-1.28f*Mathf.Sin(z*.37f)-fold*1.58f;
+                        float peak=5.6f*Mathf.Exp(-Mathf.Abs(bend)*.34f-z*z*.008f);
+                        float scree=Mathf.PerlinNoise(x*1.87f+34,z*2.17f+7)-.5f;
+                        float shoulder=.89f*Mathf.PerlinNoise(x*.63f+6,z*.41f+15);
+                        return .30f+peak*(.83f+.12f*Mathf.Cos(z*1.3f)+.06f*scree)+shoulder+.46f*scree;
+                    }
+                    const int side=245;
+                    var land=new Mesh();
+                    var ground=GameObject.CreatePrimitive(PrimitiveType.Plane);
+                    var stone=new Material(Shader.Find("Standard"));
+                    var texture=new Texture2D(side,side,TextureFormat.RGB24,true);
+                    var sun=NewLight();
+                    try
+                    {
+                        var vertices=new Vector3[side*side];
+                        var uv=new Vector2[vertices.Length];
+                        var triangles=new int[6*(side-1)*(side-1)];
+                        int cursor=0;
+                        for(int j=0;j<side;j++) for(int i=0;i<side;i++)
+                        {
+                            int k=i+j*side;
+                            float x=i*32f/(side-1)-16,z=j*32f/(side-1)-16;
+                            float h=Height(x,z);
+                            vertices[k]=new Vector3(x,h,z)*1000;
+                            uv[k]=new Vector2(i,j)/(side-1);
+                            float snow=Mathf.InverseLerp(3.2f,4.8f,h+1.75f*(Mathf.PerlinNoise(x*5+6,z*4+13)-.5f)
+                                -.7f*Mathf.Abs(Height(x+.12f,z)-h)/.12f);
+                            texture.SetPixel(i,j,Color.Lerp(new Color(.27f,.23f,.17f),new Color(.85f,.91f,.98f),snow));
+                            if(i==0 || j==0) continue;
+                            triangles[cursor++]=k-side-1; triangles[cursor++]=k-1; triangles[cursor++]=k;
+                            triangles[cursor++]=k-side-1; triangles[cursor++]=k; triangles[cursor++]=k-side;
+                        }
+                        land.vertices=vertices; land.uv=uv; land.triangles=triangles; land.RecalculateNormals();
+                        ground.GetComponent<MeshFilter>().sharedMesh=land;
+                        texture.Apply(); stone.mainTexture=texture; stone.SetFloat("_Glossiness",.04f);
+                        ground.GetComponent<Renderer>().sharedMaterial=stone;
+                        for(int j=0;j<24;j++) for(int i=0;i<24;i++)
+                        {
+                            float x=(i-11.5f)*1.25f,z=(j-11.5f)*1.25f;
+                            float h=Height(x,z);
+                            float lift=Mathf.Clamp01((Height(x+1.25f,z)-Height(x-1.25f,z))*1.4f);
+                            terrain.SetPixel(i,j,new Color(h/6.5f,0,(128-127*lift)/255,0));
+                        }
+                        terrain.Apply(false,false);
+                        view.TerrainRelief=new Vector4(6.5f,0,0,0);
+                        view.UseDepth=true;
+                        cam.depthTextureMode=DepthTextureMode.Depth;
+                        cam.nearClipPlane=8;
+                        view.SunDir=new Vector3(-.79f,.52f,-.35f).normalized;
+                        sun.transform.rotation=Quaternion.LookRotation(-view.SunDir);
+                        layer.Density=3.3f;
+                        layer.ShapeSizeKm=1.64f;
+                        layer.DetailSizeKm=.24f;
+                        layer.Erosion=.52f;
+                        layer.Regime=new Vector4(.72f,0,-.1f,.85f);
+                        for(int f=0;f<5;f++)
+                        {
+                            cam.transform.position=new Vector3(-6100+3000*f,7350,-6800+430*f);
+                            cam.transform.LookAt(new Vector3(0,3540,0));
+                            view.CameraPosKm=Vector3.up*view.RadiusKm+cam.transform.position*.001f;
+                            view.TerrainEast.w=.5f+cam.transform.position.x/30000;
+                            view.TerrainNorth.w=.5f+cam.transform.position.z/30000;
+                            view.Time=740+f*2;
+                            Capture("flyby-"+f,true,false);
+                        }
+                    }
+                    finally
+                    {
+                        UnityEngine.Object.DestroyImmediate(ground);
+                        UnityEngine.Object.DestroyImmediate(stone);
+                        UnityEngine.Object.DestroyImmediate(texture);
+                        UnityEngine.Object.DestroyImmediate(land);
+                        sun.enabled=false;
+                        layer.Density=5.5f;
+                        layer.ShapeSizeKm=4.2f;
+                        layer.DetailSizeKm=.36f;
+                        layer.Erosion=.35f;
+                        layer.Regime=Vector4.zero;
+                        view.UseDepth=view.TerrainLift=false;
+                        view.Time=740;
+                        view.CameraPosKm=Vector3.up*(view.RadiusKm+8);
+                        cam.transform.rotation=Quaternion.Euler(90,0,0);
+                    }
+
+                    // Reuse the same deck at KSP scaled-space units (6 km per unit).
+                    // The foreground plateau must occlude it, while a submerged
+                    // mesh and disabling scaled depth must preserve its coverage.
+                    var slab=GameObject.CreatePrimitive(PrimitiveType.Cube);
+                    try
+                    {
+                        slab.layer=28;
+                        slab.transform.localScale=new Vector3(4,.02f,4);
+                        cam.cullingMask=1<<28;
+                        cam.nearClipPlane=.005f;
+                        cam.farClipPlane=100f;
+                        cam.depthTextureMode=DepthTextureMode.Depth;
+                        cam.transform.position=Vector3.up*(8f/6);
+                        view.UnitsToKm=6f;
+                        view.Terrain=null;
+                        slab.transform.position=Vector3.up*(6.8f/6);
+                        var baseline=Capture("scaled-off",false,false);
+                        view.UseScaledTerrainDepth=true;
+                        var high=Capture("scaled-ridge",true,false);
+                        slab.transform.position=Vector3.down*.1f;
+                        var sea=Capture("scaled-sea",true,false);
+                        int blocked=0;
+                        for(int k=6;k<baseline.Length;k+=8)
+                        {
+                            ushort a=BitConverter.ToUInt16(baseline,k);
+                            if (a!=BitConverter.ToUInt16(sea,k))
+                                throw new Exception("Submerged scaled mesh clipped clouds");
+                            if (a<0x3bf0 && BitConverter.ToUInt16(high,k)==0x3c00) blocked++;
+                        }
+                        Debug.Log($"[ReAtmoTest] {view.Name} scaled terrain occluded pixels={blocked}");
+                        if (blocked<200) throw new Exception("Scaled relief failed to occlude clouds");
+                    }
+                    finally
+                    {
+                        UnityEngine.Object.DestroyImmediate(slab);
+                        cam.cullingMask=~0;
+                        cam.nearClipPlane=.2f;
+                        cam.farClipPlane=300000f;
+                        cam.depthTextureMode=DepthTextureMode.None;
+                        cam.transform.position=Vector3.up*8000;
+                    }
                 }
             }
             finally

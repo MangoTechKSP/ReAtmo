@@ -99,6 +99,8 @@ namespace ReAtmo.Rendering
             pv.ReflectorDirection = pv.ReflectedLight = Vector4.zero;
             pv.AtmosphereFrame = Matrix4x4.identity;
             pv.UseMeshSurface = false;
+            pv.UseScaledTerrainDepth = false;
+            pv.TerrainLift=false;
             pv.RestoreMenuDaylight = false;
             pv.TornadoOrigin = pv.TornadoMotion = Vector4.zero;
             pv.PlasmaCenter = Vector4.zero;
@@ -207,6 +209,16 @@ namespace ReAtmo.Rendering
                         var environment = FeatureRegistry.Get<EnvironmentFeature>();
                         if (environment != null && environment.IsRunning)
                         {
+                            // Native scaled terrain is not a Mirage displacement surface.
+                            // Only consume depth from an active main-body renderer; the
+                            // shader validates that each hit belongs to nearby relief.
+                            if (!pv.UseMeshSurface && environment.TerrainClearanceEnabled &&
+                                (pv.Volumes.Count != 0 || pv.Clouds.Count != 0) && b.Body.pqsController != null &&
+                                // Subpixel peaks cannot usefully refine a distant disc.
+                                pv.CameraPosKm.magnitude * PlanetPasses.PixelAngle(cam) < pv.RadiusKm * .05f &&
+                                renderer != null && renderer.enabled && renderer.gameObject.activeInHierarchy &&
+                                (cam.cullingMask & (1 << renderer.gameObject.layer)) != 0)
+                                pv.UseScaledTerrainDepth = true;
                             try { environment.Populate(pv, b.Body, a, (Vector3)camLocal, cam); }
                             catch (System.Exception ex) { environment.Faulted=true; Log.Exception("environment",ex); }
                         }

@@ -134,7 +134,7 @@ namespace ReAtmo.RenderCore
                 block.SetVector("_RA_Reflected", pv.ReflectedLight);
             }
             block.SetVector(ShaderIds.Flags, new Vector4(
-                pv.UseDepth ? 1f : 0f,
+                pv.UseScaledTerrainDepth ? 2f : pv.UseDepth ? 1f : 0f,
                 pv.ApplyBackground ? 1f : 0f,
                 s.GammaTarget ? 1f : 0f,
                 s.HdrTarget ? 1f : 0f));
@@ -681,7 +681,11 @@ namespace ReAtmo.RenderCore
                     block.SetVector("_RW_East",pv.RainEast);
                     block.SetVector("_RW_North",pv.RainNorth);
                 }
-                if(pv.FogTerrain!=null) block.SetTexture("_RV_Terrain",pv.FogTerrain);
+                if(pv.FogTerrain!=null)
+                {
+                    block.SetTexture("_RV_Terrain",pv.FogTerrain);
+                    block.SetFloat("_RV_TerrainLift",0);
+                }
                 block.SetVector("_RE_Air",pv.AirOptics);
                 block.SetFloat("_RE_RadiationFog",pv.RadiationFog);
                 block.SetFloat("_RE_FogBow",pv.FogBow);

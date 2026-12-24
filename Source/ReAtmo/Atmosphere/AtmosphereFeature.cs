@@ -207,12 +207,12 @@ namespace ReAtmo.Atmosphere
                     if (pv.BlastCount == 0 && !pv.HasAtmosphere && (pv.Aurora.Top<=0 || s.AuroraGain<=0)) continue;
                     if (pv.HasAtmosphere && pv.Name == "Earth" && reportedEarthCameras.Add(rc.Kind))
                     {
-                        string depth = pv.UseMeshSurface ? "Mirage surface" : pv.UseDepth ? "camera" : "sphere";
+                        string depth = pv.UseMeshSurface ? "Mirage surface" : pv.UseScaledTerrainDepth ? "scaled terrain" : pv.UseDepth ? "camera" : "sphere";
                         Log.Info($"Earth scattering on '{rc.Camera.name}': {rc.Kind}, path={rc.Camera.actualRenderingPath}, " +
                             $"HDR={s.HdrTarget}, exact={s.ExactComposite}, depth={depth}, background={pv.ApplyBackground}, " +
                             $"radius={pv.RadiusKm:F1} km, height={pv.Medium.Height:F1} km");
                     }
-                    if (pv.UseDepth) rc.RequireDepth();
+                    if (pv.UseDepth || pv.UseScaledTerrainDepth) rc.RequireDepth();
                     if (cb == null) cb = rc.CameraBuffer(InjectionPoint.AfterOpaque, s);
                     bool localOcean = (rc.Kind == CameraKind.Local || rc.Kind == CameraKind.LocalFar) &&
                         pv.Surface.x > 0 && pv.OceanOrigin.w > 0 && pv.UseDepth && material.shader.isSupported;
