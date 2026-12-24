@@ -11,6 +11,7 @@ namespace ReAtmo
         private readonly Stream[] streams = new Stream[StreamLimit];
         private CelestialBody body;
         private Vessel owner;
+        internal bool HasOwner => !ReferenceEquals(owner, null);
         private double lastUpdate = double.NegativeInfinity;
 
         private struct Knot
@@ -30,6 +31,26 @@ namespace ReAtmo
             public bool Ice;
             public double Last;
             public Knot At(int ago) => Knots[(Head + History - 1 - ago) % History];
+
+            public bool Expired(int ago, double now)
+            {
+                int index = (Head + History - 1 - ago) % History;
+                return now - Knots[index].Time >= Knots[index].Life;
+            }
+
+            // Humidity and density vary along the flight path. Trim either
+            // end independently: a short-lived new sample can die first.
+            public void Trim(double now)
+            {
+                while (Count > 0 && Expired(Count - 1, now)) Count--;
+                if (Count == 0 || !Expired(0, now)) return;
+                do
+                {
+                    Head = (Head + History - 1) % History;
+                    Count--;
+                } while (Expired(0, now)); // The oldest retained knot is alive.
+                Last = At(0).Time;
+            }
 
             public void Add(Knot knot)
             {
@@ -57,8 +78,12 @@ namespace ReAtmo
 
         public void Retain(bool smoke, bool ice)
         {
+            if (ReferenceEquals(owner, null)) return;
+            // After shutdown NeedsSample no longer runs. A rewind in map
+            // view must still invalidate samples from the abandoned future.
+            double now = Planetarium.GetUniversalTime();
+            if ((!smoke && !ice) || now < lastUpdate || now - lastUpdate > 420) { Clear(); return; }
             if (smoke && ice) return;
-            if (!smoke && !ice) { Clear(); return; }
             foreach (Stream stream in streams)
                 if (stream != null && (stream.Ice ? !ice : !smoke)) stream.Count = stream.Head = 0;
         }
@@ -83,7 +108,9 @@ namespace ReAtmo
             {
                 var stream = streams[i];
                 if (stream != null && stream.Count > 0 && stream.Id == id && stream.Ice == ice) return stream;
-                if (free < 0 && (stream == null || stream.Count == 0 || now - stream.Last > stream.At(0).Life)) free = i;
+                if (free >= 0) continue;
+                stream?.Trim(now);
+                if (stream == null || stream.Count == 0) free = i;
             }
             if (free < 0) return null;
             var channel = streams[free] ?? (streams[free] = new Stream());
@@ -177,7 +204,11 @@ namespace ReAtmo
             Vector3d cameraBody = QuaternionD.Inverse(rotation) * (camera - planet.position);
             int active = 0;
             foreach (var stream in streams)
-                if (stream != null && stream.Count >= 2 && (stream.Ice ? ice : smoke) && view.Time - stream.Last < stream.At(0).Life) active++;
+            {
+                if (stream == null || stream.Count < 2 || (stream.Ice ? !ice : !smoke)) continue;
+                stream.Trim(view.Time);
+                if (stream.Count >= 2) active++;
+            }
             if (active == 0) return;
             int allowance = Mathf.Clamp((TrailSegments.Capacity - TrailSegments.VentReserve) / active, 1, 24);
             foreach (var stream in streams)
@@ -194,7 +225,8 @@ namespace ReAtmo
                 {
                     Knot young = stream.At(slot);
                     float age = (float)(view.Time - young.Time);
-                    if (age < 0 || age > young.Life) break;
+                    if (age < 0) break;
+                    if (age >= young.Life) { slot++; continue; }
                     if (young.Continuous == 0) { slot++; continue; }
                     float ra = rb;
                     Vector3 a = cachedSlot == slot ? b :
@@ -202,7 +234,12 @@ namespace ReAtmo
                     int stride = Mathf.Clamp(Mathf.FloorToInt(a.magnitude * (stream.Ice ? 0.35f : 2.8f)), 1, 18);
                     if (slot >= 3) stride = Mathf.Max(stride, (stream.Count - 1 - slot) / Mathf.Max(1,allowance - segments));
                     if (slot < 3) stride = 1;
-                    slot = Mathf.Min(slot + Mathf.Min(stride, young.Continuous), stream.Count - 1);
+                    // A distant camera may skip an entire dissipated section.
+                    // Stop at the last live endpoint before such a gap.
+                    int end = Mathf.Min(slot + Mathf.Min(stride, young.Continuous), stream.Count - 1);
+                    int start = slot;
+                    while (slot < end && !stream.Expired(slot + 1, view.Time)) slot++;
+                    if (slot == start) { slot++; continue; }
                     Knot past = stream.At(slot);
                     float older = (float)(view.Time - past.Time);
                     b = Position(past, older, stream.Ice, cameraBody, rotation, out rb);

@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.3.74
+
+- Preserve long-lived ice behind shorter-lived segments and keep distant cameras from bridging dissipated sections. Discard abandoned trails on time reversal even after engine shutdown.
+- Skip flight trail extraction for submerged cameras once the local water surface has been resolved.
+
 ## 1.3.73
 
 - Give local cloud clearance its own switch in ten languages. Use the surveyed terrain for the cloud view, shaft map, ground shadows and lens transmission even when directional shadows are disabled.
