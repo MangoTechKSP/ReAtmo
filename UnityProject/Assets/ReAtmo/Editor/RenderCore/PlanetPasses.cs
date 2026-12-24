@@ -115,8 +115,10 @@ namespace ReAtmo.RenderCore
             block.SetInt(ShaderIds.MaskCount,pv.ForegroundCount);
             if (pv.ForegroundCount>0) block.SetVectorArray("_RA_Masks",pv.Foreground);
             block.SetMatrix(ShaderIds.AtmosphereFrame, pv.AtmosphereFrame);
+            // Per-body solar geometry must not depend on the optional cloud corona.
+            float discSin = pv.SunDiscRadius > 0 ? pv.SunDiscRadius : pv.GloryFallbackDiscRadius;
             block.SetVector(ShaderIds.SkyExposure, new Vector4(medium.SkyGain, medium.HdrSkyGain,
-                pv.RestoreMenuDaylight ? 1f : 0f, 0f));
+                pv.RestoreMenuDaylight ? 1f : 0f, discSin > 0 ? discSin : 0.00465f));
             block.SetVector(ShaderIds.CamPos, pv.AtmosphereFrame.MultiplyVector(pv.CameraPosKm));
             Vector4 sunDir = pv.AtmosphereFrame.MultiplyVector(pv.SunDir).normalized;
             // The extra component carries the source radius only for cloud diffraction.

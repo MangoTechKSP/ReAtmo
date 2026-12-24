@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.3.69
+
+- Scale the width of cloud and atmospheric penumbrae by the star's apparent size and local horizon dip. Keep distant-body shadows independent of the corona setting.
+- Add a floating-point shader regression against analytic disc overlap at five planetary radii, three relative heights and four stellar diameters.
+
 ## 1.3.68
 
 - Resolve partial eclipses, transits and terrain crossings across the stellar disc. Keep visible surface brightness separate from reflected lens energy and add normalized limb darkening with an independent switch.
