@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.3.48
+
+- Read engine identity once for each engine with a visible tracked exhaust port and skip identity reads for other ports.
+
 ## 1.3.47
 
 - Let Kerbin, Laythe, and compatible wet worlds form rare lowland tornadoes when recent storm data and local conditions qualify. Keep Earth regions and rendering intact.
