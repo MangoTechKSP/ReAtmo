@@ -67,6 +67,8 @@ Enable **Rain, snow, mist and lightning** in Environment for weather on Kerbin, 
 
 **Snow accumulation** keeps settled snow visible from orbit after a storm moves away. A small body-fixed map updates in game time, then seeds the local weather chart on descent. The scaled view uses elevation where available and an approximate land-colour test near unresolved coasts. A body change, a time reversal or a long jump can reset the map. Snow is session state and is not stored in a save.
 
+**Exhaust melts snow and evaporates puddles** follows the active vessel's exhaust impacts on land. Heat leaves short-lived marks that both flight cameras share. Moist ground can produce steam that drifts with the local wind. The effect uses the existing spray renderer and does not alter the save, part temperatures or ocean level.
+
 Funnel clouds on Kerbin, Laythe, and compatible wet worlds require a recent storm chart, warm lowlands, and clearance below the cloud base. Typed liquid clouds supply a strong-rain signal. The Default Kerbin and Laythe profiles use localized rain and cloud-depth peaks together with modeled wind-speed changes between 10 m and 1 km above ground. On OpenGL Core without asynchronous readback, **OpenGL storm feedback (audio and grip)** supplies the CPU chart when enabled.
 
 **Render budget (%)** defaults to 100 and can be reduced to 50. It scales view and light sampling, cloud shadows and shaft maps, reflection buffers, short-wave FFT updates and precipitation draw counts. At 50%, ground shadows take four samples per ray and the shaft map uses 8–20 samples per ray. The main cloud pass keeps the weather detail visible at the current camera distance. Actual GPU occupancy also depends on the hardware, the frame rate and rendering outside ReAtmo.

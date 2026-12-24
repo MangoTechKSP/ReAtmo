@@ -73,7 +73,7 @@ namespace ReAtmo.Rendering
             pv.EyeClearance = null;
             pv.PatchSamples = pv.TrailSamples = null;
             if (pv.WashCount>0) System.Array.Clear(pv.SprayVelocity,0,pv.SprayVelocity.Length);
-            pv.WakeCount=pv.JetCount=pv.WashCount=0;
+            pv.WakeCount=pv.JetCount=pv.WashCount=pv.JetHeatCount=0;
             pv.Weather = pv.Surface = pv.WaterOrigin = pv.OceanOrigin = Vector4.zero;
             pv.Storm=null; pv.StormLayer=null; pv.RainMap=null;
             pv.AirOptics=pv.AirOpticsClimate=Vector4.zero;

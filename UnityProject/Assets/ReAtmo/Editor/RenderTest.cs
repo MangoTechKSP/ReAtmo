@@ -105,6 +105,7 @@ namespace ReAtmo.EditorTools
                 else if (only == "wind-continuity") WindContinuity();
                 else if (only == "cloud-clearance") CloudClearanceViews();
                 else if (only == "basin") BasinViews();
+                else if (only == "jet-heat") JetHeatViews();
                 else if (only == "fogbow")
                 {
                     TestFlatCloudBounds();
@@ -1063,6 +1064,83 @@ namespace ReAtmo.EditorTools
         }
 
         // ------------------------------------------------------------------ ground: world units of 1 m, like the local scene
+
+        // Keep the ground and camera fixed so a steam response can be
+        // separated from the snow and meltwater in the surface shader.
+        static void JetHeatViews()
+        {
+            var floor=GameObject.CreatePrimitive(PrimitiveType.Plane);
+            garbage.Add(floor);
+            floor.transform.localScale=Vector3.one*40;
+            var pavement=new Material(Shader.Find("Standard")) { color=new Color(.26f,.24f,.20f) };
+            pavement.SetFloat("_Glossiness",.04f);
+            garbage.Add(pavement);
+            floor.GetComponent<Renderer>().sharedMaterial=pavement;
+            var cam=NewCamera(.15f,500);
+            cam.depthTextureMode=DepthTextureMode.Depth;
+            cam.transform.position=new Vector3(0,5,-9);
+            cam.transform.LookAt(Vector3.zero);
+            cam.fieldOfView=43;
+            var sun=NewLight();
+            var light=new Vector3(.32f,.73f,-.42f).normalized;
+            sun.transform.rotation=Quaternion.LookRotation(-light);
+            var pv=new PlanetView
+            {
+                Name="Kerbin", Time=122, CameraPosKm=Vector3.up*medium.GroundRadius+cam.transform.position*.001f,
+                SunDir=light, RadiusKm=medium.GroundRadius, UnitsToKm=.001f, UseDepth=true,
+                Medium=medium, Luts=luts, ApplyBackground=true, WaterEast=Vector3.right,
+                WaterAxis=new Vector4(2,0,1,0), SnowSurface=new Vector4(1,0,0,0)
+            };
+            bool old=drawFlare;
+            drawFlare=false;
+            Color32[] Shot(string name,float cover,float film,float heat,float vapour)
+            {
+                pv.JetHeatCount=pv.WashCount=0;
+                pv.Surface=new Vector4(0,film,cover,122);
+                if(heat>0) pv.AddJetHeat(-cam.transform.position,3.1f,heat,vapour);
+                Color32[] image=null;
+                Render("dynamic-jet-heat-"+name,cam,pv,capture:data=>image=data);
+                return image;
+            }
+            int Count(Color32[] a, Color32[] b)
+            {
+                int n=0;
+                for(int i=0;i<a.Length;i++)
+                    if(Math.Abs(a[i].r-b[i].r)+Math.Abs(a[i].g-b[i].g)+Math.Abs(a[i].b-b[i].b)>6) n++;
+                return n;
+            }
+            try
+            {
+                var dry=Shot("dry",0,0,0,0);
+                var dryFired=Shot("dry-fired",0,0,1,1);
+                var snow=Shot("snow",1,0,0,0);
+                var melt=Shot("melt",1,0,.48f,0);
+                var steam=Shot("steam",1,0,.48f,.9f);
+                pv.Time+=.3;
+                var moved=Shot("drift",1,0,.48f,.9f);
+                var hot=Shot("hot",1,0,1,0);
+                var puddle=Shot("wet",0,1,0,0);
+                var cleared=Shot("evaporated",0,1,1,0);
+                var boil=Shot("boil",0,1,1,.9f);
+                int leak=Count(dry,dryFired), melted=Count(snow,melt), evaporated=Count(puddle,cleared);
+                int veil=Count(melt,steam), drift=Count(steam,moved), mist=Count(cleared,boil);
+                int centre=SequenceWidth*(SequenceHeight/2)+SequenceWidth/2;
+                int error=Math.Abs(hot[centre].b-dry[centre].b)+Math.Abs(cleared[centre].b-dry[centre].b);
+                Debug.Log($"[ReAtmoTest] jet heat dry={leak} melted={melted} evaporated={evaporated} steam={veil} drift={drift} mist={mist} centre={error}");
+                if(leak>0 || melted<100 || evaporated<100 || veil<10 || drift<10 || mist<10 || error>3)
+                    throw new Exception("Incorrect exhaust heat or vapour response");
+                var wall=GameObject.CreatePrimitive(PrimitiveType.Cube);
+                garbage.Add(wall);
+                wall.transform.position=new Vector3(0,3,-6);
+                wall.transform.localScale=new Vector3(40,24,.2f);
+                wall.GetComponent<Renderer>().sharedMaterial=pavement;
+                int blocked=Count(Shot("wall",1,0,0,0),Shot("wall-fired",1,0,1,1));
+                wall.SetActive(false);
+                Debug.Log($"[ReAtmoTest] jet heat foreground leak={blocked}");
+                if(blocked!=0) throw new Exception("Steam visible through a foreground wall");
+            }
+            finally { drawFlare=old; floor.SetActive(false); sun.enabled=false; }
+        }
 
         private static void GroundViews(string only)
         {
