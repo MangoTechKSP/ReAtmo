@@ -90,6 +90,7 @@ namespace ReAtmo.EditorTools
                     if (only == "detail") CryogenicViews();
                 }
                 else if (only == "cloud-pressure") CloudPressureViews();
+                else if (only == "wind-continuity") WindContinuity();
                 else if (only == "cloud-clearance") CloudClearanceViews();
                 else if (only == "basin") BasinViews();
                 else if (only == "fogbow")
@@ -3759,6 +3760,55 @@ namespace ReAtmo.EditorTools
             {
                 deck.Release();
                 drawFlare=saved;
+            }
+        }
+
+        private static void WindContinuity()
+        {
+            const int width=513;
+            var material=Mat("Hidden/ReAtmo/Test/WindContinuity");
+            var target=new RenderTexture(width,1,0,RenderTextureFormat.ARGBFloat,RenderTextureReadWrite.Linear);
+            var cb=new CommandBuffer();
+            try
+            {
+                if(!target.Create()) throw new Exception("Wind continuity target");
+                material.SetTexture(ShaderIds.VolShapeTex,CloudNoise.Shape);
+                material.SetTexture(ShaderIds.VolDetailTex,CloudNoise.Detail);
+                material.SetVector("_RV_Noise",new Vector4(0.25f,3,0,0));
+                material.SetVector("_RV_Stream",new Vector4(1,1,0,0));
+                int samples=0;
+                float seam=0,pole=0,control=0;
+                foreach(float radius in new[]{150f,600f,1500f,6371f,10000f})
+                foreach(float phase in new[]{0f,.35f,.92f})
+                {
+                    material.SetVector("_RV_Shell",new Vector4(radius+2,radius+5,0,0));
+                    material.SetVector("_RV_Offset",new Vector4(phase,-phase,phase*.43f,0));
+                    cb.Clear();
+                    cb.SetRenderTarget(target);
+                    cb.DrawProcedural(Matrix4x4.identity,material,0,MeshTopology.Triangles,3,1);
+                    Graphics.ExecuteCommandBuffer(cb);
+                    var bytes=ReadCloudDepthBytes(target,TextureFormat.RGBAFloat);
+                    for(int i=0;i<bytes.Length;i+=16)
+                    {
+                        float a=BitConverter.ToSingle(bytes,i), b=BitConverter.ToSingle(bytes,i+4);
+                        float north=BitConverter.ToSingle(bytes,i+8), south=BitConverter.ToSingle(bytes,i+12);
+                        if(!(a>=0 && b>=0 && north>=0 && south>=0)) throw new Exception("Invalid wind sample");
+                        seam=Mathf.Max(seam,a);
+                        control+=b;
+                        pole=Mathf.Max(pole,Mathf.Max(north,south));
+                        samples++;
+                    }
+                }
+                control/=samples;
+                Debug.Log($"[ReAtmoTest] street samples={samples} peak 2 cm gap={seam} polar warp={pole} 1.4 km mean change={control}");
+                if (samples!=15*width || seam>0.002f || pole>0.00002f || control<0.002f)
+                    throw new Exception("Cloud street seam or insensitive wind control");
+            }
+            finally
+            {
+                cb.Release();
+                target.Release();
+                UnityEngine.Object.DestroyImmediate(target);
             }
         }
 
