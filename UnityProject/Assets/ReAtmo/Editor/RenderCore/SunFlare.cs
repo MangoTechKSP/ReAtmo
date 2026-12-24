@@ -181,21 +181,29 @@ namespace ReAtmo.RenderCore
             return radius * radius * fraction;
         }
 
-        public static PlanetView FindAir(List<PlanetView> planets, Vector3 direction)
+        public static PlanetView FindAir(List<PlanetView> planets, Vector3 direction) =>
+            FindAir(planets, direction, 0);
+
+        public static PlanetView FindAir(List<PlanetView> planets, Vector3 direction, float distance)
         {
             PlanetView intersected = null;
-            float first = float.PositiveInfinity;
+            float first = distance > 0 ? distance * 0.001f : float.PositiveInfinity;
             foreach (PlanetView planet in planets)
             {
                 if (!planet.HasAtmosphere) continue;
-                Vector3 ray = planet.AtmosphereFrame.MultiplyVector(direction).normalized;
-                Vector3 origin = planet.CameraPosKm;
+                // Both endpoints must use the same frame as PathTransmission.
+                Vector3 ray = planet.AtmosphereFrame.MultiplyVector(direction);
+                float scale = ray.magnitude;
+                if (!(scale > 1e-6f)) continue;
+                ray /= scale;
+                Vector3 origin = planet.AtmosphereFrame.MultiplyVector(planet.CameraPosKm);
                 float along = -Vector3.Dot(ray, origin);
                 float impact = Vector3.Cross(ray, origin).sqrMagnitude;
                 float top = planet.Medium.TopRadius;
                 if (impact > top * top) continue;
                 float reach = Mathf.Sqrt(top * top - impact);
-                float entry = Mathf.Max(0, along - reach);
+                // Compare path lengths in world km even between different spheroids.
+                float entry = Mathf.Max(0, along - reach) / scale;
                 if (along + reach <= 0 || entry >= first) continue;
                 first = entry;
                 intersected = planet;
@@ -203,14 +211,33 @@ namespace ReAtmo.RenderCore
             return intersected;
         }
 
-        // Conservative shell test before allocating a mask for a nearby light.
-        // The reach bound also covers the edges of the emitter disc.
-        public static bool CloudsInRange(PlanetView planet, Vector3 direction, float distance)
+        public static bool CloudsInRange(PlanetView planet, Vector3 direction, float distance) =>
+            CloudsInRange(planet, direction, distance, float.PositiveInfinity);
+
+        // Reject unrelated bodies before allocating the lens mask. Preserve
+        // grazing discs, including all four rays sampled by the cloud shaders.
+        public static bool CloudsInRange(PlanetView planet, Vector3 direction, float distance, float disc)
         {
             if (planet.Volumes.Count == 0 && planet.SunOccluders.Count == 0) return false;
-            if (distance <= 0) return true;
-            float altitude = planet.CameraPosKm.magnitude - planet.RadiusKm;
-            float reach = distance * 0.001f * planet.AtmosphereFrame.MultiplyVector(direction).magnitude + 0.003f;
+            Vector3 eye = planet.AtmosphereFrame.MultiplyVector(planet.CameraPosKm);
+            Vector3 ray = planet.AtmosphereFrame.MultiplyVector(direction);
+            float radius = eye.magnitude;
+            if (distance <= 0)
+            {
+                float outer = planet.RadiusKm;
+                foreach (var layer in planet.Volumes)
+                    outer = Mathf.Max(outer, planet.RadiusKm + layer.BottomKm + Mathf.Max(0.05f, layer.ThicknessKm));
+                foreach (var layer in planet.SunOccluders)
+                    outer = Mathf.Max(outer, planet.RadiusKm + layer.AltitudeKm);
+                if (radius <= outer + 0.003f) return true;
+                float margin = radius * (disc + 0.000002f) + 0.003f;
+                float size = ray.magnitude;
+                if (Vector3.Dot(eye, ray) > margin * size) return false;
+                float limit = (outer + margin) * size;
+                return Vector3.Cross(eye, ray).sqrMagnitude <= limit * limit;
+            }
+            float altitude = Mathf.Max(0.0005f, radius - planet.RadiusKm);
+            float reach = distance * 0.001f * ray.magnitude + 0.003f;
             foreach (var layer in planet.Volumes)
                 if (layer.CoverageReady && altitude + reach >= layer.BottomKm &&
                     altitude - reach <= layer.BottomKm + Mathf.Max(0.05f, layer.ThicknessKm)) return true;

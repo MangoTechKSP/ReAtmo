@@ -153,11 +153,11 @@ namespace ReAtmo.Flares
             void Submit(Vector2 screen, float edge)
             {
                 if (emitter.Visibility < 0.0001f) return;
-                emitter.Air = atmosphere?.IsRunning == true ? SunFlarePass.FindAir(planets, emitter.Direction) : null;
+                emitter.Air = atmosphere?.IsRunning == true ? SunFlarePass.FindAir(planets, emitter.Direction, emitter.SourceDistance) : null;
                 emitter.Clouds.Clear();
                 if (clouds.Value)
                     foreach (PlanetView planet in planets)
-                        if (SunFlarePass.CloudsInRange(planet, emitter.Direction, emitter.SourceDistance))
+                        if (SunFlarePass.CloudsInRange(planet, emitter.Direction, emitter.SourceDistance, emitter.AngularRadius))
                             emitter.Clouds.Add(planet);
                 if (emitter.UseDepth) context.RequireDepth();
                 if (buffer == null) buffer = context.CameraBuffer(InjectionPoint.AfterTransparent, settings);
