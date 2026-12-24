@@ -21,6 +21,7 @@ namespace ReAtmo.Compat
         private readonly Dictionary<(Material, bool), Material> variants = new Dictionary<(Material, bool), Material>();
         private readonly HashSet<Renderer> visited = new HashSet<Renderer>();
         private readonly List<Renderer> gone = new List<Renderer>();
+        private readonly List<Material> current = new List<Material>();
         private Vessel owner;
         private Shader shader;
         private bool external;
@@ -54,7 +55,7 @@ namespace ReAtmo.Compat
                 foreach (Renderer renderer in part.FindModelComponents<Renderer>())
                 {
                     if (renderer == null || !visited.Add(renderer)) continue;
-                    var current = renderer.sharedMaterials;
+                    renderer.GetSharedMaterials(current);
                     if (surfaces.TryGetValue(renderer, out var previous))
                     {
                         if (SameSlots(current, previous.Applied)) continue;
@@ -63,12 +64,12 @@ namespace ReAtmo.Compat
                     }
 
                     Material[] modified = null;
-                    for (int i = 0; i < current.Length; i++)
+                    for (int i = 0; i < current.Count; i++)
                     {
                         Material material = current[i];
                         bool glass = material != null && (IsGlass(material.name) || IsGlass(renderer.name));
                         if (!Eligible(material, glass)) continue;
-                        if (modified == null) modified = (Material[])current.Clone();
+                        if (modified == null) modified = current.ToArray();
                         var key = (material, glass);
                         if (!variants.TryGetValue(key, out var replacement))
                         {
@@ -101,7 +102,7 @@ namespace ReAtmo.Compat
                     }
                     if (modified == null) continue;
                     var usage = renderer.reflectionProbeUsage;
-                    surfaces[renderer] = new Surface { Original = current, Applied = modified, OriginalProbeUsage = usage,
+                    surfaces[renderer] = new Surface { Original = current.ToArray(), Applied = modified, OriginalProbeUsage = usage,
                         ChangedProbeUsage = usage == ReflectionProbeUsage.Off };
                     renderer.sharedMaterials = modified;
                     if (usage == ReflectionProbeUsage.Off) renderer.reflectionProbeUsage = ReflectionProbeUsage.BlendProbes;
@@ -115,6 +116,7 @@ namespace ReAtmo.Compat
                 gone.Add(item.Key);
             }
             foreach (var renderer in gone) surfaces.Remove(renderer);
+            current.Clear();
         }
 
         private static bool Eligible(Material material, bool glass)
@@ -143,26 +145,31 @@ namespace ReAtmo.Compat
             HasLabel(name, "visor") || HasLabel(name, "glass");
         private static bool HasLabel(string name, string label) => name.IndexOf(label, StringComparison.OrdinalIgnoreCase) >= 0;
 
-        private static bool SameSlots(Material[] a, Material[] b)
+        private static bool SameSlots(List<Material> a, Material[] b)
         {
-            if (a.Length != b.Length) return false;
-            for (int i = 0; i < a.Length; i++)
+            if (a.Count != b.Length) return false;
+            for (int i = 0; i < a.Count; i++)
                 if (a[i] != b[i]) return false;
             return true;
         }
 
-        private static void Restore(Renderer renderer, Surface surface, Material[] current = null)
+        private void Restore(Renderer renderer, Surface surface)
         {
             if (renderer == null) return;
-            current = current ?? renderer.sharedMaterials;
+            renderer.GetSharedMaterials(current);
+            Restore(renderer, surface, current);
+        }
+
+        private static void Restore(Renderer renderer, Surface surface, List<Material> current)
+        {
             bool changed = false;
-            for (int i = 0; i < current.Length && i < surface.Original.Length; i++)
+            for (int i = 0; i < current.Count && i < surface.Original.Length; i++)
             {
                 if (surface.Original[i] == surface.Applied[i] || current[i] != surface.Applied[i]) continue;
                 current[i] = surface.Original[i];
                 changed = true;
             }
-            if (changed) renderer.sharedMaterials = current;
+            if (changed) renderer.sharedMaterials = current.ToArray();
             if (surface.ChangedProbeUsage && renderer.reflectionProbeUsage == ReflectionProbeUsage.BlendProbes)
                 renderer.reflectionProbeUsage = surface.OriginalProbeUsage;
         }
@@ -176,6 +183,7 @@ namespace ReAtmo.Compat
             variants.Clear();
             visited.Clear();
             gone.Clear();
+            current.Clear();
             owner = null;
             nextScan = 0;
         }
