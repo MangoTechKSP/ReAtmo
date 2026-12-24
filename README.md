@@ -69,7 +69,13 @@ The Overview shows the latest 3D cloud resolution and march settings while the l
 
 **Vessel airflow grid** switches the fluid mode and wind-tunnel preview among 48 × 24, 80 × 40 and 128 × 64 cells. The default is 80 × 40. The two-dimensional D2Q9 solver consumes completed GPU snapshots. It uses a CPU fallback and transitions to compressible panel loads near Mach 1.
 
-Reentry plasma has a detached bow-shock layer and a translucent wake. During a ReAtmo reentry effect, the stock heating overlay and its camera shake are suppressed.
+**Valley and basin fog** follows sheltered ground on Kerbin and Earth in calm, moist conditions. It shares the local terrain survey with cloud clearance, terrain shadows and shallow water. The survey uses the planet's PQS elevation. Details displaced only by a terrain shader depend on camera depth.
+
+**Bow shock refraction** bends the view along a detached front in supersonic flight. Reentry adds a hot sheath and a longer, fading wake shaped by the projected hull. During a ReAtmo reentry effect, the stock heating overlay and its camera shake are suppressed.
+
+**Volumetric explosions** adds a fireball and smoke to confirmed part explosions. Mass, fuel, velocity and atmosphere influence the effect. Nearby events merge, up to six are visible together, and vacuum flashes have no atmospheric pressure wave. The visual model uses vessel velocity for impact direction and leaves terrain and damage rules unchanged. ReAtmo yields to a detected Procedural Pyrotechnics installation.
+
+**Blast wave refraction** and **Shock waves in clouds** have separate switches. The lens and clouds each follow the strongest relevant blast. Cloud response requires vessel interaction and an active 3D cloud layer. The front compresses and thins existing cloud droplets. It creates no cloud in clear air.
 
 **Reflected celestial light** reacts to the phase, size and altitude of the dominant nearby reflector. It illuminates clouds and creates a moving reflection on water. Moonlight shadows can be enabled separately. The solar and nozzle flares use an aperture response, lens-surface reflections and sensor bloom. Terrain, nearby parts and cloud transmittance control the light reaching the lens.
 

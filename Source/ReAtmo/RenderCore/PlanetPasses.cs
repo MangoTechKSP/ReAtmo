@@ -42,6 +42,7 @@ namespace ReAtmo.RenderCore
     {
         public const string AtmosphereShader = "ReAtmo/Atmosphere/Composite";
         public const string TornadoShader = "ReAtmo/Atmosphere/Tornado";
+        public const string BlastShader = "ReAtmo/Atmosphere/Blast";
         public const string PlasmaShader = "ReAtmo/Atmosphere/EntryPlasma";
         public const string FlatCloudShader = "ReAtmo/Clouds/Flat";
 
@@ -403,7 +404,67 @@ namespace ReAtmo.RenderCore
             return (1f - Mathf.Exp(-heat * 1.45f)) * Mathf.SmoothStep(0f, 1f, Mathf.InverseLerp(4.8f, 7.5f, mach));
         }
 
+        public static void DrawBlast(CommandBuffer cb, Material material, PlanetView view, Camera camera, PassSettings settings)
+        {
+            if (view.BlastCount == 0 || material == null || view.BelowWater) return;
+            FillCommon(view, camera, settings);
+            Matrix4x4 rotation = camera.worldToCameraMatrix;
+            rotation.m03 = rotation.m13 = rotation.m23 = 0;
+            block.SetMatrix("_RB_View", rotation);
+            block.SetMatrix("_RB_Projection", camera.projectionMatrix);
+            block.SetVector("_RB_Clip", new Vector4(view.TrailNearClipKm, view.TrailFarClipKm,
+                view.CloudBuffer ? 1 : 0, view.VolumeWeight));
+            block.SetFloat("_RB_Work", settings.WorkScale);
+            bool noise = CloudNoise.IsValid;
+            block.SetFloat("_RB_HasNoise", noise ? 1 : 0);
+            if (noise) block.SetTexture("_RB_Noise", CloudNoise.Detail);
+            for (int i = 0; i < view.BlastCount; i++)
+            {
+                BlastView blast = view.Blasts[i];
+                block.SetVector("_RB_Center", blast.Center);
+                block.SetVector("_RB_Axis", blast.Axis);
+                block.SetVector("_RB_Up", blast.Up);
+                block.SetVector("_RB_Params", blast.Parameters);
+                block.SetVector("_RB_Motion", blast.Motion);
+                cb.DrawProcedural(Matrix4x4.identity, material, 0, MeshTopology.Triangles, 6, 1, block);
+            }
+        }
+
+        // The unit-hull wake is bounded by swept spheres at both ends.
+        // Project their conservative boxes. Include both UV orientations.
+        static bool PlasmaRect(Camera camera,Vector3 head,Vector3 tail,float radius,out Rect rect)
+        {
+            rect=default(Rect);
+            int w=camera.pixelWidth,h=camera.pixelHeight;
+            if(w<=0 || h<=0 || camera.orthographic || camera.stereoEnabled || camera.allowDynamicResolution ||
+                camera.scaledPixelWidth!=w || camera.scaledPixelHeight!=h || !camera.rect.Equals(new Rect(0,0,1,1))) return false;
+            Matrix4x4 p=camera.projectionMatrix;
+            if(p.m00<=0 || p.m11<=0 || p.m32!=-1 || p.m33!=0 || p.m01!=0 || p.m10!=0 ||
+                p.m03!=0 || p.m13!=0 || p.m30!=0 || p.m31!=0) return false;
+            Matrix4x4 v=camera.worldToCameraMatrix;
+            float left=w,right=0,half=0;
+            for(int i=0;i<2;i++)
+            {
+                Vector3 c=v.MultiplyVector(i==0 ? head : tail);
+                float z=-c.z;
+                if(z<=radius) return false;
+                float mid=(1-p.m02+p.m00*c.x/z)*w*0.5f;
+                float dx=0.5f*w*p.m00*radius*(1+Mathf.Abs(c.x/z))/(z-radius);
+                left=Mathf.Min(left,mid-dx);
+                right=Mathf.Max(right,mid+dx);
+                half=Mathf.Max(half,h*0.5f*(Mathf.Abs(p.m12)+p.m11*(Mathf.Abs(c.y)+radius)/(z-radius)));
+            }
+            int x=Mathf.Max(0,Mathf.FloorToInt(left-4)),y=Mathf.Max(0,Mathf.FloorToInt(h*0.5f-half-4));
+            int width=Mathf.Min(w,Mathf.CeilToInt(right+4))-x,height=h-2*y;
+            if(width<=0 || height<=0 || width*(float)height>w*(float)h*0.86f) return false;
+            rect=new Rect(x,y,width,height);
+            return true;
+        }
+
         public static void DrawPlasma(CommandBuffer cb, Material material, PlanetView view, Camera camera, PassSettings settings)
+            => DrawPlasma(cb,material,view,camera,settings,true);
+
+        internal static void DrawPlasma(CommandBuffer cb, Material material, PlanetView view, Camera camera, PassSettings settings,bool clip)
         {
             if (material == null || view.PlasmaCenter.w <= 0) return;
             FillCommon(view, camera, settings);
@@ -411,8 +472,27 @@ namespace ReAtmo.RenderCore
             block.SetVector("_RP_Wind", view.PlasmaWind);
             block.SetVector("_RP_Radii", view.PlasmaBounds);
             block.SetMatrix("_RP_Frame", view.PlasmaFrame);
+            // Evaluate the camera-independent shape once, not per fragment.
+            Vector3 half=Vector3.Max(view.PlasmaBounds,Vector3.one*0.0005f);
+            Vector3 wind=((Vector3)view.PlasmaWind).normalized;
+            Vector3 local=view.PlasmaFrame.MultiplyVector(wind);
+            Vector3 flow=new Vector3(local.x/half.x,local.y/half.y,local.z/half.z);
+            float invChord=flow.magnitude;
+            if(!(invChord>0)) return;
+            float support=Vector3.Scale(local,half).magnitude;
+            float width=Mathf.Sqrt(half.x*half.y*half.z*invChord);
+            float speed=Mathf.SmoothStep(0,1,Mathf.InverseLerp(5,24,view.PlasmaWind.w));
+            float persistence=Mathf.Sqrt(Mathf.Clamp01(view.PlasmaCenter.w))*(0.48f+0.52f*speed);
+            float length=(2.4f+3*persistence)*support+(9+39*persistence)*width;
+            flow/=invChord;
+            block.SetVector("_RP_Flow",new Vector4(flow.x,flow.y,flow.z,length*invChord));
             block.SetVector("_RP_Time", new Vector4((float)(view.Time % 1024.0), settings.WorkScale, 0, 0));
+            Vector3 head=view.PlasmaCenter;
+            Rect region=default(Rect);
+            bool bounded=clip && PlasmaRect(camera,head,head-wind*length,2.78f*Mathf.Max(half.x,Mathf.Max(half.y,half.z)),out region);
+            if(bounded) cb.EnableScissorRect(region);
             cb.DrawProcedural(Matrix4x4.identity, material, 0, MeshTopology.Triangles, 3, 1, block);
+            if(bounded) cb.DisableScissorRect();
         }
 
         public static void DrawTornado(CommandBuffer cb, Material material, PlanetView view, Camera camera, PassSettings settings)
@@ -508,20 +588,24 @@ namespace ReAtmo.RenderCore
         }
 
         public static void DrawAtmosphere(CommandBuffer cb, Material material, PlanetView pv, Camera cam, PassSettings s,
-            Material trails = null)
+            Material trails = null) => DrawAtmosphere(cb, material, pv, cam, s, trails, null);
+
+        public static void DrawAtmosphere(CommandBuffer cb, Material material, PlanetView pv, Camera cam, PassSettings s,
+            Material trails, Material blast)
         {
             var run = default(SceneCopyRun);
-            try { DrawAtmosphere(cb, material, pv, cam, s, trails, ref run); }
+            try { DrawAtmosphere(cb, material, pv, cam, s, trails, ref run, blast); }
             finally { run.Close(cb); }
         }
 
         internal static void DrawAtmosphere(CommandBuffer cb, Material material, PlanetView pv, Camera cam, PassSettings s,
-            Material trails, ref SceneCopyRun run)
+            Material trails, ref SceneCopyRun run, Material blast = null, Material refraction = null)
         {
             if (material == null) return;
             if (!pv.HasAtmosphere)
             {
                 run.Close(cb);
+                DrawBlast(cb, blast, pv, cam, s);
                 // RSS giants may be handled by the stock atmosphere. Leave
                 // that atmosphere alone and add only the magnetic emission.
                 if (pv.Aurora.Top>0 && s.AuroraGain>0)
@@ -690,7 +774,11 @@ namespace ReAtmo.RenderCore
                 if (bounded) cb.DisableScissorRect();
             }
 
+            // Distort the opaque backdrop while cloud moments are live. Composite
+            // local smoke afterwards so a distant front cannot pull it sideways.
+            if (refraction != null) BowShockPass.Draw(cb, refraction, pv, cam, s);
             FlightTrailPass.Draw(cb, trails, pv, cam, s);
+            DrawBlast(cb, blast, pv, cam, s);
             pv.Aurora.Draw(cb,material,pv,cam,s);
             if (pv.CloudBuffer) VolumeCloudPass.ReleaseBuffers(cb, pv);
         }

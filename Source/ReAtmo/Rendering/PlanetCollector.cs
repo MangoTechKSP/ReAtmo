@@ -75,6 +75,11 @@ namespace ReAtmo.Rendering
             pv.Storm=null; pv.StormLayer=null; pv.RainMap=null;
             pv.AirOptics=pv.AirOpticsClimate=Vector4.zero;
             pv.RadiationFog=0;
+            pv.CloudShocks=pv.BlastRefraction=false;
+            pv.RefractionGain=0;
+            pv.RefractionFront=Vector4.zero;
+            pv.PressureGain=0;
+            pv.PressureFront=Vector4.zero;
             pv.FogBow=0;
             pv.MoonBow=false;
             pv.Season=pv.SnowSurface=pv.SnowExclusion=Vector4.zero;
@@ -92,6 +97,8 @@ namespace ReAtmo.Rendering
             pv.RestoreMenuDaylight = false;
             pv.TornadoOrigin = pv.TornadoMotion = Vector4.zero;
             pv.PlasmaCenter = Vector4.zero;
+            pv.BowShock = pv.BowFlow = Vector4.zero;
+            pv.BowSlope = 0;
             pv.FlightTrails?.Clear();
             pv.TrailNearClipKm = pv.TrailFarClipKm = 0;
             pv.Clouds.Clear();
@@ -289,7 +296,10 @@ namespace ReAtmo.Rendering
             var env = FeatureRegistry.Get<EnvironmentFeature>();
             if (env != null && env.IsRunning && b.AuroraOnly == null)
             {
-                try { env.Populate(pv, b.Body, a, rc.Frame.WorldPosition, rc.Camera); }
+                try
+                {
+                    env.Populate(pv, b.Body, a, rc.Frame.WorldPosition, rc.Camera);
+                }
                 catch (System.Exception ex) { env.Faulted=true; Log.Exception("environment",ex); }
             }
             FeatureRegistry.Get<CryogenicEffects>()?.AddVents(pv,b.Body,rc.Frame.WorldPosition);
@@ -314,6 +324,13 @@ namespace ReAtmo.Rendering
                     pv.Volumes.AddRange(a.VolumeLayers);
                     foreach (var layer in a.VolumeLayers) pv.SunOccluders.Add(layer.Flat);
                 }
+            }
+            // Select after the current camera's ready cloud decks have been assigned.
+            if (env != null && env.IsRunning && env.Blasts.Active &&
+                (pv.BlastRefraction || (pv.CloudShocks && pv.Volumes.Count != 0)))
+            {
+                try { env.Blasts.CloudFront(pv, rc, b.Body); }
+                catch (System.Exception ex) { env.Faulted=true; Log.Exception("pressure front", ex); }
             }
             bool nativeBands = false;
             if (b.Body.pqsController == null && b.ScaledRenderer != null)

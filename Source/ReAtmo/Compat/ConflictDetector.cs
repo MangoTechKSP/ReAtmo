@@ -30,6 +30,8 @@ namespace ReAtmo.Compat
             new Rule { Label = "Kopernicus", AssemblyName = "Kopernicus" },
             new Rule { Label = "Principia", AssemblyName = "ksp_plugin_adapter", PathContains = "Principia" },
             new Rule { Label = "TUFX", AssemblyName = "TUFX" },
+            new Rule { Label = "ProceduralPyrotechnics", AssemblyName = "ProceduralPyrotechnics", PathContains = "ProceduralPyrotechnics" },
+            new Rule { Label = "ProceduralPyrotechnics", AssemblyName = "Procedural Pyrotechnics", PathContains = "Procedural Pyrotechnics" },
             new Rule { Label = "Firefly", AssemblyName = "Firefly", PathContains = "Firefly" },
             new Rule { Label = "Mirage", AssemblyName = "Mirage", PathContains = "Mirage" },
             new Rule { Label = "ShineFix", PathContains = "000_ShineFix" },

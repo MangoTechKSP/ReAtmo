@@ -89,6 +89,7 @@ namespace ReAtmo.EditorTools
                     OpticalViews();
                     if (only == "detail") CryogenicViews();
                 }
+                else if (only == "cloud-pressure") CloudPressureViews();
                 else if (only == "basin") BasinViews();
                 else if (only == "fogbow")
                 {
@@ -135,6 +136,7 @@ namespace ReAtmo.EditorTools
                 else if (only == "cryogenic") CryogenicViews();
                 else if (only == "references") ReferenceViews();
                 else if (only == "ocean-spectrum") TestOceanSpectrum(ocean, true);
+                else if (only == "blast") TestBlast();
                 else if (only == "water-samples") TestWaterSamples();
                 else if (only == "water-probes")
                 {
@@ -2239,6 +2241,132 @@ namespace ReAtmo.EditorTools
             finally { UnityEngine.Object.DestroyImmediate(image); }
         }
 
+        private static void TestBlast()
+        {
+            var material = Mat(PlanetPasses.BlastShader);
+            var camera = NewCamera(0.15f, 250000);
+            camera.backgroundColor = new Color(0.17f,0.24f,0.34f);
+            camera.depthTextureMode = DepthTextureMode.Depth;
+            camera.cullingMask = 1 << 28;
+            camera.allowHDR = true;
+            camera.fieldOfView = 56;
+            var view = new PlanetView { Name = "Kerbin", RadiusKm = 600, Medium = medium, Luts = luts,
+                CameraPosKm = Vector3.up * 600.04f, UseDepth = true, SunDir = new Vector3(-0.6f,0.8f,0) };
+            var wall = GameObject.CreatePrimitive(PrimitiveType.Cube);
+            wall.layer = 28;
+            wall.transform.position = new Vector3(0,0,12);
+            wall.transform.localScale = new Vector3(50,30,1);
+            wall.GetComponent<Renderer>().sharedMaterial = Mat("Standard");
+            wall.SetActive(false);
+            garbage.Add(wall);
+            var cloud = new Texture2D(1,1,TextureFormat.RGBA32,false,true);
+            garbage.Add(cloud);
+            // A fully opaque cloud at the camera, with a nonzero moment denominator.
+            cloud.SetPixel(0,0,new Color(0,1,0,0));
+            cloud.Apply();
+            var blast = new BlastView {
+                Center = new Vector4(0,-0.003f,0.038f,0.32f), Axis = new Vector4(1,0,0,0.80f),
+                Up = new Vector4(0,1,0,1), Parameters = new Vector4(0.006f,1,0.90f,17),
+                Motion = new Vector4(0,0,0,0.05f) };
+            var rt = new RenderTexture(480,270,24,RenderTextureFormat.ARGBHalf,RenderTextureReadWrite.Linear);
+            camera.targetTexture = rt;
+            Color32[] Capture(string name, params BlastView[] bursts)
+            {
+                view.BlastCount = bursts.Length;
+                Array.Copy(bursts,view.Blasts,bursts.Length);
+                var cb = new CommandBuffer { name = "Blast regression" };
+                try
+                {
+                    var settings = Settings();
+                    settings.HdrTarget = true;
+                    PlanetPasses.SetCamera(cb,camera,settings);
+                    if (view.CloudBuffer)
+                    {
+                        cb.SetGlobalTexture("_RV_Buffer0",cloud);
+                        cb.SetGlobalTexture("_RV_Buffer1",cloud);
+                    }
+                    int before = cb.sizeInBytes;
+                    PlanetPasses.DrawBlast(cb,material,view,camera,settings);
+                    if (bursts.Length == 0 && cb.sizeInBytes != before)
+                        throw new Exception("An empty blast pass recorded commands");
+                    camera.AddCommandBuffer(CameraEvent.BeforeForwardAlpha,cb);
+                    camera.Render();
+                    var samples = ReadCloudDepthBytes(rt,TextureFormat.RGBAHalf);
+                    for (int i=0;i<samples.Length;i+=2)
+                        if ((BitConverter.ToUInt16(samples,i)&0x7c00)==0x7c00)
+                            throw new Exception("Nonfinite blast sample in "+name);
+                    Color32[] pixels = null;
+                    SaveRT(rt,"blast-"+name+"-hdr.png",1,capture:p=>pixels=p);
+                    return pixels;
+                }
+                finally
+                {
+                    camera.RemoveCommandBuffer(CameraEvent.BeforeForwardAlpha,cb);
+                    cb.Release();
+                }
+            }
+            void Compare(string name, Color32[] a, Color32[] b, bool visible)
+            {
+                int changed = 0;
+                for (int i=0;i<a.Length;i++)
+                    if (Math.Abs(a[i].r-b[i].r)+Math.Abs(a[i].g-b[i].g)+Math.Abs(a[i].b-b[i].b)>4) changed++;
+                Debug.Log("[ReAtmoTest] blast "+name+" changed pixels="+changed);
+                if (visible ? changed<64 : changed!=0) throw new Exception("Blast "+name+" changed pixels="+changed);
+            }
+            try
+            {
+                var empty = Capture("empty");
+                var hot = Capture("kerbin",blast);
+                Compare("emission",empty,hot,true);
+                wall.SetActive(true);
+                Compare("foreground depth",Capture("wall"),Capture("hidden",blast),false);
+                wall.SetActive(false);
+                view.CloudBuffer = true;
+                Compare("opaque cloud",empty,Capture("cloud",blast),false);
+                view.CloudBuffer = false;
+                view.TrailFarClipKm = 0.010f;
+                Compare("near camera",empty,Capture("split",blast),false);
+                view.TrailFarClipKm = 0;
+                var lean = blast;
+                lean.Parameters.z = 0;
+                Compare("fuel",hot,Capture("dry",lean),true);
+                var reverse = blast;
+                reverse.Axis.x = -1;
+                Compare("momentum",hot,Capture("reverse",reverse),true);
+                reverse.Center.z += 0.005f;
+                Compare("overlap",hot,Capture("pair",reverse,blast),true);
+                var smoke = blast;
+                smoke.Center.w = 2.9f;
+                smoke.Motion = new Vector4(-0.004f,0,0,0.46f);
+                var mature = Capture("smoke",smoke);
+                Compare("cooling",hot,mature,true);
+                smoke.Up.w = 0.15f;
+                Compare("buoyancy",mature,Capture("reduced-g",smoke),true);
+                view.Name = "Earth";
+                view.RadiusKm = 6371;
+                view.CameraPosKm = Vector3.up * 6371.04f;
+                view.Medium = KerbinMedium();
+                view.Medium.GroundRadius = view.RadiusKm;
+                Compare("RSS local coordinates",hot,Capture("rss",blast),false);
+                view.Medium = null;
+                view.Luts = null;
+                blast.Parameters.y = 0;
+                blast.Motion.w = 0.38f;
+                var vacuum = Capture("vacuum",blast);
+                Compare("vacuum flash",empty,vacuum,true);
+                blast.Up.w = 0;
+                Compare("vacuum has no buoyancy",vacuum,Capture("vacuum-zero-g",blast),false);
+                blast.Motion.w = 1;
+                Compare("expiry",empty,Capture("expired",blast),false);
+            }
+            finally
+            {
+                camera.targetTexture = null;
+                rt.Release();
+                UnityEngine.Object.DestroyImmediate(rt);
+            }
+        }
+
         private static void TestWaterSamples()
         {
             const int width = 320, height = 180;
@@ -3303,6 +3431,62 @@ namespace ReAtmo.EditorTools
             finally
             {
                 drawFlare = oldFlare;
+            }
+        }
+
+        private static void CloudPressureViews()
+        {
+            var cam=NewCamera(.1f,240000f);
+            cam.fieldOfView=55;
+            cam.transform.rotation=Quaternion.identity;
+            var view=new PlanetView { Name="Kerbin",RadiusKm=medium.GroundRadius,CameraPosKm=Vector3.up*(medium.GroundRadius+2.65f),
+                Time=320,Medium=medium,Luts=luts,ApplyBackground=true,SunDir=new Vector3(.21f,.74f,-.64f).normalized };
+            var deck=new VolumeCloudLayer { Name="Pressure deck",BottomKm=1.5f,ThicknessKm=2.8f,Density=3.5f,
+                ShapeSizeKm=1.7f,DetailSizeKm=.22f,Flat=new FlatCloudLayer { Name="Pressure deck",
+                    ShellRadiusM=(view.RadiusKm+2.9f)*1000,AltitudeKm=2.9f,ThicknessKm=2.8f,Coverage=.99f,BaseFrequency=7.8f }};
+            bool saved=drawFlare;
+            drawFlare=false;
+            try
+            {
+                view.Volumes.Add(deck);
+                Color32[] Frame(string suffix)
+                {
+                    Color32[] result=null;
+                    Render("dynamic-pressure-"+suffix,cam,view,capture:p=>result=p);
+                    return result;
+                }
+                int Changed(Color32[] a,Color32[] b)
+                {
+                    int count=0;
+                    for(int i=0;i<a.Length;i++)
+                        if(Math.Abs(a[i].r-b[i].r)+Math.Abs(a[i].g-b[i].g)+Math.Abs(a[i].b-b[i].b)>3)count++;
+                    return count;
+                }
+                var baseline=Frame("control");
+                view.CloudShocks=true;
+                view.PressureFront=new Vector4(0,0,.23f,.085f);
+                view.PressureGain=.95f;
+                int small=Changed(baseline,Frame("pulse-a"));
+                view.PressureFront.w=.147f;
+                int large=Changed(baseline,Frame("pulse-b"));
+                view.PressureGain=0;
+                BowShockPass.Fit(view,new Vector3(0,0,.17f),new Vector3(.008f,.034f,.008f),Matrix4x4.identity,Vector3.down,2.5f,1);
+                int bow=Changed(baseline,Frame("bow"));
+                view.CloudShocks=false;
+                int disabled=Changed(baseline,Frame("disabled"));
+                view.CloudShocks=true;
+                view.PressureGain=1;
+                view.PressureFront.y=6;
+                view.BowShock.y=6;
+                int outside=Changed(baseline,Frame("outside-layer"));
+                Debug.Log($"[ReAtmoTest] pressure small={small} large={large} bow={bow} disabled={disabled} outside={outside}");
+                if(small<10 || large<10 || bow<10 || disabled!=0 || outside!=0)
+                    throw new Exception("Cloud pressure feedback is missing or affects inactive views");
+            }
+            finally
+            {
+                deck.Release();
+                drawFlare=saved;
             }
         }
 

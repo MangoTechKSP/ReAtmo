@@ -3,6 +3,14 @@ using UnityEngine;
 
 namespace ReAtmo.RenderCore
 {
+    public struct BlastView
+    {
+        public const int Capacity = 6;
+        // Camera-relative kilometres, seconds, unit vectors, relative gravity,
+        // radius in km, air density ratio, fuel fraction, noise seed and age fraction.
+        public Vector4 Center, Axis, Up, Parameters, Motion;
+    }
+
     /// <summary>A 2D cloud layer: a thin shell at one altitude.</summary>
     public sealed class FlatCloudLayer
     {
@@ -199,6 +207,17 @@ namespace ReAtmo.RenderCore
             Mathf.Clamp(SnowSurface.w + 0.32f, StormLayer.BottomKm, StormLayer.BottomKm + StormLayer.ThicknessKm);
         public Vector4 PlasmaCenter, PlasmaWind, PlasmaBounds;
         public Matrix4x4 PlasmaFrame;
+        public int BlastCount;
+        public readonly BlastView[] Blasts = new BlastView[BlastView.Capacity];
+        // Camera-relative apex in km and optical strength. Flow points upstream.
+        public Vector4 BowShock, BowFlow; // BowFlow.w is the projected hull radius in km.
+        public float BowSlope;
+        public bool CloudShocks,BlastRefraction;
+        // Cloud compression can remain visible after the refracting rim leaves the camera.
+        public Vector4 RefractionFront;
+        public float RefractionGain;
+        public Vector4 PressureFront;
+        public float PressureGain;
         public readonly Vector4[] Swell=new Vector4[WindSwell.Count];
         public Texture Ripples;
         public Texture WaterTrail;
