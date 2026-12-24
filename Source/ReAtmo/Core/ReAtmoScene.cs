@@ -86,6 +86,7 @@ namespace ReAtmo
         internal static Camera LocalCamera { get; private set; }
         internal static Camera FarCamera { get; private set; }
         public static bool LocalPassActive { get; private set; }
+        public static bool MapActive { get; private set; }
 
         /// <summary>True when the game splits the local scene across a near and a far camera.</summary>
         public static bool FarCameraActive { get; private set; }
@@ -143,6 +144,7 @@ namespace ReAtmo
 
             bool map = HighLogic.LoadedScene == GameScenes.TRACKSTATION
                 || (MapView.fetch != null && MapView.MapIsEnabled);
+            MapActive = map;
             LocalCamera=map ? null : RenderingCamera(CameraKind.Local);
             LocalPassActive = LocalCamera!=null;
             FarCamera = map ? null : RenderingCamera(CameraKind.LocalFar);
@@ -243,6 +245,7 @@ namespace ReAtmo
             LocalCamera=null;
             FarCamera=null;
             LocalPassActive = false;
+            MapActive = false;
             FarCameraActive = false;
 #if DEBUG
             ForceOff = false;

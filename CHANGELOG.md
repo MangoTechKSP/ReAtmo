@@ -2,6 +2,13 @@
 
 ## 1.4.0
 
+- Use flat clouds throughout map view and the tracking station. Keep altitude-based blending for flight cameras.
+- Protect near-camera cloud detail across the horizon. Allow irregular liquid cloud tops to rise by at most 8% of layer depth or 300 m, whichever is smaller, within the clearance to the next deck.
+- Use a horizontal engine flare that stays level as the vessel rolls. Preserve nozzle, cloud and terrain occlusion.
+- Vary the visible bow opening with Mach number, hull geometry and dynamic pressure. Share the same front with the cloud response.
+
+### 1.4.0 Beta
+
 - Beta. Avoid sampling fine erosion inside solid billows. Use the local wind and the resolved or orbital coverage cutoff to reject empty intervals before sampling seven 3D noise taps.
 - Bind vessel wake arrays once per camera march. Skip camera-only lighting, wake and horizon calculations for shadow, weather, shaft and lens work. Keep the existing resolution, light budget and integration steps.
 - Add a density binding regression and an alternating Unity CPU benchmark to the cloud uniform tests.

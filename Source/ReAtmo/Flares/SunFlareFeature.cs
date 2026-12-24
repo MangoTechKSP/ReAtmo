@@ -75,11 +75,7 @@ namespace ReAtmo.Flares
         internal bool CanReplaceFlare => IsRunning && lens != null;
         internal bool NeedsEngineSnapshot => CanReplaceFlare && exhaustFlare.Value && ReAtmoScene.LocalPassActive;
         private readonly PlumeFlares plumes = new PlumeFlares();
-        private readonly SunFlareStyle nozzleLens = new SunFlareStyle
-        {
-            Color = new Color(1, 0.64f, 0.39f), Glow = 0.82f, Size = 0.48f,
-            Ghosts = 0.15f, SpikeIntensity = 0.14f, Streak = 0.15f, Halo = 0.1f
-        };
+        private readonly SunFlareStyle nozzleLens = SunFlareStyle.CreatePlume();
 
         public override void DeclareSettings(SettingsBuilder builder)
         {

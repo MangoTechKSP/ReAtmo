@@ -508,7 +508,8 @@ namespace ReAtmo
             if (!(sound > 1f)) return;
             float mach = speed / sound;
             plasma &= mach > 4.8f && speed > 1450f;
-            float strength = bowShock.Value ? BowShockPass.Strength(mach, speed, (float)craft.atmDensity) : 0;
+            float pressurePa = 0;
+            float strength = bowShock.Value ? BowShockPass.Strength(mach, speed, (float)craft.atmDensity, out pressurePa) : 0;
             if (!plasma && strength <= 0) return;
             var radius = 0.5f * craft.vesselSize;
             if (plasmaHull.TryFit(craft, out Vector3 hullCenter, out Vector3 hullRadius))
@@ -528,7 +529,7 @@ namespace ReAtmo
                 if (heat > 0.014f)
                     strength = Mathf.Max(strength, heat * Mathf.SmoothStep(0,1,
                         Mathf.InverseLerp(0.000001f,0.00007f,(float)craft.atmDensity)));
-                if (strength > 0) BowShockPass.Fit(view, at, radius * 0.001f, frame, velocity / speed, mach, strength);
+                if (strength > 0) BowShockPass.Fit(view, at, radius * 0.001f, frame, velocity / speed, mach, strength, pressurePa);
             }
             if (heat <= 0.014f) return;
             view.PlasmaCenter = new Vector4(at.x, at.y, at.z, heat);

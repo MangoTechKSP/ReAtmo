@@ -13,6 +13,16 @@ namespace ReAtmo.RenderCore
         public float SpikeIntensity = 0.5f, SpikeLength = 0.34f, SpikeRotation = 12;
         public float Ghosts = 1, GhostSize = 1, Halo = 0.5f, HaloRadius = 0.34f;
         public float Streak = 0.25f, StreakLength = 0.5f, DistanceFalloff = 0.5f;
+
+        // Keep the shape on the style. The same view is reused for stars,
+        // nozzles and lamps, but each nozzle group supplies its own tint.
+        internal bool HorizontalPlume { get; private set; }
+        public static SunFlareStyle CreatePlume() => new SunFlareStyle
+        {
+            HorizontalPlume = true, Color = new Color(1, 0.64f, 0.39f),
+            Glow = 0.82f, Size = 0.48f, Streak = 0.15f,
+            Ghosts = 0, SpikeIntensity = 0, Halo = 0, Rays = 0
+        };
     }
 
     public sealed partial class SunFlareView
@@ -332,14 +342,16 @@ namespace ReAtmo.RenderCore
             props.SetVector("_RL_Internal", new Vector4(style.GhostSize * size, style.Ghosts,
                 controls.Halo ? style.Halo : 0, style.HaloRadius * size));
             props.SetVector("_RL_SensorBloom", new Vector4(controls.Streak ? style.Streak : 0,
-                style.StreakLength * size, settings.HdrTarget ? controls.HdrGain : 1, 0));
+                style.StreakLength * size, settings.HdrTarget ? controls.HdrGain : 1, style.HorizontalPlume ? 1 : 0));
             int returns = style.Ghosts > 0 ? Mathf.Clamp(controls.GhostCount, 0, 8) : 0;
             if (returns != 0)
             {
                 props.SetVectorArray("_RL_Image", Objective.Image);
                 props.SetVectorArray("_RL_Tint", Objective.Tint);
             }
-            cb.DrawProcedural(Matrix4x4.identity, lens, 1, MeshTopology.Triangles, 6 * (3 + arms + returns), 1, props);
+            // A nozzle only needs the horizontal response, with no disc, halo or reflections.
+            int elements = style.HorizontalPlume ? 1 : 3 + arms + returns;
+            cb.DrawProcedural(Matrix4x4.identity, lens, 1, MeshTopology.Triangles, 6 * elements, 1, props);
             cb.ReleaseTemporaryRT(sensor);
             if (masked) cb.ReleaseTemporaryRT(cloudMask);
         }

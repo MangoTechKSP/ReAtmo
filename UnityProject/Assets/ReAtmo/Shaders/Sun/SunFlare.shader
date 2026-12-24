@@ -146,7 +146,15 @@ Shader "ReAtmo/Optics/Lens"
             float3 gain = 1;
             float2 axis = float2(1, 0);
             uint arms = (uint)_RL_Diffraction.x;
-            if (element == 0)
+            if (_RL_SensorBloom.w > 0.5)
+            {
+                // A lens streak stays horizontal in sensor space. Keep the
+                // real source radius for depth, air and cloud visibility.
+                float halfHeight = clamp(0.80 * _RL_Source.z, 0.004, 0.023);
+                extent = float2(max(0.18 * _RL_Lens.x, 8.0 * halfHeight), halfHeight);
+                element = 5;
+            }
+            else if (element == 0)
             {
                 extent = max(4 * _RL_Source.z, 0.14 * _RL_Lens.x);
             }
@@ -201,7 +209,18 @@ Shader "ReAtmo/Optics/Lens"
         {
             float r = length(i.lensOffset);
             float3 response = 0;
-            if (i.element == 0)
+            if (i.element == 5)
+            {
+                // Both the bright centre and the soft wings are elongated.
+                // The sensor has already integrated occlusion at the nozzle.
+                float2 p = abs(i.lensOffset) / i.optics.xy;
+                float hot = exp2(-16 * p.x * p.x - 12 * p.y * p.y);
+                float wings = exp2(-3.8 * p.x - 5 * p.y * p.y);
+                float streak = exp2(-2.8 * p.x - 32 * p.y * p.y);
+                response = (1.35 * hot + 0.46 * _RL_Lens.y * wings + _RL_SensorBloom.x * streak)
+                    * (1 - smoothstep(0.72, 1, max(p.x, p.y)));
+            }
+            else if (i.element == 0)
             {
                 float core = 1 - smoothstep(i.optics.z * 0.84, i.optics.z * 1.12, r);
                 // Occlusion clips the source image, while the integrated

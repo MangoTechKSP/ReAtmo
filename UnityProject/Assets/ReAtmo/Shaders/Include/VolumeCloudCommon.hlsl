@@ -172,6 +172,15 @@ float CloudClearance(float r, float4 ridge)
 }
 
 float _RV_MountainClouds;
+float _RV_Crown; // headroom as a fraction of the nominal layer depth
+
+// Reuse the drifting column and bend fields. Round off a saturated top
+// instead of cutting all the storm cells at the same geometric altitude.
+float CloudCrown(float top, float relief)
+{
+    float shoulder = smoothstep(.34, .93, top);
+    return top + _RV_Crown * shoulder * (1.90 * smoothstep(-.19,.19,relief) - .94);
+}
 
 // Inverse-map one density sample into the original layer. The base rises
 // past the rock but the ceiling stays fixed. A higher, non-intersecting
@@ -449,6 +458,7 @@ float ResolvedDensity(float3 p, float r, float footprint, float2 fade, bool deta
             * (1 - 0.52 * rainDeck) + 0.025 * (0.55 - column));
         baseLift = lerp(baseLift,0.44+0.06*bend+0.05*(1-cover),middle);
     }
+    top = CloudCrown(top, column - .55 + .63*bend + .08*(tower-.5));
     float height = (h - baseLift) / max(0.01, top - baseLift);
     if (height <= 0.0 || height >= 1.0) return 0.0;
 
@@ -606,6 +616,9 @@ float Density(float3 p, float r, float footprint, float2 fade, bool detailed, fl
 {
     float h = (r - _RV_Shell.x) / (_RV_Shell.y - _RV_Shell.x);
     if (h <= 0 || h >= 1) return 0;
+    // The ray bound includes headroom, but profiles retain their original
+    // base, inversion level and thickness in physical space.
+    h *= 1 + _RV_Crown;
     float2 weather = LayerWeather(p / r, footprint / r);
     // Liquid, lenticular, ice and mean-column density are all zero below
     // MinimumDensityCover. Cloud streets amplify coverage by at most 1.27.
@@ -663,7 +676,7 @@ float Density(float3 p, float r, float footprint, float2 fade, bool detailed, fl
             }
             float fold = tex3Dlod(_RV_ShapeTex,float4(front,lod)).r-0.55;
             cover = saturate(cover+rim*0.78*fold);
-            top = clamp(top+(rim*0.21+0.38)*fold,0.19,1);
+            top = CloudCrown(clamp(top+(rim*0.21+0.38)*fold,0.19,1), fold);
             cover *= saturate(0.91+fold*0.7);
         }
         float profile = smoothstep(0.04, 0.18, h) * (1 - smoothstep(top * 0.6, top, h));
@@ -681,10 +694,11 @@ float BroadSolarDensity(float3 p, float r, float footprint)
 {
     float h = (r - _RV_Shell.x) / (_RV_Shell.y - _RV_Shell.x);
     if (h <= 0.0 || h >= 1.0) return 0.0;
+    h *= 1 + _RV_Crown;
     float2 weather = LayerWeather(p / r, footprint / r);
     if (weather.x < 0.16) return 0.0;
     float cover = smoothstep(0.18, 0.82, weather.x);
-    float top = lerp(0.33, 0.98, smoothstep(0.16, 0.90, weather.y));
+    float top = CloudCrown(lerp(0.33, 0.98, smoothstep(0.16, 0.90, weather.y)), weather.y - .75);
     float profile = smoothstep(0.03, 0.16, h) * (1.0 - smoothstep(top * 0.62, top, h));
     if (profile <= 0 || cover <= 0) return 0;
     float3 q = p * _RV_Noise.x + _RV_Offset.xyz;
