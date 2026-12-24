@@ -66,6 +66,9 @@ namespace ReAtmo.Flares
         private IntSetting taps;
         private ChoiceSetting reflections;
         private BoolSetting discDetail, diffraction, fineRings, irisHalo, sensorBloom, clouds, exhaustFlare, lightFlare;
+        private BoolSetting farOcclusion;
+        private readonly LensDepthAtlas farDepth = new LensDepthAtlas();
+        private int farLamps, farNozzles;
         private readonly VesselLightFlares lamps = new VesselLightFlares();
         private Material lens, flatClouds, volumetricClouds;
         private readonly SunFlareView emitter = new SunFlareView();
@@ -89,6 +92,7 @@ namespace ReAtmo.Flares
             irisHalo = builder.Bool("halo", true, false, true, true, true);
             sensorBloom = builder.Bool("streak", true, false, false, true, true);
             clouds = builder.Bool("cloudOcclusion", true, false, true, true, true);
+            farOcclusion = builder.Bool("farOcclusion", true);
             exhaustFlare = builder.Bool("exhaustFlare", true, false, true, true, true);
             lightFlare = builder.Bool("lightFlare", true, false, true, true, true);
         }
@@ -109,6 +113,7 @@ namespace ReAtmo.Flares
             lens = flatClouds = volumetricClouds = null;
             emitter.Clouds.Clear();
             lamps.Clear();
+            farDepth.Release();
             SunFlareStyles.Clear();
         }
 
@@ -118,16 +123,31 @@ namespace ReAtmo.Flares
             Create();
         }
 
+        public override void FrameUpdate()
+        {
+            if (!farOcclusion.Value || !ReAtmoScene.FarCameraActive) farDepth.Release();
+        }
+
         public override bool AcceptsCamera(CameraKind kind) =>
-            kind == CameraKind.Menu || kind == CameraKind.Scaled || kind == CameraKind.Local;
+            kind == CameraKind.Menu || kind == CameraKind.Scaled || kind == CameraKind.Local || kind == CameraKind.LocalFar;
 
         public override void Render(RenderContext context)
         {
             CameraKind kind = context.Kind;
-            bool local = kind == CameraKind.Local;
+            bool far = kind == CameraKind.LocalFar;
+            bool local = kind == CameraKind.Local || far;
             bool menu = kind == CameraKind.Menu;
             if (lens == null || (!menu && local != ReAtmoScene.LocalPassActive)) return;
             Camera camera = context.Camera;
+            if (far && (!farOcclusion.Value || camera!=ReAtmoScene.FarCamera ||
+                ReAtmoScene.LocalCamera==null || camera.orthographic || lens.passCount<3)) return;
+            if (far)
+            {
+                farDepth.Begin(camera, ReAtmoScene.LocalCamera, context.Frame.FrameIndex);
+                farLamps = farNozzles = 0;
+            }
+            bool paired = kind == CameraKind.Local && farOcclusion.Value &&
+                farDepth.Matches(ReAtmoScene.FarCamera, camera, context.Frame.FrameIndex);
             var planets = PlanetCollector.For(context);
             if (local && planets.Count > 0 && planets[0].BelowWater) return;
 
@@ -150,9 +170,23 @@ namespace ReAtmo.Flares
                 edge = inFront ? SunFlarePass.EdgeFade(screen) : 0;
                 return edge > 0;
             }
-            void Submit(Vector2 screen, float edge)
+            void Submit(Vector2 screen, float edge, int key = 0)
             {
                 if (emitter.Visibility < 0.0001f) return;
+                if (far)
+                {
+                    if (emitter.EyeDepth > 0 && emitter.EyeDepth < camera.nearClipPlane) return;
+                    context.RequireDepth();
+                    if (buffer == null) buffer = context.CameraBuffer(InjectionPoint.AfterTransparent, settings);
+                    farDepth.Capture(buffer,lens,emitter,key,screen);
+                    return;
+                }
+                emitter.FarMask = null;
+                if (paired)
+                {
+                    farDepth.Bind(emitter,key);
+                    if (emitter.EyeDepth >= ReAtmoScene.FarCamera.nearClipPlane && emitter.FarMask == null) return;
+                }
                 emitter.Air = atmosphere?.IsRunning == true ? SunFlarePass.FindAir(planets, emitter.Direction, emitter.SourceDistance) : null;
                 emitter.Clouds.Clear();
                 if (clouds.Value)
@@ -211,11 +245,12 @@ namespace ReAtmo.Flares
                 emitter.Direction = direction;
                 emitter.AngularRadius = (float)Math.Asin(body.Radius / distance);
                 if (!OnScreen(out Vector2 screen, out float edge)) continue;
+                if (far) { Submit(screen, edge, i); continue; }
                 double baseline = home == null || sunBody == null ? distance : (home.position - sunBody.position).magnitude;
                 emitter.Brightness = Mathf.Clamp((float)Math.Pow(Math.Max(1, baseline) / distance, 2 * profile.DistanceFalloff), 0.015f, 8);
                 emitter.ResetLimbs();
                 emitter.Visibility = StarVisibility(position, direction, distance, emitter.AngularRadius, i, camera);
-                Submit(screen, edge);
+                Submit(screen, edge, i);
             }
 
             if (!local) return;
@@ -223,23 +258,26 @@ namespace ReAtmo.Flares
             if (exhaustFlare.Value) SubmitNozzle();
             if (lightFlare.Value)
             {
-                int count = lamps.Collect(context.Frame, settings.WorkScale, sea);
+                int count = paired ? farLamps : lamps.Collect(context.Frame, settings.WorkScale, sea, far);
+                if (far) farLamps = count;
                 for (int i = 0; i < count; i++)
                 {
                     lamps.SetSource(i, emitter, out Vector2 lampScreen, out float lampEdge);
-                    Submit(lampScreen, lampEdge);
+                    Submit(lampScreen, lampEdge, -3-i);
                 }
             }
             else lamps.Clear();
+            if (far) farDepth.End(buffer);
 
             void SubmitNozzle()
             {
                 var engine = FeatureRegistry.Get<EnvironmentFeature>()?.ActiveEngines;
-                int count = plumes.Collect(engine, context.Frame, settings.WorkScale, sea);
+                int count = paired ? farNozzles : plumes.Collect(engine, context.Frame, settings.WorkScale, sea, far);
+                if (far) farNozzles = count;
                 for (int i = 0; i < count; i++)
                 {
                     plumes.SetSource(i, nozzleLens, emitter, out Vector2 screen, out float edge);
-                    Submit(screen, edge);
+                    Submit(screen, edge, -1-i);
                 }
             }
         }

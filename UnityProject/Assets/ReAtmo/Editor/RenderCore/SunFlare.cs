@@ -25,6 +25,8 @@ namespace ReAtmo.RenderCore
         public float EyeDepth;
         public float SourceDistance;
         public PlanetView Air;
+        internal Texture FarMask;
+        internal Vector4 FarTile;
         public readonly List<PlanetView> Clouds = new List<PlanetView>();
         // Angular plane in stellar radii, with +Y towards camera up. The
         // constant is factored on the CPU to keep a planet-sized limb stable.
@@ -258,6 +260,13 @@ namespace ReAtmo.RenderCore
             DrawProjected(cb, lens, flat, volume, view, cam, settings, controls, ndc, EdgeFade(ndc));
         }
 
+        internal static float DiscRadius(SunFlareView view, Camera cam)
+        {
+            float facing = Mathf.Max(0.2f, Vector3.Dot(cam.transform.forward, view.Direction));
+            return Mathf.Max(0.75f / cam.pixelHeight,
+                0.5f * Mathf.Tan(view.AngularRadius) * cam.projectionMatrix.m11 / facing);
+        }
+
         internal static void DrawProjected(CommandBuffer cb, Material lens, Material flat, Material volume,
             SunFlareView view, Camera cam, PassSettings settings, FlareSettings controls, Vector2 ndc, float edge)
         {
@@ -280,9 +289,12 @@ namespace ReAtmo.RenderCore
             var props = PlanetPasses.block;
             if (view.Air != null) PlanetPasses.FillCommon(view.Air, cam, settings);
             else props.Clear();
-            float facing = Mathf.Max(0.2f, Vector3.Dot(cam.transform.forward, view.Direction));
-            float radius = Mathf.Max(0.75f / cam.pixelHeight,
-                0.5f * Mathf.Tan(view.AngularRadius) * cam.projectionMatrix.m11 / facing);
+            float radius = DiscRadius(view,cam);
+            if (view.FarMask != null)
+            {
+                props.SetVector("_RL_FarTile",view.FarTile);
+                props.SetTexture("_RL_FarMask",view.FarMask);
+            }
             bool resolve = controls.ResolveDisc && radius * cam.pixelHeight >= 2;
             int limbs = resolve && view.EyeDepth <= 0 && view.LimbCount <= view.Limbs.Length ? view.LimbCount : 0;
             props.SetVector("_RL_Disc", new Vector4(limbs, resolve ? 1 : 0,

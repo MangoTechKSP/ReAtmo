@@ -251,6 +251,103 @@ namespace ReAtmo.EditorTools
                 source.AngularRadius=oldRadius;
                 source.Visibility=1;
                 Check(Math.Abs(Frame("oblate-reset")/unobscured-1)<.0001,"Stale conic");
+                // Simulate Camera 01 -> Camera 00. The second camera clears
+                // depth, so its own depth lookup cannot see the far ridge.
+                var atlas = new LensDepthAtlas();
+                var distant=Keep(new GameObject("Far lens camera")).AddComponent<Camera>();
+                distant.CopyFrom(camera);
+                distant.enabled=false;
+                distant.targetTexture=camera.targetTexture;
+                distant.RemoveAllCommandBuffers();
+                distant.nearClipPlane=20;
+                var farCommands=new CommandBuffer { name="Capture far lens tiles" };
+                distant.AddCommandBuffer(CameraEvent.AfterForwardAlpha,farCommands);
+                float originalClip=camera.farClipPlane;
+                camera.farClipPlane=20;
+                var nearWall=Keep(Object.Instantiate(shield));
+                nearWall.SetActive(false);
+                try
+                {
+                    shield.transform.localScale=new Vector3(12,12,.1f);
+                    shield.SetActive(true);
+                    int index=40;
+                    void CaptureFar(float y, bool lampFirst=false)
+                    {
+                        shield.transform.position=new Vector3(0,y,40);
+                        atlas.Begin(distant,camera,++index);
+                        farCommands.Clear();
+                        PlanetPasses.SetCamera(farCommands,distant,settings);
+                        Aim(.5f,.5f,0);
+                        atlas.Capture(farCommands,lens,source,1,Vector2.zero);
+                        Aim(.5f,.5f,lampFirst?30:55);
+                        atlas.Capture(farCommands,lens,source,lampFirst?-3:-1,Vector2.zero);
+                        Aim(.5f,.5f,lampFirst?55:30);
+                        atlas.Capture(farCommands,lens,source,lampFirst?-1:-3,Vector2.zero);
+                        atlas.End(farCommands);
+                        distant.Render();
+                        Check(atlas.Matches(distant,camera,index) && !atlas.Matches(distant,camera,index-1),"Stale camera pair");
+                        Aim(.5f,.5f,0);
+                        atlas.Bind(source,1);
+                    }
+                    CaptureFar(0);
+                    camera.clearFlags=CameraClearFlags.Depth;
+                    Check(Frame("split-ridge")<.01,"Star shone through far ridge");
+                    atlas.Bind(source,999);
+                    Check(source.FarMask==null,"Unknown light reused a mask");
+                    Check(Math.Abs(Frame("split-no-mask")/unobscured-1)<.002,"Invalid split control");
+                    CaptureFar(0,true);
+                    Aim(.5f,.5f,55);
+                    atlas.Bind(source,-1);
+                    Check(Frame("split-behind")<.01,"Plume shone through ridge");
+                    Aim(.5f,.5f,30);
+                    atlas.Bind(source,-3);
+                    Check(Frame("split-before")>unobscured*.8,"Far depth behind lamp suppressed it");
+                    CaptureFar(6);
+                    double part=Frame("split-top");
+                    Check(part>unobscured*.45 && part<unobscured*.55 &&
+                        Pixel(0,11)<.001f && Pixel(0,-11)>.04f,"Far tile orientation or coverage");
+                    nearWall.transform.localScale=new Vector3(2,2,.01f);
+                    nearWall.transform.position=new Vector3(0,-1,5);
+                    nearWall.SetActive(true);
+                    CaptureFar(6);
+                    Check(Frame("split-both")<.01,"Complementary masks leaked");
+                    nearWall.SetActive(false);
+                    CaptureFar(15);
+                    Check(Math.Abs(Frame("split-reset")/unobscured-1)<.002,"Stale split mask");
+                    Check(!atlas.Matches(distant,distant,index),"Different partner camera reused mask");
+                    camera.worldToCameraMatrix=Matrix4x4.Rotate(Quaternion.AngleAxis(1,Vector3.up))*camera.worldToCameraMatrix;
+                    Check(!atlas.Matches(distant,camera,index),"Overridden view matrix reused mask");
+                    camera.ResetWorldToCameraMatrix();
+                    camera.farClipPlane=18;
+                    Check(!atlas.Matches(distant,camera,index),"Gap between clipping ranges accepted");
+                    camera.farClipPlane=20;
+                    camera.fieldOfView+=4;
+                    Check(!atlas.Matches(distant,camera,index),"Mismatched field of view");
+                    camera.fieldOfView-=4;
+                    for(int j=0;j<128;j++)
+                    {
+                        var rotation=Quaternion.Euler(j*.7f, j*17.7f, j*4.35f);
+                        distant.transform.rotation=camera.transform.rotation=rotation;
+                        atlas.Begin(distant,camera,++index);
+                        Check(atlas.Matches(distant,camera,index),"Identical camera rejected");
+                        camera.transform.rotation*=Quaternion.Euler(0,.03f,0);
+                        Check(!atlas.Matches(distant,camera,index),"Different camera rays paired");
+                    }
+                    distant.transform.rotation=camera.transform.rotation=Quaternion.identity;
+                }
+                finally
+                {
+                    source.FarMask=null;
+                    camera.farClipPlane=originalClip;
+                    camera.clearFlags=CameraClearFlags.SolidColor;
+                    distant.RemoveCommandBuffer(CameraEvent.AfterForwardAlpha,farCommands);
+                    farCommands.Release();
+                    atlas.Release();
+                    nearWall.SetActive(false);
+                    shield.transform.localScale=new Vector3(5,4,.01f);
+                    Aim(.5f,.5f,0);
+                }
+
                 shield.SetActive(true);
                 shield.transform.position=new Vector3(2.5f,0,8);
                 double terrain=Frame("disc-horizon");
