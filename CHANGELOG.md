@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.3.82
+
+- Keep far terrain and parts in the lens visibility test when the game splits local rendering across two cameras. Combine both depth layers per ray for stars, exhaust and exterior lamps.
+- Share light selection across matching camera pairs and retain only a small visibility tile per light. Add a separate far-camera switch in all ten UI languages.
+
 ## 1.3.81
 
 - Project non-spherical menu planets and Mirage gas giants onto the stellar disc. Use the same silhouette for eclipse brightness, depth probes and the resolved star.

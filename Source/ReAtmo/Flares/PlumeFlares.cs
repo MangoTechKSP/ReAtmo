@@ -33,7 +33,7 @@ namespace ReAtmo.Flares
             }
         }
 
-        internal int Collect(EngineWind engines, FrameContext frame, float budget, PlanetView sea = null)
+        internal int Collect(EngineWind engines, FrameContext frame, float budget, PlanetView sea = null, bool paired = false)
         {
             if (engines == null || engines.Count == 0 || !(engines.Thrust >= 2) ||
                 !HighLogic.LoadedSceneIsFlight || !FlightGlobals.ready) return 0;
@@ -47,7 +47,8 @@ namespace ReAtmo.Flares
             bool ocean = owner.mainBody.ocean;
             if (ocean && frame.MainBody == owner.mainBody && (sea == null ? frame.CameraAltitude < 0 : sea.BelowWater)) return 0;
             float near = frame.Camera.nearClipPlane, far = frame.Camera.farClipPlane;
-            if (ReAtmoScene.FarCamera != null) far = Mathf.Min(far, ReAtmoScene.FarCamera.nearClipPlane);
+            if (paired) near = ReAtmoScene.LocalCamera.nearClipPlane;
+            else if (ReAtmoScene.FarCamera != null) far = Mathf.Min(far, ReAtmoScene.FarCamera.nearClipPlane);
             int count = 0;
             for (int i = 0; i < engines.Count; i++)
             {

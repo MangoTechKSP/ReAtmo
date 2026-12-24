@@ -110,7 +110,7 @@ namespace ReAtmo.Flares
             else if (source.Score > sources[weakest].Score) sources[weakest] = source;
         }
 
-        internal int Collect(FrameContext frame, float budget, PlanetView sea = null)
+        internal int Collect(FrameContext frame, float budget, PlanetView sea = null, bool paired = false)
         {
             count = 0;
             var camera = frame.Camera;
@@ -131,10 +131,13 @@ namespace ReAtmo.Flares
             if (lamps.Count == 0) return 0;
             float near = Mathf.Max(camera.nearClipPlane, 0.16f);
             float far = Mathf.Min(camera.farClipPlane, 420f);
-            if (ReAtmoScene.FarCamera != null) far = Mathf.Min(far, ReAtmoScene.FarCamera.nearClipPlane);
+            if (paired) near = Mathf.Max(ReAtmoScene.LocalCamera.nearClipPlane,0.16f);
+            else if (ReAtmoScene.FarCamera != null) far = Mathf.Min(far, ReAtmoScene.FarCamera.nearClipPlane);
             float pixel = PlanetPasses.PixelAngle(camera);
             int limit = budget < 0.8f ? 1 : 2;
             int mask = camera.cullingMask;
+            int nearMask = paired ? ReAtmoScene.LocalCamera.cullingMask : mask;
+            float split = paired ? camera.nearClipPlane : 0;
             for (int i = 0; i < lamps.Count; i++)
             {
                 Lamp lamp = lamps[i];
@@ -142,7 +145,7 @@ namespace ReAtmo.Flares
                 if (module == null || !module.isOn || !module.castLight || !module.isEnabled ||
                     !module.isActiveAndEnabled || module.part == null || module.part.vessel != craft) continue;
                 Light light = lamp.Light;
-                if (light == null || !light.isActiveAndEnabled || (mask & (1 << light.gameObject.layer)) == 0) continue;
+                if (light == null || !light.isActiveAndEnabled) continue;
                 LightType type = light.type;
                 if (type != LightType.Spot && type != LightType.Point) continue;
                 float intensity = light.intensity, reach = light.range;
@@ -154,6 +157,7 @@ namespace ReAtmo.Flares
                 if (!(d2 > 0.16f && d2 < horizon*horizon)) continue;
                 float depth = -frame.View.MultiplyVector(offset).z;
                 if (!(depth > near && depth < far)) continue;
+                if (((depth<split ? nearMask : mask) & (1 << light.gameObject.layer)) == 0) continue;
                 float distance = Mathf.Sqrt(d2);
                 Vector3 direction = offset / distance;
                 float beam = 1;

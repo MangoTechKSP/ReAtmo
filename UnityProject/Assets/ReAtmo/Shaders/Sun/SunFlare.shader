@@ -34,11 +34,33 @@ Shader "ReAtmo/Optics/Lens"
             return nearest;
         }
 
-        float OpenDepth(float2 uv)
+        float LocalDepth(float2 uv)
         {
             float raw = SAMPLE_DEPTH_TEXTURE_LOD(_CameraDepthTexture, float4(uv,0,0));
             float cutoff = _RL_Ray.w > 0 ? max(0, _RL_Ray.w - max(0.04, _RL_Ray.w * 0.004)) : 1e19;
             return step(cutoff, SceneEyeDepth(raw));
+        }
+        sampler2D _RL_FarMask;
+        float4 _RL_FarTile;
+
+        float CaptureFar(FullscreenVaryings i) : SV_Target
+        {
+            float2 offset = (i.uv - 0.5) * (2.4 * _RL_Source.z);
+            float2 uv = 0.5 + 0.5 * _RL_Source.xy + offset / float2(_RL_Source.w, 1);
+            if (any(uv < 0) || any(uv > 1)) return 1;
+            return LocalDepth(uv);
+        }
+
+        float OpenDepth(float2 uv, float2 disc)
+        {
+            float open = LocalDepth(uv);
+            UNITY_BRANCH if (_RL_FarTile.x > 0)
+            {
+                float2 coord = disc / 2.4 + 0.5;
+                coord.x = coord.x * _RL_FarTile.x + _RL_FarTile.y;
+                open *= tex2Dlod(_RL_FarMask, float4(coord,0,0)).r;
+            }
+            return open;
         }
         float _RL_DistanceKm;
         sampler2D _RL_Sensor, _RL_CloudMask;
@@ -92,7 +114,9 @@ Shader "ReAtmo/Optics/Lens"
                 // The CPU already integrates celestial masks. Condition depth
                 // probes on the exposed part to avoid counting the limb twice.
                 if (_RL_Disc.x > 0 && DiscClearance(delta / _RL_Source.z) <= 0) continue;
-                visible += OpenDepth(uv);
+                // Classify the depth taps before averaging. A bilinear fringe
+                // between complementary near and far blockers is not open sky.
+                visible += smoothstep(0.502, 0.92, OpenDepth(uv, delta / _RL_Source.z));
                 count++;
             }
             float clouds = _RL_Transmission.z > 0.5 ? tex2D(_RL_CloudMask, float2(0.5,0.5)).r : 1;
@@ -191,7 +215,7 @@ Shader "ReAtmo/Optics/Lens"
                     if (_RL_Transmission.x > 0)
                     {
                         float2 uv = 0.5 + _RL_Source.xy * 0.5 + i.lensOffset / float2(_RL_Source.w, 1);
-                        clear *= OpenDepth(uv);
+                        clear *= OpenDepth(uv, discUV);
                     }
                     core *= clear / max(i.lighting.a, 0.0001);
                     // Normalized linear limb darkening, u=0.6. Local bulbs
@@ -256,6 +280,15 @@ Shader "ReAtmo/Optics/Lens"
             CGPROGRAM
             #pragma vertex LensVert
             #pragma fragment LensFrag
+            ENDCG
+        }
+
+        Pass
+        {
+            Name "FarDepth"
+            CGPROGRAM
+            #pragma vertex FullscreenVert
+            #pragma fragment CaptureFar
             ENDCG
         }
     }

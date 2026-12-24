@@ -168,6 +168,8 @@ namespace ReAtmo.UI
                 "Zeitliche Kantenglättung für Wolken", "Anticrénelage temporel des nuages", "Suavizado temporal de nubes", "Suavização temporal das nuvens", "Antialiasing temporale delle nuvole"),
             ["set_debug_depth_overlay"] = Text("Show camera depth maps", "显示各相机深度图", "顯示各攝影機深度圖", "Показать карты глубины камер", "各カメラの深度マップを表示",
                 "Tiefenkarten der Kameras anzeigen", "Afficher les cartes de profondeur des caméras", "Mostrar mapas de profundidad de las cámaras", "Mostrar mapas de profundidade das câmeras", "Mostra mappe di profondità delle telecamere"),
+            ["set_sunflare_farOcclusion"] = Text("Far camera occlusion", "远景相机遮挡", "遠景相機遮蔽", "Окклюзия дальней камеры", "遠景カメラの遮蔽",
+                "Verdeckung durch die Fernkamera", "Masquage par la caméra lointaine", "Oclusión de la cámara lejana", "Oclusão da câmera distante", "Occlusione della telecamera lontana"),
             ["set_sunflare_cloudOcclusion"] = Text("Cloud occlusion", "云层遮挡", "雲層遮蔽", "Затенение облаками", "雲による遮蔽",
                 "Verdeckung durch Wolken", "Masquage par les nuages", "Oclusión por nubes", "Oclusão por nuvens", "Occlusione delle nubi"),
             ["set_sunflare_depthTaps"] = Text("Depth samples", "深度采样数", "深度取樣數", "Отсчёты глубины", "深度サンプル数",
