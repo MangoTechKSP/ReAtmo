@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.3.75
+
+- Generate wind-aligned cloud streets on closed latitude rings. Fade directional alignment at the poles to remove radial streaks, and keep the density continuous across the date line.
+- Add a shader continuity test across five planet sizes and three weather phases, with a separate spatial variation control.
+
 ## 1.3.74
 
 - Preserve long-lived ice behind shorter-lived segments and keep distant cameras from bridging dissipated sections. Discard abandoned trails on time reversal even after engine shutdown.

@@ -246,18 +246,21 @@ float HairFilament(float3 p, float span)
     return (hair - 0.32) * near;
 }
 
-// Surface distances in km. Longitude follows the zonal wind; latitude
-// separates neighbouring rows. Both vary across a local view, unlike a
-// dot of the planet-centred position with the local east axis.
-void WindAxes(float3 p, out float along, out float across, out float rise)
+// Map a parallel to a closed circle. A wrapped longitude multiplied by
+// radius tears at the date line and makes every street converge on the
+// pole. Meridional distance is measured on the cloud base so columns
+// keep their alignment through the depth of the layer.
+float3 StreetCoordinates(float3 p)
 {
-    float r = length(p);
-    float3 n = p / max(r, 1e-4);
-    float lat = asin(clamp(n.y, -1.0, 1.0));
-    float lon = atan2(n.z, n.x);
-    along = lon * r * max(0.08, cos(lat));
-    across = lat * r;
-    rise = r;
+    float shell = _RV_Shell.x;
+    float2 ring = p.xz * (shell * rsqrt(max(dot(p,p), 1e-8)));
+    float across = atan2(p.y, length(p.xz)) * shell;
+    return float3(ring, across);
+}
+
+float ZonalWeight(float3 radial)
+{
+    return smoothstep(0.0004, 0.04, dot(radial.xz, radial.xz));
 }
 
 // A short displacement along the local wind. The amount stays small so
@@ -269,9 +272,8 @@ float3 WindWarp(float3 p)
     if (_RV_Stream.x <= 0.0 || abs(wind) < 0.02) return 0;
     float3 radial = normalize(p);
     float3 east = cross(float3(0, 1, 0), radial);
-    float span = length(east);
-    if (span < 1e-4) return 0;
-    east /= span;
+    // Let the displacement vanish continuously at either pole.
+    east *= rsqrt(max(0.0016, dot(east,east)));
     float3 north = cross(radial, east);
     float3 q = p * (_RV_Noise.x * 0.16) + _RV_Offset.yzx;
     float along = tex3Dlod(_RV_DetailTex, float4(q, 1.7)).r - 0.46;
@@ -285,19 +287,16 @@ float3 WindWarp(float3 p)
 // clouds keep their own lumps; only the places they grow are lined up.
 float WindStreet(float3 p, float3 windWarp)
 {
-    float along, across, rise;
     float3 warped = p + windWarp / max(_RV_Noise.x, 1e-4);
-    WindAxes(warped, along, across, rise);
-    // Across-wind frequency is higher than along-wind, so a row stays
-    // continuous downwind and neighbouring rows stay separated.
-    float3 q = float3(along * 0.018, rise * 0.01, across * 0.11) + _RV_Offset.yzx * 0.7;
+    float3 axes = StreetCoordinates(warped);
+    float3 q = axes * float3(0.018, 0.018, 0.11) + _RV_Offset.yzx * 0.7;
     float warp = tex3Dlod(_RV_DetailTex, float4(q * float3(0.7, 0.4, 0.55), 1.1)).r - 0.46;
     float bend = tex3Dlod(_RV_ShapeTex, float4(q * float3(0.45, 0.3, 0.35) + 2.4, 1.4)).r - 0.5;
     q += float3(bend * 1.1, 0.0, warp * 0.7);
     float broad = tex3Dlod(_RV_ShapeTex, float4(q, 1.05)).r;
     float broken = tex3Dlod(_RV_ShapeTex, float4(q * float3(1.35, 1.0, 1.8) + 1.7, 1.55)).r;
     // Gaps along the row keep the granules from sitting at an even pitch.
-    float spacing = tex3Dlod(_RV_DetailTex, float4(float3(along * 0.07, rise * 0.02, across * 0.05) + 3.1, 1.3)).r;
+    float spacing = tex3Dlod(_RV_DetailTex, float4(axes * float3(0.07, 0.07, 0.05) + 3.1, 1.3)).r;
     return saturate(broad * 0.55 + broken * 0.30 + spacing * 0.15);
 }
 
@@ -569,7 +568,7 @@ float Density(float3 p, float r, float footprint, float2 fade, bool detailed, fl
     {
         // Rows of cumulus follow the wind. Gaps between the rows stay open.
         // A solid deck stays joined; only broken cover is sorted into rows.
-        float wind = saturate(abs(_RV_Stream.y));
+        float wind = saturate(abs(_RV_Stream.y)) * ZonalWeight(p / r);
         float broken = 1.0 - smoothstep(0.42, 0.80, weather.x);
         if (wind * broken > 0.0)
         {
