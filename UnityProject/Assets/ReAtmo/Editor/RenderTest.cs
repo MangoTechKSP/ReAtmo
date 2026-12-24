@@ -2176,6 +2176,26 @@ namespace ReAtmo.EditorTools
             if (!GpuTunnel.Supported)
                 Debug.Log("[ReAtmoTest] airflow CPU-only fallback, GPU comparison skipped: compute=" +
                     SystemInfo.supportsComputeShaders + " asyncReadback=" + SystemInfo.supportsAsyncGPUReadback);
+            Vector3 flow = new Vector3(0.5f,0.1f,0.75f);
+            int cases = 0;
+            for (int pitch=-90; pitch<=90; pitch+=5)
+            for (int yaw=-180; yaw<=180; yaw+=5)
+            {
+                Vector3 inlet = Quaternion.AngleAxis(pitch,Vector3.right)*Vector3.forward;
+                Vector3 v = 100*(Mathf.Cos(yaw*Mathf.Deg2Rad)*inlet+Mathf.Sin(yaw*Mathf.Deg2Rad)*Vector3.right);
+                Vector3 before = v;
+                float pressure = AirLoads.ApplyTunnel(ref v,inlet,Vector3.up,v.magnitude,340,flow,1);
+                float share = Mathf.Max(0,Mathf.Cos(yaw*Mathf.Deg2Rad));
+                if (v.x!=before.x || Mathf.Abs(pressure-0.12f*share*share)>1e-5f ||
+                    (Mathf.Abs(yaw)>=90 && (v-before).sqrMagnitude>1e-8f) ||
+                    (yaw==0 && Mathf.Abs(Vector3.Dot(v,inlet)-72.5f)>1e-4f))
+                    throw new Exception("Tunnel crossflow mismatch at "+pitch+"/"+yaw);
+                cases++;
+            }
+            Vector3 jet = new Vector3(300,0,300), unchanged = jet;
+            if (AirLoads.ApplyTunnel(ref jet,Vector3.forward,Vector3.up,jet.magnitude,340,flow,1)!=0 || jet!=unchanged)
+                throw new Exception("Supersonic station accepted subsonic correction");
+            Debug.Log("[ReAtmoTest] tunnel crossflow orientations="+cases+" plus local supersonic jet");
             const string path="Assets/ReAtmo/Shaders/Airflow.compute";
             TestAirflowLayout(AssetDatabase.LoadAssetAtPath<ComputeShader>(path),true);
             string legacy=Environment.GetEnvironmentVariable("REATMO_AIRFLOW_LEGACY_BUNDLE");
