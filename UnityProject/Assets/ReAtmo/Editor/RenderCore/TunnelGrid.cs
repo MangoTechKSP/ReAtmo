@@ -59,12 +59,25 @@ namespace ReAtmo.RenderCore
         public void Obstacle(float cx, float cy, float width, float height, float angle)
         {
             float sn = Mathf.Sin(angle), cs = Mathf.Cos(angle);
+            bool covered = false;
             float reach = (width + height) * 0.5f + 1;
             for (int y=Mathf.Max(2, (int)(cy-reach)); y<Rows-2 && y<=cy+reach; ++y)
                 for (int x=Mathf.Max(2, (int)(cx-reach)); x<Columns-2 && x<=cx+reach; ++x)
                     if (Mathf.Abs(cs*(x-cx)+sn*(y-cy)) <= Mathf.Max(0.6f, width*0.5f) &&
                         Mathf.Abs(cs*(y-cy)-sn*(x-cx)) <= Mathf.Max(0.6f, height*0.5f))
+                    {
                         solid[x+y*Columns] = 1;
+                        covered = true;
+                    }
+
+            // A rotated sub-cell part can miss all four surrounding cell centres.
+            // Keep its nearest interior cell in the shared CPU/GPU obstacle mask.
+            if (!covered)
+            {
+                int x = Mathf.RoundToInt(cx), y = Mathf.RoundToInt(cy);
+                if (x >= 2 && x < Columns-2 && y >= 2 && y < Rows-2)
+                    solid[x+y*Columns] = 1;
+            }
         }
 
         private static float Equilibrium(int k, float rho, float u, float v)
