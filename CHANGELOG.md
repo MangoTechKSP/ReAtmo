@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.3.44
+
+- Allow search words in any order in feature labels. Reuse localized label matches while the search stays the same.
+
 ## 1.3.43
 
 - Reuse Rayleigh and Mie densities for the atmosphere shaft fill. Keep the same shaft response, atmospheric extinction and geometry.
