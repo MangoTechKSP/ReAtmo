@@ -66,6 +66,7 @@ namespace ReAtmo
                 var patch = new TerrainPatch();
                 var body = new CelestialBody();
                 var pv = new PlanetView { RadiusKm=radius, CameraPosKm=Vector3.forward*(radius+5) };
+                Vector3? forcedWind=null;
                 Action<bool, Vector3, float> Tick = (shadows, sun, seconds) =>
                 {
                     Time.frameCount++;
@@ -73,7 +74,7 @@ namespace ReAtmo
                     pv.TerrainShadows=shadows;
                     pv.SunDir=sun;
                     pv.Terrain=pv.FogTerrain=null;
-                    patch.Sample(pv,body,-sun);
+                    patch.Sample(pv,body,forcedWind ?? -sun);
                     patch.BindFog(pv);
                 };
                 for(int i=0;i<600 && pv.Terrain==null;i++) Tick(false,Vector3.right,0.02f);
@@ -123,6 +124,43 @@ namespace ReAtmo
                 if(upslope==0 || reverse==0 || body.samples!=before)
                     throw new Exception("Missing windward response or extra surveys");
                 Console.WriteLine("Windward cells {0}/{1}, extra terrain probes {2}",upslope,reverse,body.samples-before);
+                // Changing wind must not upload the shelter texture. Updating
+                // only the sun must preserve the independent ascent channel.
+                forcedWind=Vector3.left*15;
+                pv.TerrainLift=true;
+                Tick(true,Vector3.right,1.1f);
+                int uploads=pv.FogTerrain.uploads;
+                var reference=pv.Terrain.pixels;
+                for(int i=0;i<16;i++)
+                {
+                    forcedWind=(i%2==0 ? Vector3.right : Vector3.left)*15;
+                    Tick(true,Vector3.right,1.1f);
+                    for(int k=0;k<reference.Length;k++)
+                        if(reference[k].g!=pv.Terrain.pixels[k].g ||
+                           reference[k].r!=pv.Terrain.pixels[k].r ||
+                           reference[k].a!=pv.Terrain.pixels[k].a)
+                            throw new Exception("Wind changed a fixed channel");
+                }
+                Console.WriteLine("16 gusts, extra shelter uploads {0}",pv.FogTerrain.uploads-uploads);
+                if(pv.FogTerrain.uploads!=uploads) throw new Exception("Redundant shelter upload");
+                for(int i=0;i<16;i++)
+                {
+                    Tick(true,i%2==0 ? Vector3.forward : Vector3.right,1.1f);
+                    for(int k=0;k<reference.Length;k++)
+                        if(reference[k].b!=pv.Terrain.pixels[k].b ||
+                           pv.FogTerrain.pixels[k].g!=pv.Terrain.pixels[k].g ||
+                           pv.FogTerrain.pixels[k].b!=fog[k].b)
+                            throw new Exception("Sun changed wind or shelter");
+                }
+                if(pv.FogTerrain.uploads!=uploads+16 || before!=body.samples)
+                    throw new Exception("Missing solar shadow update or new terrain queries");
+                // A small sun change should not be lost to a faster wind update.
+                for(int i=1;i<=4;i++)
+                {
+                    forcedWind=(i%2==0 ? Vector3.left : Vector3.right)*15;
+                    Tick(true,(Vector3.right+Vector3.forward*(i*.003f)).normalized,1.1f);
+                }
+                if(pv.FogTerrain.uploads!=uploads+17) throw new Exception("Lost cumulative solar drift");
                 patch.Clear();
             }
         }
