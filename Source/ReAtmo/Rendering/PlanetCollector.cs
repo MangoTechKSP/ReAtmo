@@ -100,7 +100,7 @@ namespace ReAtmo.Rendering
             pv.AtmosphereFrame = Matrix4x4.identity;
             pv.UseMeshSurface = false;
             pv.UseScaledTerrainDepth = false;
-            pv.TerrainLift=false;
+            pv.TerrainLift=pv.MountainClouds=false;
             pv.RestoreMenuDaylight = false;
             pv.TornadoOrigin = pv.TornadoMotion = Vector4.zero;
             pv.PlasmaCenter = Vector4.zero;

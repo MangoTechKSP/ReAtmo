@@ -171,16 +171,58 @@ float CloudClearance(float r, float4 ridge)
     return clear*(1+0.58*lift*(1-smoothstep(.30,2.0,gap)));
 }
 
-// Optical paths use the same survey as the view march. Layers entirely
-// above the highest peak skip both projection and the texture lookup.
-float ClearTerrainLightPath(float3 relative, float r)
+float _RV_MountainClouds;
+
+// Inverse-map one density sample into the original layer. The base rises
+// past the rock but the ceiling stays fixed. A higher, non-intersecting
+// deck retains its own field. Keep physical path lengths for light and fog.
+float TerrainColumn(float3 relative, inout float3 p, inout float r, bool cameraPath, out float terrainLight)
 {
-    UNITY_BRANCH if (r >= _RV_Offset.w) return 1;
-    float2 uv = TerrainUV(relative);
-    float edge = TerrainEdge(uv);
-    UNITY_BRANCH if (edge >= 0.5) return 1;
-    float4 ridge = tex2Dlod(_RV_Terrain, float4(uv,0,0));
-    return lerp(CloudClearance(r, ridge), 1.0, smoothstep(0.39,0.50,edge));
+    terrainLight=1;
+    float physicalRadius=r;
+    bool clearance=r<_RV_Offset.w;
+    bool shadows=cameraPath && _RV_East.w>0 && _RV_TerrainShadows>0;
+    UNITY_BRANCH if(!clearance && (!shadows || _RV_MountainClouds>0)) return 1;
+    float2 uv=TerrainUV(relative);
+    float edge=TerrainEdge(uv);
+    UNITY_BRANCH if(edge>=.5) return 1;
+    float4 ridge=tex2Dlod(_RV_Terrain,float4(uv,0,0));
+    float blend=1-smoothstep(.39,.50,edge);
+    float cover=1;
+    UNITY_BRANCH if(_RV_MountainClouds>0)
+    {
+        float contact=GroundHeight(ridge.r)-(_RV_Shell.x-_RA_Radii.x);
+        UNITY_BRANCH if(contact<=0) return 1;
+        float thickness=_RV_Shell.y-_RV_Shell.x;
+        float ascent=_RV_TerrainLift*saturate((128-ridge.b*255)/127);
+        float onset=smoothstep(0,min(.24,.24*thickness),contact);
+        float margin=min(.12*thickness,.11+.5*_RV_Relief.x/255+.12*ascent);
+        float rise=(contact+margin*onset)*blend;
+        float left=thickness-rise;
+        UNITY_BRANCH if(left<=.001 || r<=_RV_Shell.x+rise) return 0;
+        // More of the original column is lost as the summit approaches
+        // the cloud top. Windward condensation offsets part of that loss.
+        float ratio=rise/thickness;
+        cover=(1-(.60-.17*ascent)*smoothstep(0,.78,ratio))*(1-smoothstep(.72,1,ratio));
+        float mapped=r-rise*saturate((_RV_Shell.y-r)/left);
+        p*=mapped/r;
+        r=mapped;
+    }
+    else if(clearance) cover=lerp(1.0,CloudClearance(r,ridge),blend);
+    if(shadows)
+    {
+        float lee=_RV_Relief.x>0 ? saturate((ridge.b*255-128)/127)*.63 : ridge.b;
+        cover*=1-lee*blend;
+        terrainLight=1-(1-smoothstep(.4,.5,edge))*smoothstep(.025,.22,GroundHeight(ridge.g)-
+            (physicalRadius-_RA_Radii.x));
+    }
+    return cover;
+}
+
+float TerrainProbe(float3 relative, inout float3 p, inout float r)
+{
+    float ignored;
+    return TerrainColumn(relative,p,r,false,ignored);
 }
 
 // G holds the height of the shadow cast by the local horizon, B the
@@ -736,10 +778,10 @@ float VolumeGroundShadow(PlanetRay ray, out float graded)
     {
         float3 p = origin + sun * (span * (k + 0.5) * invTaps);
         float radiusHere = length(p);
-        float sample = Density(p, radiusHere, footprint, float2(shape, 0.0), false, 0.0);
-        UNITY_BRANCH if (sample > 0 && radiusHere < _RV_Offset.w)
-            sample *= ClearTerrainLightPath(ray.dir * ray.surfaceT + _RA_SunDir.xyz *
-                (start + span * (k + 0.5) * invTaps), radiusHere);
+        float weight=TerrainProbe(ray.dir*ray.surfaceT+_RA_SunDir.xyz*
+            (start+span*(k+.5)*invTaps),p,radiusHere);
+        if(weight<=0) continue;
+        float sample = weight*Density(p, radiusHere, footprint, float2(shape, 0.0), false, 0.0);
         depth += sample;
         filled += sample > 0.02 ? 1.0 : 0.0;
     }

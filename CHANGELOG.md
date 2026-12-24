@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.3.94
+
+- Lift and thin the part of each cloud layer that a slope intersects. Keep the original upper boundary, the open valley and higher cloud decks intact. Add a separate mountain-cloud toggle in ten languages.
+- Use the same terrain mapping for view rays, self-shadow, ground shadows, light shafts and lens transmission. Reject solid ground before evaluating cloud density.
+
 ## 1.3.93
 
 - Survey the central 10 km first when starting near mountains or switching bodies. Use those 64 measured heights for cloud clearance while the 30 km patch finishes, with the same total terrain query budget.
