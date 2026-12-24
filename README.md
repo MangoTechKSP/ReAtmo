@@ -69,6 +69,8 @@ Enable **Rain, snow, mist and lightning** in Environment for weather on Kerbin, 
 
 **Exhaust melts snow and evaporates puddles** follows the active vessel's exhaust impacts on land. Heat leaves short-lived marks that both flight cameras share. Moist ground can produce steam that drifts with the local wind. The effect uses the existing spray renderer and does not alter the save, part temperatures or ocean level.
 
+**Avalanches on snowy slopes** requires Snow accumulation and a recent storm chart. A low approach to a cold, steep slope can release snow. The front follows terrain and the powder drifts with wind. This visual simulation does not damage vessels. On OpenGL Core without asynchronous readback, enable **OpenGL storm feedback (audio and grip)** for the terrain trigger.
+
 Funnel clouds on Kerbin, Laythe, and compatible wet worlds require a recent storm chart, warm lowlands, and clearance below the cloud base. Typed liquid clouds supply a strong-rain signal. The Default Kerbin and Laythe profiles use localized rain and cloud-depth peaks together with modeled wind-speed changes between 10 m and 1 km above ground. On OpenGL Core without asynchronous readback, **OpenGL storm feedback (audio and grip)** supplies the CPU chart when enabled.
 
 **Render budget (%)** defaults to 100 and can be reduced to 50. It scales view and light sampling, cloud shadows and shaft maps, reflection buffers, short-wave FFT updates and precipitation draw counts. At 50%, ground shadows take four samples per ray and the shaft map uses 8–20 samples per ray. The main cloud pass keeps the weather detail visible at the current camera distance. Actual GPU occupancy also depends on the hardware, the frame rate and rendering outside ReAtmo.

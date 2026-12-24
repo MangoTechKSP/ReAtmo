@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.3.89
+
+- Add optional powder avalanches on cold, snow-covered slopes during a low flight approach. Follow the slope under local gravity and drift the suspended powder with the wind using the existing trail renderer.
+
 ## 1.3.88
 
 - Melt nearby snow, dry water films and loft steam at active engine impacts. Reuse the surface spray pass, sample moisture at the impact and retain up to eight body-fixed marks.
