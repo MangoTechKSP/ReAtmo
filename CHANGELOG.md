@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.3.50
+
+- Share the camera position and double-precision scaled-space conversion across atmosphere, environment, and lens passes.
+
 ## 1.3.49
 
 - Keep atmosphere tables and cloud resources cached when a profile selection resolves to the same active configurations.

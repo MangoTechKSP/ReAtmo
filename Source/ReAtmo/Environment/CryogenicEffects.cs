@@ -253,10 +253,9 @@ namespace ReAtmo
                 tr.TransformVector(Vector3.forward * bounds.extents.z).magnitude);
         }
 
-        public void AddVents(PlanetView view, CelestialBody body, Camera camera)
+        public void AddVents(PlanetView view, CelestialBody body, Vector3 cameraPosition)
         {
             if (!IsRunning || !vents.Value || vessel == null || vessel.mainBody != body || view.BelowWater) return;
-            var cameraPosition = camera.transform.position;
             double distance = (vessel.GetWorldPos3D()-(Vector3d)cameraPosition).sqrMagnitude;
             if (distance > 460*460 || view.TrailNearClipKm > 0.060f &&
                 distance < Math.Pow(view.TrailNearClipKm*1000f - 60f,2)) return;
