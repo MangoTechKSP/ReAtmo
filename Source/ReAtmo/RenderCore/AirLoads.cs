@@ -13,6 +13,22 @@ namespace ReAtmo.RenderCore
             return Vector3.ClampMagnitude(delta, mass * maxAcceleration);
         }
 
+        // The 2D grid has no information about crosswind. Only correct the
+        // velocity aligned with its inlet, including local rotation and jet wash.
+        public static float ApplyTunnel(ref Vector3 velocity, Vector3 inlet, Vector3 up,
+            float speed, float soundSpeed, Vector3 flow, float blend)
+        {
+            float along = Vector3.Dot(velocity, inlet);
+            if (along <= 0 || speed < 0.01f) return 0;
+            float share = Mathf.Min(1, along / speed);
+            float weight = Mathf.Min(blend, Mathf.InverseLerp(1.05f, 0.6f, speed / soundSpeed)) * share * share;
+            Vector3 vertical = up - inlet * Vector3.Dot(inlet, up);
+            float axial = (Mathf.Clamp(flow.x, 0.35f, 1.24f) - 1) * 0.55f;
+            float turn = Mathf.Clamp(flow.y, -0.23f, 0.23f);
+            velocity += (inlet * axial - vertical * turn) * (along * weight);
+            return weight * flow.z * 0.16f;
+        }
+
         public static Vector3 Evaluate(Vector3 velocity, float density, float soundSpeed,
             float area, float exposed, Vector3 normal, float wingArea, float pressure)
         {

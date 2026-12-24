@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.3.76
+
+- Keep the longitudinal wind tunnel from treating sideslip as headwind. Skip grid work in pure crossflow and preserve lateral velocity through local jet wash and rotation.
+- Test 2,701 flow orientations, a locally supersonic station and all three tunnel resolutions.
+
 ## 1.3.75
 
 - Generate wind-aligned cloud streets on closed latitude rings. Fade directional alignment at the poles to remove radial streaks, and keep the density continuous across the date line.

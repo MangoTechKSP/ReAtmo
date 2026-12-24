@@ -217,20 +217,12 @@ namespace ReAtmo
             for(int i=0;i<stations.Count;i++) stations[i].Exposed=exposure.Fraction(i);
         }
 
-        static Vector3 Force(Station s, Transform frame, Vector3 velocity, Vector3 up, float rho, float sound, float fluid)
+        static Vector3 Force(Station s, Transform frame, Vector3 velocity, Vector3 up, float rho, float sound, float fluid, Vector3 inlet)
         {
             float magnitude=velocity.magnitude;
             if(magnitude<0.01f) return Vector3.zero;
             Vector3 axis=velocity/magnitude;
-            float pressure=0;
-            if(fluid>0)
-            {
-                Vector3 vertical=up-axis*Vector3.Dot(axis,up);
-                float longitudinal=Mathf.Clamp(s.Flow.x,0.35f,1.24f);
-                float deflection=Mathf.Clamp(s.Flow.y,-0.23f,0.23f);
-                velocity=velocity*Mathf.Lerp(1,longitudinal,0.55f*fluid)-vertical*(magnitude*deflection*fluid);
-                pressure=fluid*s.Flow.z*0.16f*s.Exposed;
-            }
+            float pressure=fluid>0 ? AirLoads.ApplyTunnel(ref velocity,inlet,up,magnitude,sound,s.Flow,fluid)*s.Exposed : 0;
             Vector3 n=frame.InverseTransformDirection(axis);
             Vector3 a=s.Size;
             float area=Mathf.Abs(n.x)*a.y*a.z+Mathf.Abs(n.y)*a.x*a.z+Mathf.Abs(n.z)*a.x*a.y;
@@ -383,14 +375,25 @@ namespace ReAtmo
                 return;
             }
             float fluid=0;
+            Vector3 inlet=Vector3.zero;
             if(velocity.sqrMagnitude>0.01f)
             {
                 Project(velocity,up);
                 if(mode==2 && lastMach<1.05f && velocity.sqrMagnitude>4)
                 {
-                    float pitch=Mathf.Atan2(-Vector3.Dot(velocity,up),Vector3.Dot(velocity,tr.up))*Mathf.Rad2Deg;
-                    AdvanceGrid(tr.up,up,pitch,velocity.magnitude,TimeWarp.fixedDeltaTime);
-                    fluid=FluidWeight(lastMach);
+                    // The lattice sees only the longitudinal plane. Leave crossflow
+                    // to the panels and blend by the in-plane share of dynamic pressure.
+                    Vector3 forward=tr.up;
+                    float along=Vector3.Dot(velocity,forward), vertical=Vector3.Dot(velocity,up);
+                    float planarSpeed2=along*along+vertical*vertical;
+                    if(planarSpeed2>4)
+                    {
+                        float pitch=Mathf.Atan2(-vertical,along)*Mathf.Rad2Deg;
+                        float planarSpeed=Mathf.Sqrt(planarSpeed2);
+                        inlet=(forward*along+up*vertical)/planarSpeed;
+                        AdvanceGrid(forward,up,pitch,planarSpeed,TimeWarp.fixedDeltaTime);
+                        fluid=FluidWeight(lastMach);
+                    }
                 }
             }
             lastForce=Vector3.zero;
@@ -414,13 +417,13 @@ namespace ReAtmo
                 Vector3 rotation=Vector3.Cross(rb.angularVelocity,position-center);
                 Vector3 local=velocity+rotation;
                 if(jets!=null) local-=jets.Sample(position-origin,part);
-                Vector3 force=Force(s,frame,local,up,rho,sound,fluid);
+                Vector3 force=Force(s,frame,local,up,rho,sound,fluid,inlet);
                 if(mode==0)
                 {
                     // Stock KSP still supplies the still-air load. Only apply
                     // the difference due to wind, at the same centre of pressure.
                     s.Restore();
-                    force-=Force(s,frame,groundVelocity+rotation,up,rho,sound,0);
+                    force-=Force(s,frame,groundVelocity+rotation,up,rho,sound,0,Vector3.zero);
                     force=AirLoads.LimitWindDelta(force,air,rb.mass,TimeWarp.fixedDeltaTime);
                 }
                 if(float.IsNaN(force.sqrMagnitude) || float.IsInfinity(force.sqrMagnitude))
@@ -526,10 +529,11 @@ namespace ReAtmo
             Vector3 test = (forward*Mathf.Cos(angle*Mathf.Deg2Rad)-up*Mathf.Sin(angle*Mathf.Deg2Rad))*speed;
             Vector3 force = Vector3.zero;
             Project(test,up);
+            Vector3 inlet = test/speed;
             float blend = previewMode == 2 ? FluidWeight(speed/340f) : 0;
             foreach (var station in stations)
                 if (station.Part != null && !station.Part.ShieldedFromAirstream)
-                    force += Force(station,station.Part.transform,test,up,1.225f,340f,blend);
+                    force += Force(station,station.Part.transform,test,up,1.225f,340f,blend,inlet);
             previewLoads = new Vector2(Vector3.Dot(force,Vector3.ProjectOnPlane(up,test).normalized),-Vector3.Dot(force,test.normalized));
         }
     }
