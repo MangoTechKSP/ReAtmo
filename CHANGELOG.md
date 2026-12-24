@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.3.63
+
+- Keep precipitation charts tied to their own body and cloud layer. Retire stale asynchronous and synchronous samples on time jumps, lost requests and distant camera relocation.
+- Reject antipodal rain samples and keep GPU precipitation active when CPU coverage is uncertain. Exercise rewinds, discarded commands and readback expiry in the Unity weather tests.
+
 ## 1.3.62
 
 - Trace eight internal reflections through a six-surface lens once, tint them with wavelength-dependent coating reflectance and rasterize narrow strips for the sensor streak and diffraction spikes.
