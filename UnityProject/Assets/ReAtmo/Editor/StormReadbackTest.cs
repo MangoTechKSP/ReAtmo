@@ -8,8 +8,66 @@ namespace ReAtmo.EditorTools
 {
     internal static class StormReadbackTest
     {
+        internal static void TestFunnelCells()
+        {
+            // Fixed opportunities at two different scales, plus a custom
+            // large planet and a retrograde world across the longitude seam.
+            void At(string name, double radius, double period, double time, double longitude, double meridian)
+            {
+                var cells = new TornadoCells(name, radius, period, time, 0, longitude, meridian);
+                if (!cells.Next(out var hit) || !(hit.z > 0.6f)) throw new Exception("No funnel candidate for " + name);
+                var wrapped = new TornadoCells(name, radius, period, time, 0, longitude - 360, meridian);
+                if (!wrapped.Next(out var repeat) || !hit.Equals(repeat))
+                    throw new Exception("Wrapped longitude changed a funnel");
+                var later = new TornadoCells(name, radius, period, time + 601, 0, longitude, meridian);
+                if (later.Next(out _)) throw new Exception("Expected a quiet interval after the funnel");
+                var replay = new TornadoCells(name, radius, period, time, 0, longitude, meridian);
+                if (!replay.Next(out var restored) || !hit.Equals(restored))
+                    throw new Exception("Rewind changed a funnel");
+            }
+            At("Kerbin", 600, 21600, 303000, 0, -60);
+            At("Laythe", 500, 52980, 157860, 0, -60);
+            At("Scaled", 6000, 86400, 14220, 0, -60);
+            At("Retro", 140, -3200, 27300, 179.9, 239.9);
+            var morning = new TornadoCells("Kerbin", 600, 21600, 303000, 0, 0, 60);
+            if (morning.Next(out _)) throw new Exception("Expected a weaker morning window");
+            if (TornadoCells.Strength(Vector4.one, 280) != 1 ||
+                TornadoCells.Strength(new Vector4(0.46f,1,0,1), 280) != 0 ||
+                TornadoCells.Strength(new Vector4(1,1,0,0.4f), 280) != 0 ||
+                TornadoCells.Strength(Vector4.one, 274) != 0 ||
+                TornadoCells.Height(1.5f,6.2f,0) != 0 || TornadoCells.Height(1.5f,6.2f,2700) != 0 ||
+                TornadoCells.Height(1.5f,6.2f,1850) != 0 || TornadoCells.Height(1.05f,6.2f,100) < 1)
+                throw new Exception("Invalid storm, temperature or lowland filter");
+
+            // RGBA8 rain scales with thickness. A broad rain sheet must fail
+            // even at maximal precipitation, as must missing wind and edge taps.
+            var laythe = new Vector4(148f/255,0,0,1);
+            if (TornadoCells.ProxyCore(laythe,2.34f) != 1 || TornadoCells.ProxyCore(laythe,3.96f) != 0 ||
+                TornadoCells.ProxyCore(new Vector4(125f/255,0,0,1),2.34f) != 0 ||
+                TornadoCells.ProxyCore(new Vector4(126f/255,0,0,1),2.34f) <= 0 ||
+                TornadoCells.ProxyCore(new Vector4(0.45f,0,0,1),2) != 0 ||
+                TornadoCells.ProxyCore(new Vector4(1,0,0,0.52f),3.96f) != 0 ||
+                TornadoCells.ProxyCore(Vector4.one,3.96f) != 1 ||
+                TornadoCells.ProxyGain(0.16f,0) != 0 || TornadoCells.ProxyGain(0.16f,5) != 0 ||
+                TornadoCells.ProxyGain(0.06f,8) != 0 || TornadoCells.ProxyGain(0.16f,8) != 1)
+                throw new Exception("Invalid Default funnel rain or speed shear");
+            const int side = StormField.Side;
+            var chart = new Color32[side*side];
+            for (int i=0; i<chart.Length; i++) chart[i] = new Color32(255,0,0,255);
+            if (StormField.DepthContrast(chart,31.5f,31.5f,1) != 0)
+                throw new Exception("Uniform storm read as a localized core");
+            // One dark tap in a 2x2 footprint contributes 1/16 of the mean.
+            chart[31*side+34].a = 0;
+            chart[32*side+5].a = chart[(side-7)*side+32].a = 0;
+            if (StormField.DepthContrast(chart,31.5f,31.5f,1) != 0.0625f ||
+                StormField.DepthContrast(chart,2.99f,32,1) != 0 ||
+                StormField.DepthContrast(chart,32,side-4,1) != 0)
+                throw new Exception("Incorrect storm contrast or chart boundary");
+        }
+
         internal static void Run(Material volume, Material atmosphere, AtmosphereMedium medium, string output)
         {
+            TestFunnelCells();
             Shader shader = Shader.Find("Hidden/ReAtmo/Test/StormReadback");
             if (shader == null || !shader.isSupported) throw new Exception("Missing storm readback test shader");
             var material = new Material(shader);
@@ -20,7 +78,7 @@ namespace ReAtmo.EditorTools
                 TestFormat(material, commands, RenderTextureFormat.ARGB32);
                 if (SystemInfo.SupportsRenderTextureFormat(RenderTextureFormat.ARGBHalf))
                     TestFormat(material, commands, RenderTextureFormat.ARGBHalf);
-                if (SystemInfo.graphicsDeviceType == GraphicsDeviceType.OpenGLCore && !SystemInfo.supportsAsyncGPUReadback)
+                if (SystemInfo.graphicsDeviceType == GraphicsDeviceType.OpenGLCore || SystemInfo.supportsAsyncGPUReadback)
                     TestWeatherBake(volume, atmosphere, medium, output);
                 Debug.Log($"[ReAtmoTest] storm readback passed on {SystemInfo.graphicsDeviceType}, async support {SystemInfo.supportsAsyncGPUReadback}");
             }
@@ -58,11 +116,20 @@ namespace ReAtmo.EditorTools
                 layer.Flat.ShellRadiusM = (radius + layer.Flat.AltitudeKm) * 1000f;
                 VolumeCloudPass.EnsureCoverage(volume, layer, view.Time, 512);
                 field.UpdateSynchronousReadback(true, view.Time);
-                float beforeBake = Time.realtimeSinceStartup;
                 field.Bake(commands, atmosphere, view);
                 if (view.RainMap == null) throw new Exception("Native storm bake missing");
+                float recorded = Time.realtimeSinceStartup;
+                if (field.Recent(layer, view.Time, recorded, view.CameraPosKm)) throw new Exception("Unsubmitted chart accepted");
                 Graphics.ExecuteCommandBuffer(commands);
-                field.UpdateSynchronousReadback(true, view.Time, Time.frameCount + 1, beforeBake + 0.1f);
+                if (SystemInfo.supportsAsyncGPUReadback) AsyncGPUReadback.WaitAllRequests();
+                else field.UpdateSynchronousReadback(true, view.Time, Time.frameCount + 1, recorded);
+                if (!field.Recent(layer, view.Time, recorded, view.CameraPosKm) ||
+                    field.Recent(new VolumeCloudLayer(), view.Time, recorded, view.CameraPosKm) ||
+                    field.Recent(layer, view.Time - 1, recorded, view.CameraPosKm) ||
+                    field.Recent(layer, view.Time + 13, recorded, view.CameraPosKm) ||
+                    field.Recent(layer, view.Time, recorded + 5, view.CameraPosKm) ||
+                    field.Recent(layer, view.Time, recorded, -view.CameraPosKm))
+                    throw new Exception("Wrong weather chart freshness, layer or location");
                 Graphics.Blit(view.RainMap, chart);
                 RenderTexture.active = chart;
                 pixels.ReadPixels(new Rect(0, 0, StormField.Side, StormField.Side), 0, 0, false);
@@ -99,11 +166,12 @@ namespace ReAtmo.EditorTools
         {
             var source = new RenderTexture(StormField.Side, StormField.Side, 0, format, RenderTextureReadWrite.Linear);
             var field = new StormField();
+            var layer = new VolumeCloudLayer();
             var centre = new Vector3(16, 240, -12);
             Vector3 Point(int x, int y) => centre + new Vector3(x + 0.5f - StormField.Side / 2f, 0,
                 y + 0.5f - StormField.Side / 2f) * (StormField.Span / StormField.Side);
             bool Stage(double time, int frame, float now) => field.StageSynchronousReadback(commands, source,
-                centre, Vector3.right, Vector3.forward, time, frame, now);
+                centre, Vector3.right, Vector3.forward, time, frame, now, layer);
             void Execute()
             {
                 RenderTexture previous = RenderTexture.active;
@@ -126,6 +194,7 @@ namespace ReAtmo.EditorTools
                 var watch = System.Diagnostics.Stopwatch.StartNew();
                 field.UpdateSynchronousReadback(true, 92, 11, 3.1f);
                 watch.Stop();
+                if (!field.Recent(layer, 92, 3.1f, centre)) throw new Exception("Opt-in chart not available to funnels");
                 foreach (int x in new[] { 2, 27, 53 })
                     foreach (int y in new[] { 4, 16, 59 })
                     {
@@ -151,6 +220,7 @@ namespace ReAtmo.EditorTools
                 field.UpdateSynchronousReadback(true, 302, 23, 9.1f);
                 if (field.Sample(Point(27, 16)) != Vector4.zero) throw new Exception("Clear retained a pending chart");
                 field.UpdateSynchronousReadback(false, 302, 24, 9.2f);
+                if (field.Recent(layer, 302, 9.2f, centre)) throw new Exception("Opt-out retained a chart");
                 if (Stage(302, 24, 9.2f)) throw new Exception("Readback staged after demand ended");
                 Debug.Log($"[ReAtmoTest] storm readback {format} orientation matched; synchronous read {watch.Elapsed.TotalMilliseconds:F2} ms");
             }

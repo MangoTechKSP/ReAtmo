@@ -6,7 +6,7 @@ using UnityEngine.Rendering;
 namespace ReAtmo.RenderCore
 {
     // A rolling, planet-fixed patch. R precipitation, G liquid on the
-    // ground, B snow cover, A convective cloud depth. Two 64 x 64 targets.
+    // ground, B snow cover, A scaled optical depth. Two 64 x 64 targets.
     public sealed class StormField
     {
         public const int Side=64;
@@ -22,6 +22,31 @@ namespace ReAtmo.RenderCore
         double lastTime;
         float deadline;
 
+        VolumeCloudLayer sentLayer, syncLayer, sampledLayer;
+        double sentTime, sampledTime;
+        float sentAt, sampledAt;
+        internal int ChartVersion { get; private set; }
+
+        // Only newly scheduled funnels require a fresh, identified chart.
+        // Keep Sample and DropDrawRequired unchanged for all other consumers.
+        // The chart can move 8 km between bakes, the camera up to 11 km
+        // vertically. Reject distant charts before projecting onto the plane.
+        internal bool Recent(VolumeCloudLayer layer, double time, float now, Vector3 eye)
+        {
+            return (readable || syncReadable) && layer != null && layer == sampledLayer &&
+                time >= sampledTime && time - sampledTime <= 12 &&
+                now >= sampledAt && now - sampledAt <= SyncMaxAge &&
+                (eye-sampleCentre).sqrMagnitude <= 18*18;
+        }
+
+        void Stamp(VolumeCloudLayer layer, double time, float now)
+        {
+            sampledLayer = layer;
+            sampledTime = time;
+            sampledAt = now;
+            ChartVersion++;
+        }
+
         const float SyncInterval = 1.5f, SyncMaxAge = 4f;
         const double SyncMaxTimeJump = 120;
         const GraphicsFormat SyncFormat = GraphicsFormat.R8G8B8A8_UNorm;
@@ -35,6 +60,7 @@ namespace ReAtmo.RenderCore
 
         public void Clear()
         {
+            sentLayer = sampledLayer = null;
             ReleaseSynchronousReadback();
             syncFailed = false;
             if(current<0 && textures[0]==null && textures[1]==null) return;
@@ -118,11 +144,14 @@ namespace ReAtmo.RenderCore
                     sentEast=east;
                     sentNorth=north;
                     sentGeneration=generation;
+                    sentLayer=layer;
+                    sentTime=view.Time;
+                    sentAt=Time.realtimeSinceStartup;
                     cb.RequestAsyncReadback(textures[current],0,TextureFormat.RGBA32,Complete);
                 }
                 else if (syncDemand)
                     StageSynchronousReadback(cb, textures[current], centre, east, north, view.Time,
-                        Time.frameCount, Time.realtimeSinceStartup);
+                        Time.frameCount, Time.realtimeSinceStartup, layer);
                 cb.SetRenderTarget(BuiltinRenderTextureType.CameraTarget);
             }
 
@@ -144,12 +173,14 @@ namespace ReAtmo.RenderCore
         void Complete(AsyncGPUReadbackRequest request)
         {
             pending=false;
-            if(request.hasError || sentGeneration!=generation) return;
+            if(sentGeneration!=generation) return;
+            if(request.hasError) { sampledLayer=null; return; }
             request.GetData<Color32>().CopyTo(sample);
             sampleCentre=sentCentre;
             sampleEast=sentEast;
             sampleNorth=sentNorth;
             readable=true;
+            Stamp(sentLayer, sentTime, sentAt);
         }
 
         // Call from the scene update before rendering. Clear the field on a body change,
@@ -192,6 +223,7 @@ namespace ReAtmo.RenderCore
                 lastSyncTime = syncTime;
                 lastSyncRecordedAt = syncRecordedAt;
                 syncReadable = true;
+                Stamp(syncLayer, syncTime, syncRecordedAt);
             }
             catch (Exception exception)
             {
@@ -205,7 +237,7 @@ namespace ReAtmo.RenderCore
         }
 
         internal bool StageSynchronousReadback(CommandBuffer cb, RenderTexture source, Vector3 chartCentre,
-            Vector3 chartEast, Vector3 chartNorth, double universalTime, int frame, float now)
+            Vector3 chartEast, Vector3 chartNorth, double universalTime, int frame, float now, VolumeCloudLayer layer = null)
         {
             if (!syncDemand || syncFailed || syncFrame >= 0 || now < nextSync) return false;
             if (staging == null)
@@ -243,6 +275,7 @@ namespace ReAtmo.RenderCore
             syncCentre = chartCentre;
             syncEast = chartEast;
             syncNorth = chartNorth;
+            syncLayer = layer;
             syncTime = universalTime;
             syncRecordedAt = now;
             nextSync = now + SyncInterval;
@@ -258,6 +291,8 @@ namespace ReAtmo.RenderCore
 
         void ReleaseSynchronousReadback()
         {
+            if (syncReadable) sampledLayer = null;
+            syncLayer = null;
             syncDemand = syncReadable = false;
             syncFrame = -1;
             nextSync = 0;
@@ -282,6 +317,26 @@ namespace ReAtmo.RenderCore
             int a=y*Side+x;
             return Vector4.Lerp(Vector4.Lerp(AsVector(sample[a]),AsVector(sample[a+1]),u-x),
                 Vector4.Lerp(AsVector(sample[a+Side]),AsVector(sample[a+Side+1]),u-x),v-y);
+        }
+
+        // Compare optical depth with four points 4.5 km away. Every
+        // bilinear footprint must fit, or a chart edge could resemble a core.
+        internal float DepthContrast(Vector3 point, float depth)
+        {
+            Vector3 rel = point - sampleCentre;
+            return DepthContrast(sample, (Vector3.Dot(rel,sampleEast)/Span+0.5f)*Side-0.5f,
+                (Vector3.Dot(rel,sampleNorth)/Span+0.5f)*Side-0.5f, depth);
+        }
+
+        internal static float DepthContrast(Color32[] chart, float u, float v, float depth)
+        {
+            const int step = 3;
+            if (!(u >= step && v >= step && u < Side-1-step && v < Side-1-step)) return 0;
+            int x = (int)u, y = (int)v, i = y*Side+x;
+            float a = u-x, b = v-y;
+            float Alpha(int k) => Mathf.Lerp(Mathf.Lerp(chart[k].a,chart[k+1].a,a),
+                Mathf.Lerp(chart[k+Side].a,chart[k+Side+1].a,a),b);
+            return depth - (Alpha(i-step)+Alpha(i+step)+Alpha(i-step*Side)+Alpha(i+step*Side))/(4*255f);
         }
 
         public bool DropDrawRequired(Vector3 eye)

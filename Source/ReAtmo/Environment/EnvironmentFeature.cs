@@ -140,6 +140,7 @@ namespace ReAtmo
             owner=climateBody=null; floating=null; seaReady=false; simulating=false; vapour=particles=0;
             motions.Clear();
             tornadoBody=null; tornadoFrame=-1; tornadoSampleTime=double.NaN;
+            funnelLayer=null;
 #if DEBUG
             nextAeroLog=0;
 #endif
@@ -558,6 +559,82 @@ namespace ReAtmo
             pv.Lens=new Vector4(1,state.Water,state.Snow,state.Fly);
         }
 
+        VolumeCloudLayer funnelLayer;
+        double funnelTime, landHeight;
+        Vector4 funnel;
+        int funnelChart;
+
+        // Oxygen and an ocean identify candidate wet worlds. Warm lowlands
+        // and a deep raining cell are a visual proxy, not a simulated mesocyclone.
+        void PopulateWetFunnel(PlanetView view, CelestialBody body, Vector3 camera, Vector3 air, PlanetAssets assets, Matrix4x4 frame)
+        {
+            var layer = assets.VolumeLayers[0];
+            var flat = layer.Flat;
+            bool proxy = !flat.WeatherTypes;
+            // These two Default decks have no cloud-type channel. Only infer a
+            // localized rain core with modeled speed shear on the known recipes.
+            if (proxy && (!WindField.Enabled || assets.Config?.Profile != Config.ConfigDatabase.DefaultProfile ||
+                !(body.bodyName == "Kerbin" && flat.Name == "KerbinTradeWinds" ||
+                  body.bodyName == "Laythe" && flat.Name == "LaytheSeaClouds") ||
+                flat.CoverageMap != null || flat.AnnualWeather || flat.SurfaceClimate)) return;
+            if (!body.ocean || !body.atmosphere || !body.atmosphereContainsOxygen || body.pqsController == null ||
+                flat.Cirrus ||
+                !stormField.Recent(layer, view.Time, Time.realtimeSinceStartup,
+                    view.WorldToBody.MultiplyVector(view.CameraPosKm)) || !layer.CoverageReady) return;
+
+            if (layer != funnelLayer || funnelChart != stormField.ChartVersion ||
+                view.Time < funnelTime || view.Time - funnelTime >= 1)
+            {
+                funnelLayer = layer;
+                funnelTime = view.Time;
+                funnelChart = stormField.ChartVersion;
+                funnel = Vector4.zero;
+                Vector3d eye = camera;
+                double meridian = Sun.Instance != null && Sun.Instance.sun != null && Sun.Instance.sun != body
+                    ? body.GetLongitude(body.position + (Vector3d)view.SunDir*body.Radius) : double.NaN;
+                var cells = new TornadoCells(body.bodyName, view.RadiusKm, body.rotationPeriod, view.Time,
+                    body.GetLatitude(eye), body.GetLongitude(eye), meridian);
+                while (cells.Next(out var candidate))
+                {
+                    Vector3d anchor = body.GetWorldSurfacePosition(candidate.x, candidate.y, 0);
+                    if ((anchor-eye).sqrMagnitude > 40000d*40000d) continue;
+                    Vector3 point = view.WorldToBody.MultiplyVector((Vector3)((anchor-body.position)*0.001));
+                    Vector4 column = stormField.Sample(point);
+                    if (proxy ? TornadoCells.ProxyCore(column, layer.ThicknessKm) <= 0 :
+                        !TornadoCells.Convective(column)) continue;
+
+                    double terrain = body.TerrainAltitude(candidate.x, candidate.y, true);
+                    candidate.w = TornadoCells.Height(layer.BottomKm, layer.ThicknessKm, terrain);
+                    if (candidate.w <= 0) continue;
+                    Vector3d ground = body.GetWorldSurfacePosition(candidate.x, candidate.y, terrain);
+                    point = view.WorldToBody.MultiplyVector((Vector3)((ground-body.position)*0.001));
+                    column = stormField.Sample(point);
+                    if (proxy)
+                    {
+                        float core = TornadoCells.ProxyCore(column, layer.ThicknessKm);
+                        float contrast = stormField.DepthContrast(point, column.w);
+                        if (core <= 0 || contrast <= 0.06f || !(body.GetFullTemperature(ground) >= 275)) continue;
+                        Vector3 up = ((Vector3)(ground-body.position)).normalized;
+                        var low = LocalWind(assets, frame, up, view.Time, (float)terrain+10, 10, false);
+                        var high = LocalWind(assets, frame, up, view.Time, (float)terrain+1000, 1000, false);
+                        candidate.z *= core * TornadoCells.ProxyGain(contrast, (high-low).magnitude);
+                    }
+                    else candidate.z *= TornadoCells.Strength(column, body.GetFullTemperature(ground));
+                    if (candidate.z <= funnel.z) continue;
+                    funnel = candidate;
+                    landHeight = terrain;
+                }
+            }
+            if (funnel.z <= 0) return;
+            Vector3d centre = body.GetWorldSurfacePosition(funnel.x, funnel.y, landHeight);
+            Vector3 foot = (Vector3)((centre-(Vector3d)camera)*0.001);
+            float fade = Mathf.SmoothStep(0,1,Mathf.InverseLerp(38,32,foot.magnitude));
+            if (fade <= 0) return;
+            view.TornadoOrigin = new Vector4(foot.x,foot.y,foot.z,funnel.w);
+            Vector3 tilt = Vector3.ClampMagnitude(air*0.012f,0.32f);
+            view.TornadoMotion = new Vector4(tilt.x,tilt.y,tilt.z,funnel.z*fade);
+        }
+
         void PopulateTornado(PlanetView view, CelestialBody body, Vector3 camera, Vector3 air, bool rainy)
         {
             if (!tornadoes.Value || body.bodyName != "Earth" || body.pqsController == null ||
@@ -607,7 +684,9 @@ namespace ReAtmo
             Vector4 column=rainy && alt<12 ? stormField.Sample(pv.WorldToBody.MultiplyVector(pv.CameraPosKm)) : Vector4.zero;
             bool oceanSurface=body.ocean && (craft==null ? groundHeightKm<=0 : craft.terrainAltitude<=0);
             var air=LocalWind(a,inv,up,pv.Time,10,10,oceanSurface);
-            PopulateTornado(pv,body,camera,air,rainy);
+            if (body.bodyName == "Earth") PopulateTornado(pv,body,camera,air,rainy);
+            else if (tornadoes.Value && rainy && alt <= 11)
+                PopulateWetFunnel(pv, body, camera, air, a, inv);
             PopulatePlasma(pv,craft,camera,air);
             flightTrails.Fill(pv, body, camera, body.scaledBody != null ? body.scaledBody.transform.rotation : body.transform.rotation,
                 trailSmoke.Value && !externalTrails, contrails.Value);
