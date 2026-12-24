@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.3.68
+
+- Resolve partial eclipses, transits and terrain crossings across the stellar disc. Keep visible surface brightness separate from reflected lens energy and add normalized limb darkening with an independent switch.
+- Match local sunlight to the visible stellar fraction on both sides of the geometric horizon. Add an eleven-frame transit and controls for large limbs, simultaneous blockers and overflow.
+
 ## 1.3.67
 
 - Reject non-finite settings, optical inputs and overflowed unit conversions before they reach the renderer. Ignore atmospheric geometry that cannot be represented in the shader.
