@@ -703,6 +703,16 @@ namespace ReAtmo
 
         public void Populate(PlanetView pv,CelestialBody body,PlanetAssets a,Vector3 camera,Camera renderCamera)
         {
+            PopulateEnvironment(pv,body,a,camera,renderCamera);
+            // The rented view has no wave state until PopulateEnvironment
+            // finishes. Delay trail extraction so submerged cameras can skip it.
+            if (flightTrails.HasOwner && !pv.BelowWater)
+                flightTrails.Fill(pv, body, camera, body.scaledBody != null ? body.scaledBody.transform.rotation : body.transform.rotation,
+                    trailSmoke.Value && !externalTrails, contrails.Value);
+        }
+
+        private void PopulateEnvironment(PlanetView pv,CelestialBody body,PlanetAssets a,Vector3 camera,Camera renderCamera)
+        {
             float alt=pv.CameraPosKm.magnitude-pv.RadiusKm;
             var up=pv.CameraPosKm.normalized;
             var inv=pv.WorldToBody.transpose;
@@ -723,8 +733,6 @@ namespace ReAtmo
                 PopulateWetFunnel(pv, body, camera, air, a, inv);
             Vector3? vesselAir = null;
             if (pv.UnitsToKm <= 0.001f) PopulatePlasma(pv,craft,camera,a,inv,ref vesselAir);
-            flightTrails.Fill(pv, body, camera, body.scaledBody != null ? body.scaledBody.transform.rotation : body.transform.rotation,
-                trailSmoke.Value && !externalTrails, contrails.Value);
             pv.CloudShocks=cloudShocks.Value && interaction.Value;
             pv.BlastRefraction=blastRefraction.Value && explosions.Value;
             bool basins=haze.Value && basinFog.Value && (body.bodyName=="Kerbin" || body.bodyName=="Earth");
