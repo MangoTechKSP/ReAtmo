@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.4.0
+
+- Beta. Avoid sampling fine erosion inside solid billows. Use the local wind and the resolved or orbital coverage cutoff to reject empty intervals before sampling seven 3D noise taps.
+- Bind vessel wake arrays once per camera march. Skip camera-only lighting, wake and horizon calculations for shadow, weather, shaft and lens work. Keep the existing resolution, light budget and integration steps.
+- Add a density binding regression and an alternating Unity CPU benchmark to the cloud uniform tests.
+
 ## 1.3.94
 
 - Lift and thin the part of each cloud layer that a slope intersects. Keep the original upper boundary, the open valley and higher cloud decks intact. Add a separate mountain-cloud toggle in ten languages.

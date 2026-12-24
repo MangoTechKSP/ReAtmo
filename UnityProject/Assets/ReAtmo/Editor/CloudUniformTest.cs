@@ -149,6 +149,52 @@ namespace ReAtmo.EditorTools
                     tiled.LocalTile = null;
                     low.Coverage = high.Coverage = 1;
                     plain.Density = tiled.Density = 1.5f;
+                    // Compare two live blocks, keeping wake uploads active on the
+                    // camera path. Density consumers must see identical fields.
+                    var cameraInputs = new MaterialPropertyBlock();
+                    var densityInputs = new MaterialPropertyBlock();
+                    pv.WakeCount = pv.WakeNodes.Length;
+                    VolumeCloudPass.FillLayer(cameraInputs, pv, tiled, vs);
+                    VolumeCloudPass.FillDensityLayer(densityInputs, pv, tiled, vs);
+                    if (cameraInputs.GetInt("_RV_WakeCount") != pv.WakeCount ||
+                        densityInputs.GetInt("_RV_WakeCount") != 0 ||
+                        cameraInputs.GetVector(ShaderIds.VolMarch).w <= 0 ||
+                        densityInputs.GetVector(ShaderIds.VolMarch).w != 0 ||
+                        cameraInputs.GetVector(ShaderIds.VolMarch).z != densityInputs.GetVector(ShaderIds.VolMarch).z ||
+                        cameraInputs.GetVector(ShaderIds.VolShell) != densityInputs.GetVector(ShaderIds.VolShell) ||
+                        cameraInputs.GetVector(ShaderIds.VolNoise) != densityInputs.GetVector(ShaderIds.VolNoise) ||
+                        cameraInputs.GetTexture(ShaderIds.VolCoverageMap) != densityInputs.GetTexture(ShaderIds.VolCoverageMap) ||
+                        cameraInputs.GetMatrix(ShaderIds.VolWorldToLayer) != densityInputs.GetMatrix(ShaderIds.VolWorldToLayer))
+                        throw new Exception("Cloud density inputs or camera-only bindings diverged");
+
+                    // Alternate the order after warmup. Timings are diagnostic
+                    // only, so contention on a shared machine cannot fail CI.
+                    const int bindingCount = 2048;
+                    long TimeBindings(bool camera)
+                    {
+                        var block = camera ? cameraInputs : densityInputs;
+                        var clock = System.Diagnostics.Stopwatch.StartNew();
+                        for (int j = 0; j < bindingCount; j++)
+                        {
+                            if (camera) VolumeCloudPass.FillLayer(block, pv, tiled, vs);
+                            else VolumeCloudPass.FillDensityLayer(block, pv, tiled, vs);
+                        }
+                        return clock.ElapsedTicks;
+                    }
+                    TimeBindings(true);
+                    TimeBindings(false);
+                    long[] fullTimes = new long[9], densityTimes = new long[9];
+                    for (int run = 0; run < fullTimes.Length; run++)
+                    {
+                        bool first = (run & 1) == 0;
+                        (first ? fullTimes : densityTimes)[run] = TimeBindings(first);
+                        (first ? densityTimes : fullTimes)[run] = TimeBindings(!first);
+                    }
+                    Array.Sort(fullTimes);
+                    Array.Sort(densityTimes);
+                    double ms = 1000.0 / System.Diagnostics.Stopwatch.Frequency;
+                    Debug.Log($"[ReAtmoTest] {bindingCount} layer bindings median full={fullTimes[4]*ms:F3}ms density={densityTimes[4]*ms:F3}ms");
+                    pv.WakeCount = 0;
                     byte[] March(RenderTexture target, bool far, bool near)
                     {
                         cb.Clear();

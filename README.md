@@ -4,6 +4,12 @@
 
 ReAtmo targets KSP 1.12.x and is a ground-up visual system spanning rendering through weather. It replaces and extends the stock atmosphere and sky with volumetric clouds, real-time weather, precipitation, aurora, and twilight effects across flight, orbital, and ground-level views.
 
+<p align="center">
+  <img src="docs/screenshots/cloud-flight.png" alt="Banking past a sunlit cloud bank above the ocean" width="100%"><br>
+  <img src="docs/screenshots/cloud-wake.png" alt="A jet emerging from a cloud with a swirling wake behind it" width="49.5%">
+  <img src="docs/screenshots/ocean-impact.png" alt="Waves spreading around a craft after splashdown" width="49.5%">
+</p>
+
 ## Visual features
 
 - **Atmosphere and lighting**: physically inspired atmospheric scattering, transmittance and multiple-scattering lookup tables; sun halos, aurora, twilight, crepuscular rays, and solar flares.
@@ -19,6 +25,7 @@ ReAtmo targets KSP 1.12.x and is a ground-up visual system spanning rendering th
 ## Compatibility
 
 - Targets **KSP 1.12.x**. The shader pipeline builds bundles for Windows (Direct3D11, OpenGL Core and Vulkan), Linux (OpenGL Core and Vulkan), and macOS (Metal and OpenGL Core).
+- **TUFX is currently incompatible with ReAtmo.** Support is planned for a future update.
 - No Harmony dependency.
 - **KSPCommunityFixes** is recommended.
 - **Not compatible with**: Scatterer, EnvironmentalVisualEnhancements (EVE), StockVolumetricClouds, StockScatterConfigs, and FAR. Remove or disable them before using ReAtmo.

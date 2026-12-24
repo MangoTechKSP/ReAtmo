@@ -375,8 +375,35 @@ namespace ReAtmo.RenderCore
             return top > layer.BottomKm ? view.RadiusKm + top : 0;
         }
 
-        /// <summary>Layer values used by both the cloud pass and the atmosphere pass (for the ground shadow).</summary>
+        // The wake lives in the camera frame. All visible decks share it.
+        private static void BindWake(MaterialPropertyBlock block, PlanetView pv)
+        {
+            block.SetInt("_RV_WakeCount",pv.WakeCount);
+            if(pv.WakeCount>=2)
+            {
+                block.SetVector("_RV_WakeBounds",pv.WakeBounds);
+                block.SetVectorArray("_RV_WakeNodes",pv.WakeNodes);
+                block.SetVectorArray("_RV_WakeMotion",pv.WakeMotion);
+            }
+        }
+
         internal static void FillLayer(MaterialPropertyBlock block, PlanetView pv, VolumeCloudLayer layer, VolumeSettings vs)
+        {
+            BindWake(block, pv);
+            FillMarchLayer(block, pv, layer, vs);
+        }
+
+        private static void FillMarchLayer(MaterialPropertyBlock block, PlanetView pv, VolumeCloudLayer layer, VolumeSettings vs)
+        {
+            var frame = FillDensityLayer(block, pv, layer, vs, true);
+            block.SetVector(ShaderIds.VolTint, layer.Flat.Tint);
+            PlanetPasses.BindLightning(block, pv, layer.Flat, frame);
+        }
+
+        // Shaft, weather, ground-shadow and lens passes sample extinction
+        // without evaluating camera-only lighting or vessel motion.
+        internal static Matrix4x4 FillDensityLayer(MaterialPropertyBlock block, PlanetView pv, VolumeCloudLayer layer,
+            VolumeSettings vs, bool march = false)
         {
             float bottom = pv.RadiusKm + layer.BottomKm;
             float top = bottom + Mathf.Max(layer.ThicknessKm, 0.05f);
@@ -407,13 +434,6 @@ namespace ReAtmo.RenderCore
                 block.SetTexture("_RV_Tile",layer.LocalTile);
             }
 
-            block.SetInt("_RV_WakeCount",pv.WakeCount);
-            if(pv.WakeCount>=2)
-            {
-                block.SetVector("_RV_WakeBounds",pv.WakeBounds);
-                block.SetVectorArray("_RV_WakeNodes",pv.WakeNodes);
-                block.SetVectorArray("_RV_WakeMotion",pv.WakeMotion);
-            }
             block.SetVector(ShaderIds.VolShell, new Vector4(bottom, top, Mathf.Clamp01(flat.Coverage), Mathf.Max(layer.Density, 0.01f)));
             float shapeKm = Mathf.Max(layer.ShapeSizeKm, 0.05f);
             float detailKm = Mathf.Max(layer.DetailSizeKm, 0.02f);
@@ -423,21 +443,20 @@ namespace ReAtmo.RenderCore
             // the same vertical sampling density. Keep grazing rays continuous.
             int steps = flat.Cirrus ? Mathf.Min(vs.Steps, 24) : vs.Steps;
             int lights = flat.Cirrus ? 1 : vs.LightSteps;
-            block.SetVector(ShaderIds.VolMarch, new Vector4(steps, lights, vs.Detail ? 1f : 0f, MaxDistance(pv, layer)));
+            block.SetVector(ShaderIds.VolMarch, new Vector4(steps, lights, vs.Detail ? 1f : 0f, march ? MaxDistance(pv, layer) : 0f));
             float stepM = vs.StepLength >= 0.5f ? vs.StepLength : 12f;
             if (flat.Cirrus) stepM *= 1.6f;
             block.SetVector("_RV_Step", new Vector4(stepM * 0.001f, 2.8f, vs.GroundTaps, vs.ShadowWork > 0 ? vs.ShadowWork : 1f));
             block.SetVector(ShaderIds.VolLight, new Vector4(2.4f * layer.Brightness, layer.Ambient, Mathf.Clamp(vs.Downscale, 1, 8), Mathf.Clamp01(layer.ShadowStrength)));
             block.SetVector(ShaderIds.VolOffset, new Vector4(drift, drift * 0.37f + cross * 0.8f, drift * 0.21f - cross * 0.62f, ClearanceCeiling(pv, layer)));
-            block.SetVector(ShaderIds.VolTint, flat.Tint);
             block.SetFloat("_RV_Weight", pv.VolumeWeight);
             block.SetVector(ShaderIds.VolCovSize, new Vector4(layer.Coverage.width, 4f, layer.Wisps, layer.Waves));
             Matrix4x4 frame=PlanetPasses.LayerMatrix(pv,flat);
             block.SetMatrix(ShaderIds.VolWorldToLayer, frame);
-            PlanetPasses.BindLightning(block,pv,flat,frame);
             block.SetTexture(ShaderIds.VolCoverageMap, layer.Coverage);
             block.SetTexture(ShaderIds.VolShapeTex, CloudNoise.Shape);
             block.SetTexture(ShaderIds.VolDetailTex, CloudNoise.Detail);
+            return frame;
         }
 
         /// <summary>Nothing of the layer can be seen beyond the point where a ray from the camera leaves it over the horizon.</summary>
@@ -523,6 +542,7 @@ namespace ReAtmo.RenderCore
             // whole march, including the larger pixel angle of the cloud buffers.
             block.SetVector(ShaderIds.VolEnable, new Vector4(0f, 0f, 0f, vs.NearDetail ? 1f : 0f));
             block.SetVector(ShaderIds.March, new Vector4(s.Steps, Mathf.Clamp01(s.Jitter), pixelAngle, pv.UseMeshSurface ? 1f : 0f));
+            BindWake(block, pv);
             VolumeCloudLayer prepared = null;
             int count = scratch.Count;
             for (int i = 0; i < (splitShells ? 2*count : count); i++)
@@ -535,7 +555,7 @@ namespace ReAtmo.RenderCore
                 if (layer != prepared)
                 {
                     prepared = layer;
-                    FillLayer(block, pv, layer, vs);
+                    FillMarchLayer(block, pv, layer, vs);
                     // Restrict extra work to intersecting decks. The same
                     // property block is reused when switching between layers.
                     float bow=0,pulse=0;
@@ -596,7 +616,7 @@ namespace ReAtmo.RenderCore
                     // SolarTransmittance shares the march's sun, camera and density
                     // inputs. HairFilament must stay off for this map.
                     block.SetVector(ShaderIds.VolEnable, Vector4.zero);
-                    if (caster != prepared) FillLayer(block, pv, caster, vs);
+                    if (caster != prepared) FillDensityLayer(block, pv, caster, vs);
                     cb.DrawProcedural(Matrix4x4.identity, material, 3, MeshTopology.Triangles, 3, 1, block);
                     cb.SetGlobalTexture(ShaftMap, ShaftMap);
                     cb.SetGlobalFloat("_RV_ShaftResolution", res);
@@ -651,28 +671,32 @@ namespace ReAtmo.RenderCore
             // has its own measured ice map and an independent volume instead.
             bool climate = pv.CloudBuffer && pv.HasAtmosphere && pv.Volumes.Count > 0 &&
                 pv.Volumes[0].CoverageReady && pv.Volumes[0].Flat.WeatherTypes;
+            bool shadow = pv.CloudBuffer && pv.ShadowLayer != null && pv.ShadowLayer.CoverageReady;
             if (climate)
             {
                 var main = pv.Volumes[0];
                 block.SetMatrix("_RV_SkyFrame", PlanetPasses.LayerMatrix(pv, main.Flat));
                 block.SetVector("_RV_SkyIce", new Vector4(main.Flat.SurfaceClimate && !main.Flat.Cirrus &&
                     main.Regime.w == 0 ? 1 : 0, 1, pv.RadiusKm + 8.8f, pv.RadiusKm + Mathf.Min(83, pv.Medium.Height * 0.86f)));
-                block.SetTexture(ShaderIds.VolShapeTex, CloudNoise.Shape);
-                block.SetTexture(ShaderIds.VolDetailTex, CloudNoise.Detail);
-                block.SetTexture(ShaderIds.VolCoverageMap, main.Coverage);
+                if (!shadow)
+                {
+                    block.SetTexture(ShaderIds.VolShapeTex, CloudNoise.Shape);
+                    block.SetTexture(ShaderIds.VolDetailTex, CloudNoise.Detail);
+                    block.SetTexture(ShaderIds.VolCoverageMap, main.Coverage);
+                }
             }
             else block.SetVector("_RV_SkyIce", Vector4.zero);
-            bool shadow = pv.CloudBuffer && pv.ShadowLayer != null && pv.ShadowLayer.CoverageReady;
             block.SetVector(ShaderIds.VolEnable, new Vector4(pv.CloudBuffer ? 1f : 0f, shadow ? 1f : 0f, shadow ? pv.ShaftStrength : 0f, 0f));
-            block.SetFloat("_RV_Weight", pv.VolumeWeight);
-            if (shadow) FillLayer(block, pv, pv.ShadowLayer, pv.ShadowSettings);
-            else if (!climate) block.SetTexture(ShaderIds.VolCoverageMap, Texture2D.blackTexture);
-            // Orbital snowfall reads the same coverage the deck was built from,
-            // even when the camera is too high to march the volume itself.
+            // Orbital snow follows the storm map even above the volume.
+            // It used to overwrite the shadow bindings in this case.
             if (!climate && pv.StormLayer != null && pv.StormLayer.CoverageReady)
+                FillDensityLayer(block, pv, pv.StormLayer, new VolumeSettings { Downscale=2, Steps=8 });
+            else if (shadow)
+                FillDensityLayer(block, pv, pv.ShadowLayer, pv.ShadowSettings);
+            else
             {
-                FillLayer(block, pv, pv.StormLayer, new VolumeSettings { Downscale=2, Steps=8 });
-                block.SetTexture(ShaderIds.VolCoverageMap, pv.StormLayer.Coverage);
+                block.SetFloat("_RV_Weight", pv.VolumeWeight);
+                if (!climate) block.SetTexture(ShaderIds.VolCoverageMap, Texture2D.blackTexture);
             }
         }
 
