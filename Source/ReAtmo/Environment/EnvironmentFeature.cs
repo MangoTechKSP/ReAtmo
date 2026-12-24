@@ -354,7 +354,8 @@ namespace ReAtmo
             QuaternionD worldToBody=QuaternionD.Inverse(craft.mainBody.scaledBody!=null
                 ? craft.mainBody.scaledBody.transform.rotation : craft.mainBody.transform.rotation);
             Vector3d onWater=(position+(Vector3d)shift).normalized*craft.mainBody.Radius;
-            waterTrail.Emit((Vector3)(worldToBody*onWater),view.WorldToBody.MultiplyVector(direction),
+            Vector3d point=worldToBody*onWater;
+            waterTrail.Emit(point.x,point.y,point.z,view.WorldToBody.MultiplyVector(direction),
                 view.Time,width,speed,strength*ShallowWater.ResponseGain(waterResponse.Value),ship,
                 view.WorldToBody.MultiplyVector(ambientWind)*0.035f,
                 Mathf.Max(0.1f,(float)(craft.mainBody.gravParameter/(craft.mainBody.Radius*craft.mainBody.Radius))));
@@ -451,16 +452,20 @@ namespace ReAtmo
             externalTrails = Compat.ConflictDetector.Has("RaymarchedPlumeTrails");
         }
 
-        void PopulatePlasma(PlanetView view, Vessel craft, Vector3 camera, Vector3 air)
+        void PopulatePlasma(PlanetView view, Vessel craft, Vector3 camera, PlanetAssets assets, Matrix4x4 bodyToWorld)
         {
             if (!reentryPlasma.Value || externalPlasma || craft == null || craft.isEVA ||
                 craft.ReferenceTransform == null || craft.atmDensity < 1e-7) return;
+            Vector3 at = (Vector3)((craft.GetWorldPos3D() - (Vector3d)camera) * 0.001);
+            if (at.sqrMagnitude > 1.35f * 1.35f) return;
+            // The shock follows the same altitude-dependent wind as the vessel,
+            // independent of the surface forecast sampled at the camera.
+            Vector3 air = LocalWind(assets, bodyToWorld, craft.upAxis, view.Time,
+                (float)craft.altitude, (float)craft.radarAltitude, craft.mainBody.ocean && craft.terrainAltitude <= 0);
             Vector3 velocity = (Vector3)craft.srf_velocity - air;
             float speed = velocity.magnitude;
             float mach = speed / Mathf.Max(1f, (float)craft.speedOfSound);
             if (!(mach > 4.8f && speed > 1450f)) return;
-            Vector3 at = (Vector3)((craft.GetWorldPos3D() - (Vector3d)camera) * 0.001);
-            if (at.sqrMagnitude > 1.35f * 1.35f) return;
             var radius = 0.5f * craft.vesselSize;
             if (plasmaHull.TryFit(craft, out Vector3 hullCenter, out Vector3 hullRadius))
             {
@@ -687,7 +692,7 @@ namespace ReAtmo
             if (body.bodyName == "Earth") PopulateTornado(pv,body,camera,air,rainy);
             else if (tornadoes.Value && rainy && alt <= 11)
                 PopulateWetFunnel(pv, body, camera, air, a, inv);
-            PopulatePlasma(pv,craft,camera,air);
+            PopulatePlasma(pv,craft,camera,a,inv);
             flightTrails.Fill(pv, body, camera, body.scaledBody != null ? body.scaledBody.transform.rotation : body.transform.rotation,
                 trailSmoke.Value && !externalTrails, contrails.Value);
             if(alt<9 || (rainy && alt<12) || craft!=null) PopulateOptics(pv,body,craft,camera,up,air,alt,column);
@@ -803,7 +808,7 @@ namespace ReAtmo
                 {
                     waterTrail.Configure(waterQuality.Value,waterRange.Value);
                     if(craft!=null && offset.sqrMagnitude<1) pressure=VesselWaterWake(pv,craft,air);
-                    waterTrail.Populate(pv);
+                    waterTrail.Populate(pv,pos.x,pos.y,pos.z);
                 }
                 Waves(pv,air,up,elapsed);
                 gravity=Mathf.Max(0.1f,(float)(body.gravParameter/(body.Radius*body.Radius)));

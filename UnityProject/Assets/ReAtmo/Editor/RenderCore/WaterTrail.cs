@@ -14,9 +14,28 @@ namespace ReAtmo.RenderCore
         public int Range { get; private set; }
         public int Size => Side;
         public int RefreshHz => Quality==0 ? 12 : 20+4*Quality;
+        // Absolute positions can be millions of metres from the centre.
+        // Keep them in double until a local separation has been formed.
+        struct BodyPoint
+        {
+            readonly double x,y,z;
+            public BodyPoint(double x,double y,double z) { this.x=x; this.y=y; this.z=z; }
+            public Vector3 Approximate => new Vector3((float)x,(float)y,(float)z);
+            public static Vector3 operator -(BodyPoint a,BodyPoint b)
+                => new Vector3((float)(a.x-b.x),(float)(a.y-b.y),(float)(a.z-b.z));
+            public static BodyPoint operator +(BodyPoint a,Vector3 shift)
+                => new BodyPoint(a.x+shift.x,a.y+shift.y,a.z+shift.z);
+            public float Snap(Vector3 axis,float cell)
+            {
+                double d=x*axis.x+y*axis.y+z*axis.z;
+                return (float)(System.Math.Round(d/cell)*cell-d);
+            }
+        }
+
         struct Knot
         {
-            public Vector3 Point, Forward, Drift;
+            public BodyPoint Point;
+            public Vector3 Forward, Drift;
             public float Gravity;
             public double Time;
             public float Width, Speed, Strength;
@@ -29,7 +48,8 @@ namespace ReAtmo.RenderCore
         int head,count;
         double lastEmit=double.NaN;
         double nextPaint=double.NaN,expires;
-        Vector3 anchor,tangent,binormal;
+        BodyPoint anchor;
+        Vector3 tangent,binormal;
         Knot previous;
         bool connected;
         bool keepDownwash=true, keepFoam=true;
@@ -81,13 +101,18 @@ namespace ReAtmo.RenderCore
 
         public void Emit(Vector3 bodyMetres,Vector3 forward,double time,float width,float speed,float strength,bool ship,Vector3 drift=default(Vector3),float gravity=9.81f)
         {
+            Emit(bodyMetres.x,bodyMetres.y,bodyMetres.z,forward,time,width,speed,strength,ship,drift,gravity);
+        }
+
+        public void Emit(double x,double y,double z,Vector3 forward,double time,float width,float speed,float strength,bool ship,Vector3 drift,float gravity)
+        {
             if(!double.IsNaN(lastEmit) && time<lastEmit) Clear();
             // Limit oversampling on slow ships, but keep up with flybys.
             float interval=Mathf.Clamp(width*0.56f/Mathf.Max(1,speed),1f/RefreshHz,0.26f);
             if(connected && previous.Ship==ship && time-lastEmit<interval) return;
             lastEmit=time;
             expires=System.Math.Max(expires,time+(ship ? 12 : 6));
-            var sample=new Knot { Point=bodyMetres,Forward=forward,Time=time,Width=width,
+            var sample=new Knot { Point=new BodyPoint(x,y,z),Forward=forward,Time=time,Width=width,
                 Speed=speed,Strength=strength,Ship=ship,Drift=drift,Gravity=gravity };
             float travelled=connected ? (sample.Point-previous.Point).magnitude : 0;
             if(connected && ship==previous.Ship && travelled<65 && time-previous.Time<0.65)
@@ -97,7 +122,7 @@ namespace ReAtmo.RenderCore
                 {
                     float s=(float)index/segments;
                     var between=sample;
-                    between.Point=Vector3.Lerp(previous.Point,sample.Point,s);
+                    between.Point=previous.Point+(sample.Point-previous.Point)*s;
                     between.Time=previous.Time+(time-previous.Time)*s;
                     Push(between);
                 }
@@ -140,6 +165,16 @@ namespace ReAtmo.RenderCore
 
         public void Populate(PlanetView view)
         {
+            Populate(view,null);
+        }
+
+        public void Populate(PlanetView view,double cameraX,double cameraY,double cameraZ)
+        {
+            Populate(view,new BodyPoint(cameraX,cameraY,cameraZ));
+        }
+
+        void Populate(PlanetView view,BodyPoint? bodyCamera)
+        {
             if(count==0) return;
             double now=view.Time;
             if(now<lastEmit || now>=expires) { Clear(); return; }
@@ -162,7 +197,9 @@ namespace ReAtmo.RenderCore
                 texture.Apply(false,false);
             }
             var bodyToWorld=view.WorldToBody.transpose;
-            Vector3 rel=bodyToWorld.MultiplyVector(anchor)*0.001f-view.CameraPosKm;
+            Vector3 rel=bodyCamera.HasValue
+                ? bodyToWorld.MultiplyVector(anchor-bodyCamera.Value)*0.001f
+                : bodyToWorld.MultiplyVector(anchor.Approximate)*0.001f-view.CameraPosKm;
             view.TrailOrigin=new Vector4(rel.x,rel.y,rel.z,1000/Span);
             view.TrailEast=bodyToWorld.MultiplyVector(tangent);
             view.TrailNorth=bodyToWorld.MultiplyVector(binormal);
@@ -182,13 +219,12 @@ namespace ReAtmo.RenderCore
             // follow the emitter. Keep a local body-fixed frame instead.
             if(tangent.sqrMagnitude<0.5f || (anchor-previous.Point).sqrMagnitude>400*400)
             {
-                Vector3 up=previous.Point.normalized;
+                Vector3 up=previous.Point.Approximate.normalized;
                 tangent=Vector3.Cross(Mathf.Abs(up.y)>0.98f ? Vector3.right : Vector3.up,up).normalized;
                 binormal=Vector3.Cross(up,tangent);
             }
-            Vector3 desired=previous.Point-previous.Forward*Mathf.Min(72,previous.Speed*1.6f);
-            float x=Vector3.Dot(tangent,desired),y=Vector3.Dot(binormal,desired);
-            anchor=desired+tangent*(Mathf.Round(x/Cell)*Cell-x)+binormal*(Mathf.Round(y/Cell)*Cell-y);
+            BodyPoint desired=previous.Point+previous.Forward*(-Mathf.Min(72,previous.Speed*1.6f));
+            anchor=desired+tangent*desired.Snap(tangent,Cell)+binormal*desired.Snap(binormal,Cell);
             System.Array.Clear(field,0,field.Length);
             for(int index=0;index<count;index++)
             {

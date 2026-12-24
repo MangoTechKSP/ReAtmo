@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.3.58
+
+- Keep wake positions and camera displacement in double precision through the final local subtraction, including rescaled oceans.
+- Sample reentry wind at the vessel and resolve imported cloud type bounds before deriving the volume, proxy shell and weather frequencies.
+
 ## 1.3.57
 
 - Keep rotated sub-cell vessel parts in the shared CPU and GPU wind-tunnel obstacle mask at every precision level. Existing covered cells and the boundary guard are unchanged.
