@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.3.54
+
+- Copy overlapping shallow-water grid rows when the interaction field moves and keep new boundary cells at rest.
+
 ## 1.3.53
 
 - Use in-bounds bilinear terrain samples directly when tracing terrain shading and wind protection.

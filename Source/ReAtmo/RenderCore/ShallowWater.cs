@@ -55,12 +55,16 @@ namespace ReAtmo.RenderCore
         public void Shift(int x,int y)
         {
             if(x==0 && y==0) return;
-            for(int j=0;j<N;j++)
-            for(int i=0;i<N;i++)
+            System.Array.Clear(scratch,0,scratch.Length);
+            // The two interiors overlap in one rectangle. Copy whole rows and
+            // leave the newly exposed cells and fixed boundaries at zero.
+            if (x>2-N && x<N-2 && y>2-N && y<N-2)
             {
-                int a=i+x,b=j+y;
-                scratch[j*N+i]=(a>0 && b>0 && a<N-1 && b<N-1 && i*j>0 && i<N-1 && j<N-1)
-                    ? state[b*N+a] : Vector3.zero;
+                int left=Mathf.Max(1,1-x), right=Mathf.Min(N-1,N-1-x);
+                int top=Mathf.Max(1,1-y), bottom=Mathf.Min(N-1,N-1-y);
+                int width=right-left;
+                for (int j=top;j<bottom;j++)
+                    System.Array.Copy(state,(j+y)*N+left+x,scratch,j*N+left,width);
             }
             var swap=state;state=scratch;scratch=swap;
         }
