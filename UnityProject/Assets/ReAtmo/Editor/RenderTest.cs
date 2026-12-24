@@ -1146,7 +1146,8 @@ namespace ReAtmo.EditorTools
                 for (int k = 0; k < 8; k++)
                     Ground("vol-weather-" + k, only, cam, sun, 160f, 18f, -72f, 32f, 68f, true, true);
                 drawFlare = false;
-                if(SunFlarePass.LocalSunlight(600,600,-0.001,0.019)!=0 ||
+                if(SunFlarePass.LocalSunlight(600,600,-0.021,0.019)!=0 ||
+                   Mathf.Abs(SunFlarePass.LocalSunlight(600,600,0,0.019)-0.5f)>0.01f ||
                    SunFlarePass.LocalSunlight(600,600,0.021,0.019)!=1 ||
                    SunFlarePass.LocalSunlight(620,600,-0.12,0.019)!=1 ||
                    SunFlarePass.LocalSunlight(620,600,-0.28,0.019)!=0)

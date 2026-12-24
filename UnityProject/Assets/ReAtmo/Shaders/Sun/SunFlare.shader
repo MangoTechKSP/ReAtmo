@@ -13,6 +13,25 @@ Shader "ReAtmo/Optics/Lens"
         float4 _RL_Source, _RL_Ray, _RL_Transmission, _RL_Emission;
         float4 _RL_Lens, _RL_Diffraction, _RL_Internal, _RL_SensorBloom;
         float4 _RL_Image[8], _RL_Tint[8];
+        float4 _RL_Disc, _RL_Limbs[8];
+
+        float DiscClearance(float2 p)
+        {
+            float nearest = 2;
+            UNITY_LOOP for (int n = 0; n < (int)_RL_Disc.x; n++)
+            {
+                float4 limb = _RL_Limbs[n];
+                nearest = min(nearest, dot(p, limb.xy) + limb.z + dot(p,p) * limb.w);
+            }
+            return nearest;
+        }
+
+        float OpenDepth(float2 uv)
+        {
+            float raw = SAMPLE_DEPTH_TEXTURE_LOD(_CameraDepthTexture, float4(uv,0,0));
+            float cutoff = _RL_Ray.w > 0 ? max(0, _RL_Ray.w - max(0.04, _RL_Ray.w * 0.004)) : 1e19;
+            return step(cutoff, SceneEyeDepth(raw));
+        }
         float _RL_DistanceKm;
         sampler2D _RL_Sensor, _RL_CloudMask;
 
@@ -62,21 +81,23 @@ Shader "ReAtmo/Optics/Lens"
                 float2 delta = float2(cos(phase), sin(phase)) * (ring * _RL_Source.z);
                 float2 uv = 0.5 + _RL_Source.xy * 0.5 + delta / float2(_RL_Source.w, 1);
                 if (any(uv < 0) || any(uv > 1)) continue;
-                float raw = SAMPLE_DEPTH_TEXTURE(_CameraDepthTexture, uv);
-                float cutoff = _RL_Ray.w > 0 ? max(0, _RL_Ray.w - max(0.04, _RL_Ray.w * 0.004)) : 1e19;
-                visible += step(cutoff, SceneEyeDepth(raw));
+                // The CPU already integrates celestial masks. Condition depth
+                // probes on the exposed part to avoid counting the limb twice.
+                if (_RL_Disc.x > 0 && DiscClearance(delta / _RL_Source.z) <= 0) continue;
+                visible += OpenDepth(uv);
                 count++;
             }
             float clouds = _RL_Transmission.z > 0.5 ? tex2D(_RL_CloudMask, float2(0.5,0.5)).r : 1;
             float visibleFraction = count > 0 ? visible / count : (taps > 0 && _RL_Ray.w > 0 ? 0 : 1);
-            return float4(_RL_Emission.rgb * PathTransmission() * visibleFraction * clouds * _RL_Transmission.w, 1);
+            float resolved = visibleFraction * (_RL_Disc.x > 0 ? _RL_Transmission.w : 1);
+            return float4(_RL_Emission.rgb * PathTransmission() * visibleFraction * clouds * _RL_Transmission.w, resolved);
         }
 
         struct LensVertex
         {
             float4 position : SV_POSITION;
             float2 lensOffset : TEXCOORD0;
-            nointerpolation float3 lighting : TEXCOORD1;
+            nointerpolation float4 lighting : TEXCOORD1;
             nointerpolation float4 optics : TEXCOORD2;
             nointerpolation uint element : TEXCOORD3;
         };
@@ -132,12 +153,13 @@ Shader "ReAtmo/Optics/Lens"
             extent = max(extent, 0.001);
             float2 offset = corner * extent;
             float2 p = center + 2 * (axis * offset.x + float2(-axis.y,axis.x) * offset.y) / float2(_RL_Source.w, 1);
-            float3 light = tex2Dlod(_RL_Sensor, float4(0.5,0.5,0,0)).rgb * gain;
+            float4 sensor = tex2Dlod(_RL_Sensor, float4(0.5,0.5,0,0));
+            float3 light = sensor.rgb * gain;
             if (max(light.r,max(light.g,light.b)) < 0.00002) p = 3;
             p.y *= _ProjectionParams.x * _RA_Flip.x;
             o.position = float4(p, 0, 1);
             o.lensOffset = corner * extent;
-            o.lighting = light;
+            o.lighting = float4(light, sensor.a);
             o.optics = float4(extent, _RL_Source.z, _RL_SensorBloom.z);
             o.element = element;
             return o;
@@ -150,6 +172,25 @@ Shader "ReAtmo/Optics/Lens"
             if (i.element == 0)
             {
                 float core = 1 - smoothstep(i.optics.z * 0.84, i.optics.z * 1.12, r);
+                // Occlusion clips the source image, while the integrated
+                // sensor response still drives every reflection and halo.
+                UNITY_BRANCH if (_RL_Disc.y > 0 && core > 0)
+                {
+                    float2 discUV = i.lensOffset / i.optics.z;
+                    float clear = 1;
+                    if (_RL_Disc.x > 0)
+                        clear = smoothstep(-_RL_Disc.z, _RL_Disc.z, DiscClearance(discUV));
+                    if (_RL_Transmission.x > 0)
+                    {
+                        float2 uv = 0.5 + _RL_Source.xy * 0.5 + i.lensOffset / float2(_RL_Source.w, 1);
+                        clear *= OpenDepth(uv);
+                    }
+                    core *= clear / max(i.lighting.a, 0.0001);
+                    // Normalized linear limb darkening, u=0.6. Local bulbs
+                    // and exhaust do not have a stellar photosphere.
+                    if (_RL_Disc.w > 0)
+                        core *= 0.5 + 0.75 * sqrt(saturate(1 - dot(discUV,discUV)));
+                }
                 float width = max(i.optics.z, 0.006 * _RL_Lens.x);
                 float q = r / (width * 2.2);
                 float wing = pow(1 + q * q, -1.62) * _RL_Lens.y;
@@ -186,7 +227,7 @@ Shader "ReAtmo/Optics/Lens"
                 float disk = (1 - smoothstep(0.76, 1.0, p)) * (0.36 + 0.64 * p * p);
                 response = disk;
             }
-            float3 color = response * i.lighting * i.optics.w;
+            float3 color = response * i.lighting.rgb * i.optics.w;
             if (_RL_Emission.w > 0.5) color = sqrt(max(color, 0)) * 0.55;
             return float4(color, 0);
         }

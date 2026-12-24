@@ -26,13 +26,29 @@ namespace ReAtmo.RenderCore
         public float SourceDistance;
         public PlanetView Air;
         public readonly List<PlanetView> Clouds = new List<PlanetView>();
+        // Angular plane in stellar radii, with +Y towards camera up. The
+        // constant is factored on the CPU to keep a planet-sized limb stable.
+        // Beyond the shader limit the exact CPU union still controls flux.
+        internal readonly Vector4[] Limbs = new Vector4[8];
+        internal int LimbCount;
+        public void ResetLimbs() => LimbCount = 0;
+
+        public void AddLimb(Vector2 tangent, double separation, double radius)
+        {
+            if (LimbCount > Limbs.Length || !(radius > 0)) return;
+            if (LimbCount == Limbs.Length) { LimbCount++; return; }
+            double norm = 0.5 / Math.Max(1e-6, radius);
+            double slope = -2 * separation * norm;
+            Limbs[LimbCount++] = new Vector4((float)(slope * tangent.x), (float)(slope * tangent.y),
+                (float)((separation - radius) * (separation + radius) * norm), (float)norm);
+        }
     }
 
     public struct FlareSettings
     {
         public float Intensity, HdrGain;
         public int GhostCount, DepthTaps;
-        public bool Spikes, Rays, Halo, Streak;
+        public bool Spikes, Rays, Halo, Streak, ResolveDisc;
     }
 
     public static class SunFlarePass
@@ -131,9 +147,14 @@ namespace ReAtmo.RenderCore
 
         public static float LocalSunlight(double distance, double radius, double elevationSin, double discSin)
         {
+            if (!(radius > 0)) return 1;
             double ratio = radius / Math.Max(radius, distance);
-            double geometricHorizon = -Math.Sqrt(1 - ratio * ratio);
-            return Mathf.SmoothStep(0f, 1f, (float)((elevationSin - geometricHorizon) / Math.Max(discSin, 1e-6)));
+            double horizon = -Math.Sqrt(Math.Max(0, 1 - ratio * ratio));
+            double half = Math.Asin(Math.Min(1, Math.Max(discSin, 1e-10)));
+            // |sin(a) - sin(b)| <= |a-b|. Only resolve the narrow partial band.
+            if (elevationSin >= horizon + half) return 1;
+            if (elevationSin <= horizon - half) return 0;
+            return DiscVisibility(Math.Acos(Math.Max(-1, Math.Min(1, -elevationSin))), half, Math.Asin(ratio));
         }
 
         public static float DiscVisibility(double separation, double starRadius, double bodyRadius)
@@ -231,6 +252,11 @@ namespace ReAtmo.RenderCore
             float facing = Mathf.Max(0.2f, Vector3.Dot(cam.transform.forward, view.Direction));
             float radius = Mathf.Max(0.75f / cam.pixelHeight,
                 0.5f * Mathf.Tan(view.AngularRadius) * cam.projectionMatrix.m11 / facing);
+            bool resolve = controls.ResolveDisc && radius * cam.pixelHeight >= 2;
+            int limbs = resolve && view.EyeDepth <= 0 && view.LimbCount <= view.Limbs.Length ? view.LimbCount : 0;
+            props.SetVector("_RL_Disc", new Vector4(limbs, resolve ? 1 : 0,
+                0.5f / (radius * Mathf.Max(1, cam.pixelHeight)), view.EyeDepth <= 0 ? 1 : 0));
+            if (limbs > 0) props.SetVectorArray("_RL_Limbs", view.Limbs);
             var tint = view.Style.Color;
             props.SetVector("_RL_Source", new Vector4(ndc.x, ndc.y, radius, cam.aspect));
             props.SetVector("_RL_Ray", new Vector4(view.Direction.x, view.Direction.y, view.Direction.z, view.EyeDepth));

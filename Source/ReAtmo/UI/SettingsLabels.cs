@@ -300,6 +300,8 @@ namespace ReAtmo.UI
                 "Stoßwellen in Wolken", "Ondes de choc dans les nuages", "Ondas de choque en las nubes", "Ondas de choque nas nuvens", "Onde d’urto nelle nuvole"),
             ["set_environment_blastRefraction"] = Text("Blast wave refraction", "爆炸冲击波折射", "爆炸衝擊波折射", "Преломление на взрывной волне", "爆風による屈折",
                 "Lichtbrechung an Druckwellen", "Réfraction des ondes de souffle", "Refracción de la onda expansiva", "Refração da onda de explosão", "Rifrazione dell’onda d’urto da esplosione"),
+            ["set_sunflare_discDetail"] = Text("Resolved stellar discs", "恒星圆面与遮挡细节", "恆星圓面與遮擋細節", "Детали диска звезды", "恒星面と遮蔽の詳細",
+                "Details der Sternscheibe", "Détails du disque stellaire", "Detalle del disco estelar", "Detalhes do disco estelar", "Dettagli del disco stellare"),
             ["set_environment_fogBow"] = Text("Fog bows", "雾虹", "霧虹", "Туманные радуги", "白虹",
                 "Nebelbögen", "Arcs de brouillard", "Arcos de niebla", "Arcos de neblina", "Archi di nebbia"),
             ["set_environment_explosions"] = Text("Volumetric explosions", "体积爆炸效果", "體積爆炸效果", "Объёмные взрывы", "立体的な爆発エフェクト",

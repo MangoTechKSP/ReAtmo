@@ -113,6 +113,80 @@ namespace ReAtmo.EditorTools
                 double half = Frame("sun-half") - Frame("half-shield-only",false);
                 Check(half/star > .38 && half/star < .62, "Depth samples unbalanced at a half-disc");
                 shield.transform.position = centre;
+                // Resolve the photosphere separately from sensor glare. In a
+                // partial eclipse the exposed surface must retain its radiance.
+                var original = source.Style;
+                source.Style = new SunFlareStyle { Glow=0, Rays=0, Ghosts=0, Halo=0, Streak=0, SpikeIntensity=0 };
+                controls.ResolveDisc = true;
+                source.AngularRadius = .047f;
+                source.Brightness = .36f;
+                Aim(.5f,.5f,0);
+                shield.SetActive(false);
+                float Pixel(int x, int y) => read.GetPixel(w/2+x,h/2+y).r;
+                double unobscured = Frame("disc-full");
+                float centreLight=Pixel(0,0), offAxis=Pixel(-11,0);
+                Check(centreLight>offAxis && offAxis>Pixel(-21,0),"Missing stellar limb darkening");
+                shield.SetActive(true);
+                shield.transform.position=new Vector3(2.5f,0,8);
+                double terrain=Frame("disc-horizon");
+                Check(terrain/unobscured>.47 && terrain/unobscured<.53 &&
+                    Pixel(11,0)<.001f && Mathf.Abs(Pixel(-11,0)-offAxis)<.002f, "Terrain did not clip the disc");
+                shield.SetActive(false);
+                source.AddLimb(Vector2.down,1000000,1000000);
+                source.Visibility=.5f;
+                double horizon=Frame("disc-sunset");
+                Check(horizon/unobscured>.47 && horizon/unobscured<.53 &&
+                    Pixel(0,-11)<.001f && Pixel(0,11)>.1f, "Planet horizon orientation or precision");
+                source.ResetLimbs();
+                source.AddLimb(Vector2.right,0,.64);
+                source.Visibility=1-.64f*.64f;
+                double annular=Frame("disc-annular");
+                Check(Pixel(0,0)<.001f && Pixel(20,0)>.1f && annular<unobscured*.65,"Annular eclipse geometry");
+                source.ResetLimbs();
+                source.AddLimb(Vector2.left,.52,.32);
+                source.AddLimb(Vector2.right,.52,.32);
+                source.Visibility=1-2*.32f*.32f;
+                Frame("disc-double");
+                Check(Pixel(-13,0)<.001f && Pixel(13,0)<.001f &&
+                    Mathf.Abs(Pixel(0,0)-centreLight)<.002f,"Dual occultation");
+                source.ResetLimbs();
+                for (int j=0;j<9;j++) source.AddLimb(Vector2.right,0,.5);
+                source.Visibility=.75f;
+                Check(Math.Abs(Frame("disc-overflow")/unobscured-.75)<.002, "Mask overflow must preserve integrated flux");
+                source.ResetLimbs();
+                // Partial transit through an off-axis sun. A blocker entering
+                // from the right moves to the left and exposes the right limb.
+                source.AngularRadius=.055f;
+                Aim(.67f,.63f,0);
+                double initialEnergy=0, previousEnergy=double.PositiveInfinity;
+                for (int j=0;j<=10;j++)
+                {
+                    double x=(5-j)*.4;
+                    source.ResetLimbs();
+                    source.AddLimb(x>=0 ? Vector2.right : Vector2.left, Math.Abs(x), .86);
+                    source.Visibility=SunFlarePass.DiscVisibility(Math.Abs(x),1,.86);
+                    double current=Frame("transit-"+j.ToString("00"));
+                    if (j==0) initialEnergy=current;
+                    if (j<=5) Check(current<previousEnergy, "Ingress brightened unexpectedly");
+                    else Check(current>previousEnergy, "Egress dimmed unexpectedly");
+                    previousEnergy=current;
+                }
+                Check(Math.Abs(previousEnergy/initialEnergy-1)<.001, "Transit left a stale limb");
+                source.ResetLimbs();
+                double last=0;
+                for(int k=-24;k<=24;k++)
+                {
+                    double elevation=k*.001;
+                    float light=SunFlarePass.LocalSunlight(600,600,elevation,.019);
+                    Check(light>=last && (k!=0 || Math.Abs(light-.5)<.004), "Solar horizon continuity");
+                    last=light;
+                }
+                source.Style=original;
+                controls.ResolveDisc=false;
+                source.AngularRadius=.013f;
+                source.Visibility=1;
+                shield.transform.position=centre;
+                shield.SetActive(true);
                 source.Style.Color = new Color(.22f,.6f,1);
                 source.Style.Size = .34f;
                 source.Brightness = .43f;

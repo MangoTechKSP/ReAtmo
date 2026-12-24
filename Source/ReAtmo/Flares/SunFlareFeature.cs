@@ -65,7 +65,7 @@ namespace ReAtmo.Flares
         private FloatSetting gain;
         private IntSetting taps;
         private ChoiceSetting reflections;
-        private BoolSetting diffraction, fineRings, irisHalo, sensorBloom, clouds, exhaustFlare, lightFlare;
+        private BoolSetting discDetail, diffraction, fineRings, irisHalo, sensorBloom, clouds, exhaustFlare, lightFlare;
         private readonly VesselLightFlares lamps = new VesselLightFlares();
         private Material lens, flatClouds, volumetricClouds;
         private readonly SunFlareView emitter = new SunFlareView();
@@ -83,6 +83,7 @@ namespace ReAtmo.Flares
             gain = builder.Float("intensity", 1, 0.1f, 2.5f);
             taps = builder.Int("depthTaps", 12, 1, 16, 4, 8, 12, 16);
             reflections = builder.Choice("ghosts", new[] { "opt_ghosts_off", "opt_ghosts_few", "opt_ghosts_all" }, 2, 0, 1, 2, 2);
+            discDetail = builder.Bool("discDetail", true, false, true, true, true);
             diffraction = builder.Bool("spikes", true);
             fineRings = builder.Bool("rays", true, false, true, true, true);
             irisHalo = builder.Bool("halo", true, false, true, true, true);
@@ -139,7 +140,7 @@ namespace ReAtmo.Flares
             var controls = new FlareSettings
             {
                 Intensity = gain.Value, GhostCount = reflections.Value * 4, Spikes = diffraction.Value,
-                Rays = fineRings.Value, Halo = irisHalo.Value, Streak = sensorBloom.Value,
+                ResolveDisc = discDetail.Value, Rays = fineRings.Value, Halo = irisHalo.Value, Streak = sensorBloom.Value,
                 DepthTaps = Mathf.Max(1, Mathf.RoundToInt(taps.Value * settings.WorkScale)), HdrGain = 1
             };
             CommandBuffer buffer = null;
@@ -164,6 +165,7 @@ namespace ReAtmo.Flares
                     emitter, camera, settings, controls, screen, edge);
             }
 
+            emitter.ResetLimbs();
             emitter.UseDepth = menu || local;
             emitter.EyeDepth = 0;
             emitter.SourceDistance = 0;
@@ -179,7 +181,7 @@ namespace ReAtmo.Flares
                 foreach (var planet in planets)
                 {
                     Vector3 direction = planet.AtmosphereFrame.MultiplyVector(emitter.Direction).normalized;
-                    emitter.Visibility *= Occlusion(-planet.CameraPosKm, direction, planet.RadiusKm, emitter.AngularRadius);
+                    emitter.Visibility *= Occlusion(-planet.CameraPosKm, direction, planet.RadiusKm, emitter.AngularRadius, camera, planet.AtmosphereFrame);
                 }
                 Submit(screen, edge);
                 return;
@@ -205,7 +207,8 @@ namespace ReAtmo.Flares
                 if (!OnScreen(out Vector2 screen, out float edge)) continue;
                 double baseline = home == null || sunBody == null ? distance : (home.position - sunBody.position).magnitude;
                 emitter.Brightness = Mathf.Clamp((float)Math.Pow(Math.Max(1, baseline) / distance, 2 * profile.DistanceFalloff), 0.015f, 8);
-                emitter.Visibility = StarVisibility(position, direction, distance, emitter.AngularRadius, i);
+                emitter.ResetLimbs();
+                emitter.Visibility = StarVisibility(position, direction, distance, emitter.AngularRadius, i, camera);
                 Submit(screen, edge);
             }
 
@@ -234,7 +237,7 @@ namespace ReAtmo.Flares
             }
         }
 
-        private static float StarVisibility(Vector3d position, Vector3d direction, double distance, double lightRadius, int star)
+        private float StarVisibility(Vector3d position, Vector3d direction, double distance, double lightRadius, int star, Camera camera)
         {
             var bodies = BodyRegistry.All;
             float clear = 1;
@@ -245,7 +248,7 @@ namespace ReAtmo.Flares
                 if (n == star || bodies[n].Body == null) continue;
                 Vector3d rel = bodies[n].Body.position - position;
                 if (rel.sqrMagnitude >= distance * distance) continue;
-                float candidate = Occlusion(rel, direction, bodies[n].Radius, lightRadius);
+                float candidate = Occlusion(rel, direction, bodies[n].Radius, lightRadius, camera, Matrix4x4.identity);
                 if (candidate >= 1) continue;
                 if (candidate <= 0) return 0;
                 if (candidate < clear) clear = candidate;
@@ -261,21 +264,34 @@ namespace ReAtmo.Flares
             return eclipse == null ? clear : eclipse.Visible(clear);
         }
 
-        private static float Occlusion(Vector3d center, Vector3d towardLight, double radius, double lightRadius)
+        private float Occlusion(Vector3d center, Vector3d towardLight, double radius, double lightRadius, Camera camera, Matrix4x4 frame)
         {
             double ahead = Vector3d.Dot(center, towardLight);
-            if (ahead <= 0) return 1;
             double distance = center.magnitude;
-            if (distance <= radius) return 0;
+            // At ground level the centre of the planet can be just behind
+            // the eye while its limb still cuts the lower half of the sun.
+            if (ahead < -distance * lightRadius) return 1;
+            if (!(distance > 0) || !(radius > 0)) return 1;
             Vector3d cross = Vector3d.Cross(center, towardLight);
             double across2 = cross.sqrMagnitude;
-            double sine = radius / distance;
+            double sine = Math.Min(1, radius / distance);
             // Overlapping discs require sin(separation) <= sin(body angle) + light angle.
             // Compare squared lengths, allowing for roundoff and the minimum light radius.
             double limit = sine + lightRadius + 1e-8;
             if (across2 > limit * limit * (across2 + ahead * ahead)) return 1;
             double angle = Math.Atan2(Math.Sqrt(across2), ahead);
-            return SunFlarePass.DiscVisibility(angle, lightRadius, Math.Asin(sine));
+            double angular = Math.Asin(sine);
+            float visibility = SunFlarePass.DiscVisibility(angle, lightRadius, angular);
+            if (discDetail.Value && visibility > 0 && visibility < 1)
+            {
+                Vector3 axis = towardLight;
+                Vector3 tangent = Vector3d.Cross(towardLight, cross).normalized;
+                Vector3 right = Vector3.Cross(frame.MultiplyVector(camera.transform.up), axis).normalized;
+                Vector3 up = Vector3.Cross(axis, right);
+                Vector2 plane = new Vector2(Vector3.Dot(tangent, right), Vector3.Dot(tangent, up));
+                emitter.AddLimb(plane.normalized, angle / lightRadius, angular / lightRadius);
+            }
+            return visibility;
         }
     }
 }
