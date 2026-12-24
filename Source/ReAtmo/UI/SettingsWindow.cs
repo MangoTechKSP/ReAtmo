@@ -44,7 +44,7 @@ namespace ReAtmo.UI
         private int tab;
         private bool tunnelPage;
         private string featureFilter = "";
-        private string featureQuery = "";
+        private readonly FeatureQuery featureQuery = new FeatureQuery();
         private bool filterFocused;
         private Vector2 scroll;
         private bool uiHidden;
@@ -310,15 +310,8 @@ namespace ReAtmo.UI
         {
             Event e = Event.current;
             // Every event using this layout must draw the same controls.
-            if (e.type == EventType.Layout)
-            {
-                string query = featureFilter.Trim();
-                if (query != featureQuery)
-                {
-                    featureQuery = query;
-                    scroll = Vector2.zero;
-                }
-            }
+            if (e.type == EventType.Layout && featureQuery.Set(featureFilter))
+                scroll = Vector2.zero;
             if (GUI.GetNameOfFocusedControl() == FeatureFilterControl &&
                 e.type == EventType.KeyDown && e.keyCode == KeyCode.Escape)
             {
@@ -347,31 +340,58 @@ namespace ReAtmo.UI
             tunnelPage = shown;
         }
 
-        private static bool FeatureMatches(string label, string query)
+        private sealed class FeatureQuery
         {
-            return CultureInfo.InvariantCulture.CompareInfo.IndexOf(label, query,
-                CompareOptions.IgnoreCase | CompareOptions.IgnoreNonSpace) >= 0;
+            private string text = "";
+            private string[] terms = System.Array.Empty<string>();
+            private readonly Dictionary<string, bool> matches = new Dictionary<string, bool>();
+
+            public bool Active => terms.Length != 0;
+
+            public bool Set(string input)
+            {
+                string query = input.Trim();
+                if (query == text) return false;
+                text = query;
+                terms = query.Split((char[])null, System.StringSplitOptions.RemoveEmptyEntries);
+                matches.Clear();
+                return true;
+            }
+
+            public bool Matches(string label)
+            {
+                if (matches.TryGetValue(label, out bool match)) return match;
+                var compare = CultureInfo.InvariantCulture.CompareInfo;
+                match = true;
+                foreach (string word in terms)
+                    if (compare.IndexOf(label, word, CompareOptions.IgnoreCase | CompareOptions.IgnoreNonSpace) < 0)
+                    {
+                        match = false;
+                        break;
+                    }
+                matches[label] = match;
+                return match;
+            }
         }
 
         private void DrawFeatures()
         {
-            string query = featureQuery;
-            bool filtering = query.Length != 0;
+            bool filtering = featureQuery.Active;
             bool any = false, showTunnel = false;
             foreach (SettingsGroup group in SettingsRegistry.Groups)
             {
                 if (group.Id == "core") continue;
                 string title = Loc.T(group.TitleKey);
-                bool wholeGroup = !filtering || FeatureMatches(title, query);
+                bool wholeGroup = !filtering || featureQuery.Matches(title);
                 bool environment = group.Id == "environment";
                 bool tunnel = environment && (wholeGroup ||
-                    FeatureMatches(Loc.T("tunnel_open"), query) || FeatureMatches(Loc.T("tunnel_close"), query));
+                    featureQuery.Matches(Loc.T("tunnel_open")) || featureQuery.Matches(Loc.T("tunnel_close")));
                 bool header = wholeGroup || tunnel;
                 if (header) GUILayout.Label(title, headerStyle);
 
                 foreach (SettingDef def in group.Items)
                 {
-                    if (!wholeGroup && !FeatureMatches(Loc.T(def.TitleKey), query)) continue;
+                    if (!wholeGroup && !featureQuery.Matches(Loc.T(def.TitleKey))) continue;
                     if (!header)
                     {
                         GUILayout.Label(title, headerStyle);
