@@ -149,6 +149,41 @@ namespace ReAtmo.EditorTools
                     }
                 if (wetCells == 0) throw new Exception("Expected native storm precipitation");
                 System.IO.File.WriteAllBytes(System.IO.Path.Combine(output, "storm-readback-weather.png"), pixels.EncodeToPNG());
+                // At 60 degrees north on Earth the seasonal term should change the
+                // precipitation phase, even with the same local thermometer.
+                field.Clear();
+                view.Name = "Earth";
+                view.RadiusKm = 6371;
+                view.Medium = new AtmosphereMedium { GroundRadius = view.RadiusKm, Height = 125 };
+                view.CameraPosKm = new Vector3(0.5f, 0.8660254f, 0) * (view.RadiusKm + 1.7f);
+                layer.Flat.ShellRadiusM = (view.RadiusKm + layer.Flat.AltitudeKm) * 1000f;
+                layer.Release();
+                VolumeCloudPass.EnsureCoverage(volume, layer, view.Time, 512);
+                view.GroundKelvin = 300;
+                int Accumulated(bool winter, bool checkSnow)
+                {
+                    view.Season = new Vector4(winter ? -0.398f : 0.398f, 1, 1.7f, 0);
+                    view.Time += 60;
+                    commands.Clear();
+                    field.Bake(commands, atmosphere, view);
+                    Graphics.ExecuteCommandBuffer(commands);
+                    if (SystemInfo.supportsAsyncGPUReadback) AsyncGPUReadback.WaitAllRequests();
+                    Graphics.Blit(view.RainMap, chart);
+                    RenderTexture.active = chart;
+                    pixels.ReadPixels(new Rect(0, 0, StormField.Side, StormField.Side), 0, 0, false);
+                    var data = pixels.GetRawTextureData<Color32>();
+                    int count = 0;
+                    for (int i = 0; i < data.Length; i++)
+                        if ((checkSnow ? data[i].b : data[i].g) > 2) count++;
+                    return count;
+                }
+                Accumulated(false, false); // The first bake only initializes the chart.
+                int summerWater = Accumulated(false, false);
+                int summerSnow = Accumulated(false, true);
+                int winterSnow = Accumulated(true, true);
+                Debug.Log($"[ReAtmoTest] seasonal storm summer water={summerWater}, summer snow={summerSnow}, winter snow={winterSnow}");
+                if (summerWater == 0 || summerSnow != 0 || winterSnow == 0)
+                    throw new Exception("Missing seasonal rain or snow accumulation");
                 Debug.Log($"[ReAtmoTest] native storm bake field matched {(StormField.Side - 2) * (StormField.Side - 2)} cells, wet={wetCells}");
             }
             finally
