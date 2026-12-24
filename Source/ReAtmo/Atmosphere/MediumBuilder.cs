@@ -82,10 +82,14 @@ namespace ReAtmo.Atmosphere
             v.x >= 0 && v.y >= 0 && v.z >= 0 && v.sqrMagnitude < float.PositiveInfinity;
 
         public static double LengthOr(ConfigNode node, string key, double fallbackM, double radiusM, double atmosphereHeightM)
+            => LengthOr(node, key, fallbackM, radiusM, atmosphereHeightM, false);
+
+        internal static double LengthOr(ConfigNode node, string key, double fallbackM, double radiusM, double atmosphereHeightM, bool allowZero)
         {
             Length l;
             if (node != null && Length.TryParse(node.GetValue(key), out l))
             {
+                if (allowZero && l.Value == 0) return 0;
                 double v = l.ToMeters(radiusM, atmosphereHeightM);
                 // Cloud radii use float metres and optical scales use float km.
                 const double minNormalKm = 1.17549435e-38;
