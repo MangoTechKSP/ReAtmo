@@ -63,7 +63,7 @@ The DLL has fallback atmosphere profiles for Venus, Earth, Mars, Jupiter, Saturn
 
 Funnel clouds on Kerbin, Laythe, and compatible wet worlds require a recent storm chart, warm lowlands, and clearance below the cloud base. Typed liquid clouds supply a strong-rain signal. The Default Kerbin and Laythe profiles use localized rain and cloud-depth peaks together with modeled wind-speed changes between 10 m and 1 km above ground. On OpenGL Core without asynchronous readback, **OpenGL storm feedback (audio and grip)** supplies the CPU chart when enabled.
 
-**Render budget (%)** defaults to 100 and can be reduced to 50. It scales view and light sampling, reflection buffers, short-wave FFT updates and precipitation draw counts. Actual GPU occupancy also depends on the hardware, the frame rate and rendering outside ReAtmo.
+**Render budget (%)** defaults to 100 and can be reduced to 50. It scales view and light sampling, cloud shadows and shaft maps, reflection buffers, short-wave FFT updates and precipitation draw counts. At 50%, ground shadows take four samples per ray and the shaft map uses 8–20 samples per ray. The main cloud pass keeps the weather detail visible at the current camera distance. Actual GPU occupancy also depends on the hardware, the frame rate and rendering outside ReAtmo.
 
 The Overview shows the latest 3D cloud resolution and march settings while the local cloud renderer is active. The FPS target and whole-frame measurement appear when adaptive cloud feedback has a current sample.
 

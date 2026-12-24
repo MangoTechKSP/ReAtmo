@@ -419,7 +419,11 @@ Shader "ReAtmo/Clouds/Volume"
                     float footprint = t * _RA_March.z;
                     // Keep density filtering continuous across the wake bound.
                     // Local substeps resolve the displacement without resampling finer noise.
-                    float2 fade = NoiseVisibility(max(footprint, spacing * 0.46));
+                    // Coarsen the integration intervals under a manual work
+                    // limit without mip-filtering the weather a second time.
+                    // The projected footprint remains the anti-aliasing floor.
+                    float filterSpacing = spacing * _RV_Step.w;
+                    float2 fade = NoiseVisibility(max(footprint, filterSpacing * 0.46));
 
                     float3 relative = ray.dir * t;
                     float2 wake=0;
@@ -430,7 +434,7 @@ Shader "ReAtmo/Clouds/Volume"
                         p+=mul(toLayer,shift);
                         r=length(p);
                     }
-                    float density = Density(p, r, max(footprint, 0.44 * spacing), fade, detailed && fade.y > 0.0, max(footprint, spacing * 0.082), dt, dirL);
+                    float density = Density(p, r, max(footprint, 0.44 * filterSpacing), fade, detailed && fade.y > 0.0, max(footprint, filterSpacing * 0.082), dt, dirL);
                     if(wake.x+wake.y>0)
                     {
                         density *= (1-0.985*wake.x)*(1+0.81*wake.y);
@@ -718,7 +722,8 @@ Shader "ReAtmo/Clouds/Volume"
                 if (!RaySphere(p, _RA_SunDir.xyz, _RV_Shell.y, a, exit)) return 1.0;
                 float3 start = mul((float3x3)_RV_WorldToLayer, p + entry * _RA_SunDir.xyz);
                 float3 sun = mul((float3x3)_RV_WorldToLayer, _RA_SunDir.xyz);
-                int taps = (int)clamp(ceil((exit - entry) * _RV_Noise.x * 32.0), 16.0, 40.0);
+                float fullTaps = clamp(ceil((exit - entry) * _RV_Noise.x * 32.0), 16.0, 40.0);
+                int taps = (int)max(8.0, floor(fullTaps * _RV_Step.w + 0.5));
                 float dt = (exit - entry) / taps;
                 float depth = 0;
                 UNITY_LOOP for (int k = 0; k < taps; k++)

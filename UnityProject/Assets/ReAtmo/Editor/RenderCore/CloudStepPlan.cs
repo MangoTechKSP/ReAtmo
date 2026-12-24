@@ -12,6 +12,19 @@ namespace ReAtmo.RenderCore
         public const int MinSteps = 16;
         public const int MaxSteps = 8192;
 
+        // Record the adaptive step count before manual scaling, so a single
+        // slider tick cannot halve both axes of the shaft map.
+        public static void ApplyWork(ref VolumeSettings settings, PassSettings pass)
+        {
+            float work = pass.WorkScale;
+            if (work >= 1f) return;
+            settings.UnscaledSteps = settings.Steps;
+            settings.Steps = Mathf.Max(MinSteps, Mathf.RoundToInt(settings.Steps * work));
+            int limit = Mathf.RoundToInt(Mathf.Lerp(2f, 8f, work * 2f - 1f));
+            settings.LightSteps = Mathf.Clamp(Mathf.RoundToInt(settings.LightSteps * work), 1, limit);
+            settings.StepLength = (settings.StepLength >= 0.5f ? settings.StepLength : 12f) / work;
+        }
+
         public static float OrbitalVolumeWeight(float altitudeKm, float atmosphereKm)
         {
             float unit = Mathf.Max(12f, atmosphereKm);
