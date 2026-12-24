@@ -77,7 +77,9 @@ The Overview shows the latest 3D cloud resolution and march settings while the l
 
 **Blast wave refraction** and **Shock waves in clouds** have separate switches. The lens and clouds each follow the strongest relevant blast. Cloud response requires vessel interaction and an active 3D cloud layer. The front compresses and thins existing cloud droplets. It creates no cloud in clear air.
 
-**Reflected celestial light** reacts to the phase, size and altitude of the dominant nearby reflector. It illuminates clouds and creates a moving reflection on water. Moonlight shadows can be enabled separately. The solar and nozzle flares use an aperture response, lens-surface reflections and sensor bloom. Terrain, nearby parts and cloud transmittance control the light reaching the lens.
+**Reflected celestial light** reacts to the phase, size and altitude of the dominant nearby reflector. It illuminates clouds and creates a moving reflection on water. Moonlight shadows can be enabled separately.
+
+**SunFlare, PlumeFlare and LightFlare** share a lens model with six optical surfaces, wavelength-dependent coatings and a polygonal aperture. The model traces eight pairs of internal reflections once at startup. Terrain, nearby parts and cloud transmission control the sensor response. A lamp in front of a cloud remains visible. The engine and exterior light switches work independently under the lens settings. The renderer selects up to two groups of each kind on the active craft, or one of each below 80% workload. It follows nozzle transforms and spotlight cones and skips underwater, map and internal views for local sources.
 
 **Volumetric booster smoke** follows the wind at each nozzle and shares cloud depth with the atmosphere compositor. **Aircraft contrails** require an air-breathing engine in a cold, sufficiently humid, oxygenated atmosphere. A model of local humidity controls ice persistence. [NASA contrail formation and persistence](https://ntrs.nasa.gov/api/citations/20230014633/downloads/NASA-TM-202300014633.pdf)
 

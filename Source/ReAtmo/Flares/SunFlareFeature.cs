@@ -65,11 +65,13 @@ namespace ReAtmo.Flares
         private FloatSetting gain;
         private IntSetting taps;
         private ChoiceSetting reflections;
-        private BoolSetting diffraction, fineRings, irisHalo, sensorBloom, clouds, exhaustFlare;
+        private BoolSetting diffraction, fineRings, irisHalo, sensorBloom, clouds, exhaustFlare, lightFlare;
+        private readonly VesselLightFlares lamps = new VesselLightFlares();
         private Material lens, flatClouds, volumetricClouds;
         private readonly SunFlareView emitter = new SunFlareView();
         internal bool CanReplaceFlare => IsRunning && lens != null;
         internal bool NeedsEngineSnapshot => CanReplaceFlare && exhaustFlare.Value && ReAtmoScene.LocalPassActive;
+        private readonly PlumeFlares plumes = new PlumeFlares();
         private readonly SunFlareStyle nozzleLens = new SunFlareStyle
         {
             Color = new Color(1, 0.64f, 0.39f), Glow = 0.82f, Size = 0.48f,
@@ -87,6 +89,7 @@ namespace ReAtmo.Flares
             sensorBloom = builder.Bool("streak", true, false, false, true, true);
             clouds = builder.Bool("cloudOcclusion", true, false, true, true, true);
             exhaustFlare = builder.Bool("exhaustFlare", true, false, true, true, true);
+            lightFlare = builder.Bool("lightFlare", true, false, true, true, true);
         }
 
         public override void Create()
@@ -104,6 +107,7 @@ namespace ReAtmo.Flares
             UnityEngine.Object.Destroy(volumetricClouds);
             lens = flatClouds = volumetricClouds = null;
             emitter.Clouds.Clear();
+            lamps.Clear();
             SunFlareStyles.Clear();
         }
 
@@ -150,9 +154,10 @@ namespace ReAtmo.Flares
                 if (emitter.Visibility < 0.0001f) return;
                 emitter.Air = atmosphere?.IsRunning == true ? SunFlarePass.FindAir(planets, emitter.Direction) : null;
                 emitter.Clouds.Clear();
-                if (clouds.Value && emitter.EyeDepth <= 0)
+                if (clouds.Value)
                     foreach (PlanetView planet in planets)
-                        if (planet.SunOccluders.Count > 0 || planet.Volumes.Count > 0) emitter.Clouds.Add(planet);
+                        if (SunFlarePass.CloudsInRange(planet, emitter.Direction, emitter.SourceDistance))
+                            emitter.Clouds.Add(planet);
                 if (emitter.UseDepth) context.RequireDepth();
                 if (buffer == null) buffer = context.CameraBuffer(InjectionPoint.AfterTransparent, settings);
                 SunFlarePass.DrawProjected(buffer, lens, flatClouds, volumetricClouds,
@@ -204,20 +209,29 @@ namespace ReAtmo.Flares
                 Submit(screen, edge);
             }
 
-            if (!local || !exhaustFlare.Value) return;
-            var engine = FeatureRegistry.Get<EnvironmentFeature>()?.ActiveEngines;
-            if (engine == null || engine.Owner == null || engine.Thrust < 2) return;
-            Vector3d offset = engine.Owner.GetWorldPos3D() - position + (Vector3d)(engine.Nozzle + engine.Direction * 1.1f);
-            float length = (float)offset.magnitude;
-            if (length < 0.8f || length > 5000) return;
-            emitter.Style = nozzleLens;
-            emitter.Direction = offset / length;
-            emitter.EyeDepth = Vector3.Dot(offset, camera.transform.forward);
-            emitter.SourceDistance = length;
-            emitter.AngularRadius = Mathf.Clamp(Mathf.Sqrt(engine.Thrust) * 0.036f / length, 0.0005f, 0.05f);
-            emitter.Brightness = Mathf.Clamp01(engine.Thrust / (engine.Thrust + length * length * 0.06f)) * 0.72f;
-            emitter.Visibility = Mathf.SmoothStep(0.08f, 1f, Mathf.Clamp01(0.52f - 0.6f * Vector3.Dot(engine.Direction, emitter.Direction)));
-            if (OnScreen(out Vector2 nozzleScreen, out float nozzleEdge)) Submit(nozzleScreen, nozzleEdge);
+            if (!local) return;
+            if (exhaustFlare.Value) SubmitNozzle();
+            if (lightFlare.Value)
+            {
+                int count = lamps.Collect(context.Frame, settings.WorkScale);
+                for (int i = 0; i < count; i++)
+                {
+                    lamps.SetSource(i, emitter, out Vector2 lampScreen, out float lampEdge);
+                    Submit(lampScreen, lampEdge);
+                }
+            }
+            else lamps.Clear();
+
+            void SubmitNozzle()
+            {
+                var engine = FeatureRegistry.Get<EnvironmentFeature>()?.ActiveEngines;
+                int count = plumes.Collect(engine, context.Frame, settings.WorkScale);
+                for (int i = 0; i < count; i++)
+                {
+                    plumes.SetSource(i, nozzleLens, emitter, out Vector2 screen, out float edge);
+                    Submit(screen, edge);
+                }
+            }
         }
 
         private static float StarVisibility(Vector3d position, Vector3d direction, double distance, double lightRadius, int star)

@@ -260,7 +260,7 @@ namespace ReAtmo.RenderCore
         }
 
         public static void DrawCloudOcclusion(CommandBuffer cb, Material material, Material volume, PlanetView pv, Camera cam, PassSettings s,
-            Vector3 starDirection, float starAngularRadius)
+            Vector3 starDirection, float starAngularRadius, float rangeKm = 0)
         {
             // Prepare lazily: all layers can be filtered out. Both passes use the same
             // star and planet, with separate _RV_ and _RC_ layer properties.
@@ -269,6 +269,7 @@ namespace ReAtmo.RenderCore
             {
                 if (prepared) return;
                 FillCommon(pv, cam, s);
+                block.SetFloat("_RS_RangeKm", rangeKm);
                 block.SetVector(ShaderIds.StarDir, new Vector4(starDirection.x, starDirection.y, starDirection.z, starAngularRadius));
                 prepared = true;
             }

@@ -284,6 +284,7 @@ Shader "ReAtmo/Clouds/Flat"
             #pragma vertex FullscreenVert
             #pragma fragment FragOcclusion
 
+            float _RS_RangeKm;
             float4 _RS_Dir;     // xyz direction from the camera to the star, w its angular radius
 
             float4 FragOcclusion(FullscreenVaryings i) : SV_Target
@@ -313,7 +314,7 @@ Shader "ReAtmo/Clouds/Flat"
                     float tc = ro < rc ? c1 : c0;
                     float g0, g1;
                     bool ground = RaySphere(o, dir, rg, g0, g1) && g0 > 0.0;
-                    if (tc > 0.0 && (!ground || tc < g0))
+                    if (tc > 0.0 && (!ground || tc < g0) && (_RS_RangeKm <= 0 || tc < _RS_RangeKm))
                     {
                         float3 n = normalize(o + dir * tc);
                         float cosView = abs(dot(n, dir));
