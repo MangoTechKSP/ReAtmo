@@ -90,6 +90,8 @@ namespace ReAtmo
                         if (propellant.name == "IntakeAir") fuel = 2;
                         else if (fuel == 0 && propellant.name == "SolidFuel") fuel = 1;
                     }
+                bool needsTrailKey = fuel != 0;
+                int trailKey = 0;
                 for(int i=0;i<ports.Count;i++)
                 {
                     Transform port=ports[i];
@@ -107,7 +109,13 @@ namespace ReAtmo
                     if(Count>=Jets.Length) continue;
                     float h=altitude>=0 ? altitude+Vector3.Dot(origin,Up) : -1;
                     sources[Count]=engine.part;
-                    PortIds[Count] = unchecked(engine.GetInstanceID() * 397 ^ port.GetInstanceID());
+                    if (needsTrailKey)
+                    {
+                        trailKey = unchecked(engine.GetInstanceID() * 397);
+                        needsTrailKey = false;
+                    }
+                    // Only solid and air-breathing exhaust produce tracked trails.
+                    PortIds[Count] = fuel != 0 ? trailKey ^ port.GetInstanceID() : 0;
                     Fuels[Count] = fuel;
                     Jets[Count++]=new ExhaustJet(origin,axis,w,density,Up,h);
                 }
