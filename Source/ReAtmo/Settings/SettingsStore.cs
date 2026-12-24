@@ -93,7 +93,7 @@ namespace ReAtmo.Settings
         {
             string v;
             float r;
-            return values.TryGetValue(key, out v) && float.TryParse(v, NumberStyles.Float, CultureInfo.InvariantCulture, out r) ? r : fallback;
+            return values.TryGetValue(key, out v) && Config.ConfigNumber.Single(v, out r) ? r : fallback;
         }
 
         public static void SetBool(string key, bool value) { SetString(key, value ? "True" : "False"); }

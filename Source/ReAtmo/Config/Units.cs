@@ -2,6 +2,27 @@ using System.Globalization;
 
 namespace ReAtmo.Config
 {
+    // Mono accepts NaN and Infinity as numbers. Keep those sentinels and
+    // intermediate overflows out of settings, imported values and GPU data.
+    internal static class ConfigNumber
+    {
+        public static bool Single(string text, out float result)
+        {
+            if (float.TryParse(text, NumberStyles.Float, CultureInfo.InvariantCulture, out result)
+                && !float.IsNaN(result) && !float.IsInfinity(result)) return true;
+            result = 0;
+            return false;
+        }
+
+        public static bool Double(string text, out double result)
+        {
+            if (double.TryParse(text, NumberStyles.Float, CultureInfo.InvariantCulture, out result)
+                && !double.IsNaN(result) && !double.IsInfinity(result)) return true;
+            result = 0;
+            return false;
+        }
+    }
+
     public enum LengthUnit
     {
         Meters,
@@ -51,7 +72,7 @@ namespace ReAtmo.Config
             else if (s.EndsWith("H", System.StringComparison.OrdinalIgnoreCase)) { unit = LengthUnit.AtmosphereHeight; s = s.Substring(0, s.Length - 1); }
 
             double v;
-            if (!double.TryParse(s.Trim(), NumberStyles.Float, CultureInfo.InvariantCulture, out v)) return false;
+            if (!ConfigNumber.Double(s.Trim(), out v) || double.IsInfinity(v * scale)) return false;
             result = new Length(v * scale, unit);
             return true;
         }

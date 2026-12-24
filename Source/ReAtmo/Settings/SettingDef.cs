@@ -105,6 +105,7 @@ namespace ReAtmo.Settings
             get { return current; }
             set
             {
+                if (float.IsNaN(value) || float.IsInfinity(value)) return;
                 float v = Mathf.Clamp(value, Min, Max);
                 if (Mathf.Approximately(current, v)) return;
                 current = v;
