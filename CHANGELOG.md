@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.3.77
+
+- Advance the shallow-water patch once per simulation time across near and far cameras. Rebind the sampled waterline as each eye moves without uploading another texture.
+- Keep active swell, foam and short-lived ripples through paused map views. Drop stale wakes on a vessel or body change, a clock reversal, a large vessel jump or expiry.
+
 ## 1.3.76
 
 - Keep the longitudinal wind tunnel from treating sideslip as headwind. Skip grid work in pure crossflow and preserve lateral velocity through local jet wash and rotation.
