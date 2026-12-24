@@ -10,6 +10,7 @@
 
 #define RA_PI 3.14159265358979
 
+float4 _RA_SkyExposure; // sky gain, HDR gain, menu daylight, sine of apparent stellar radius
 float4 _RA_Radii;       // x ground radius, y top radius, z atmosphere depth, w kilometres per world unit of the camera
 float4 _RA_Rayleigh;    // rgb scattering per km at sea level, a 1 / scale height
 float4 _RA_MieScat;     // rgb scattering per km at sea level, a 1 / scale height
@@ -130,13 +131,20 @@ float3 TransmittanceToTop(float r, float mu)
     return tex2Dlod(_RA_TransLut, float4(TransmittanceUV(r, mu), 0.0, 0.0)).rgb;
 }
 
-// Fraction of the sun disc visible above the planet's limb from radius r (soft edge of half a degree).
+// Project a finite disc onto the local horizon. The derivative of solar
+// elevation in cosine space is rg/r at the limb. Use the default disc when
+// baking a view-independent scattering table with no observer data.
 float PlanetShadow(float r, float muSun)
 {
     float rg = _RA_Radii.x;
     float sinH = min(rg / max(r, rg), 1.0);
     float muHorizon = -sqrt(max(1.0 - sinH * sinH, 0.0));
-    return smoothstep(-0.0046, 0.0046, muSun - muHorizon);
+    float disc = _RA_SkyExposure.w > 0 ? _RA_SkyExposure.w : 0.00465;
+    float x = clamp((muSun - muHorizon) / max(1e-7, sinH * disc), -1.0, 1.0);
+    // Odd least-squares fit of circular segment area, constrained to both
+    // contacts. Maximum absolute error 0.00071 on a straight limb.
+    float s = x * x;
+    return saturate(0.5 + x * (0.63804865 + s * (-0.12318373 + s * (0.03388929 - 0.04875421 * s))));
 }
 
 // Diffuse cloud illumination fades over a short twilight band below the

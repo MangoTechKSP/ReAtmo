@@ -27,7 +27,6 @@ Shader "ReAtmo/Atmosphere/Composite"
         float4 _RE_East;
         float4x4 _RV_SkyFrame;
         float4 _RV_SkyIce;
-        float4 _RA_SkyExposure;
 
         // Optically thin ice: one shell intersection per deck. No extra
         // full-screen target, shadow march or history pair on Kerbin.
