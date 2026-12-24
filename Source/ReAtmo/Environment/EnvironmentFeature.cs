@@ -8,7 +8,7 @@ namespace ReAtmo
     internal sealed class EnvironmentFeature : RenderFeature
     {
         public override string Id => "environment";
-        BoolSetting wind, affectVessel,terrain,interaction,weather,snowCover,ripples,sound,waveForce;
+        BoolSetting wind, affectVessel,terrain,cloudClearance,interaction,weather,snowCover,ripples,sound,waveForce;
         readonly WeatherAudio audio=new WeatherAudio();
         ChoiceSetting mode,airflowPrecision,waterQuality,waterRange,waterResponse;
         readonly TerrainPatch patch=new TerrainPatch();
@@ -102,6 +102,7 @@ namespace ReAtmo
             mode=b.Choice("aeroMode",new[]{"opt_aero_low","opt_aero_grid","opt_aero_fluid"},0);
             airflowPrecision=b.Choice("airflowPrecision",new[]{"48 × 24","80 × 40","128 × 64"},1);
             terrain=b.Bool("terrain",true);
+            cloudClearance=b.Bool("cloudClearance",true);
             interaction=b.Bool("interaction",true);
             weather=b.Bool("weather",false);
             tornadoes=b.Bool("tornadoes",true);
@@ -175,7 +176,7 @@ namespace ReAtmo
             if(!run) wheels.Clear();
             else if(!wetGrip.Value || !weather.Value || !ReAtmoScene.LocalPassActive) wheels.ReleaseGrip();
             if(!run || previousMode!=mode.Value || !FlightGlobals.ready) ReleaseFlight();
-            if(!run || (!terrain.Value && !(haze.Value && basinFog.Value) && owner?.ocean!=true && !(weather.Value && snowCover.Value))) patch.Clear();
+            if(!run || (!terrain.Value && !cloudClearance.Value && !(haze.Value && basinFog.Value) && owner?.ocean!=true && !(weather.Value && snowCover.Value))) patch.Clear();
             if(!run || !ReAtmoScene.LocalPassActive || !ripples.Value) surface.Clear();
             audio.Trim(run && ReAtmoScene.LocalPassActive && weather.Value && sound.Value);
             if(!run || !ReAtmoScene.LocalPassActive)
@@ -749,7 +750,9 @@ namespace ReAtmo
             // Terrain can rise above the local weather cutoff in rescaled systems.
             bool fogPatch=basins && pv.RadiationFog>0;
             pv.TerrainShadows=terrain.Value && alt<=32;
-            if(alt<=32 && (fogPatch || pv.TerrainShadows || (localEffects && (drawOcean || (rainy && snowCover.Value)))))
+            pv.CloudClearance=cloudClearance.Value && alt<=32 && pv.UnitsToKm<=0.001f &&
+                a.VolumeLayers.Count>0 && FeatureRegistry.Get<Clouds.VolumeCloudFeature>()?.CanDraw==true;
+            if(alt<=32 && (fogPatch || pv.TerrainShadows || pv.CloudClearance || (localEffects && (drawOcean || (rainy && snowCover.Value)))))
             {
                 patch.Sample(pv,body,air);
                 if(fogPatch) patch.BindFog(pv);

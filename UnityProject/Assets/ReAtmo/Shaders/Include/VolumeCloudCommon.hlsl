@@ -10,7 +10,7 @@ float4 _RV_Noise;       // x 1 / shape repeat (per km), y 1 / detail repeat (per
 float4 _RV_March;       // x view steps, y light steps, z 1 = erode with detail noise, w farthest distance marched (km)
 float4 _RV_Step;        // xy near step and doubling distance (km), z shadow taps, w shaft work
 float4 _RV_Light;       // x sunlight gain, y skylight gain, z resolution divisor, w strength of the shadow on the ground
-float4 _RV_Offset;      // xyz drift of the noise, in repeats
+float4 _RV_Offset;      // xyz noise drift in repeats, w local cloud clearance ceiling (radius in km)
 float4 _RV_Tint;        // rgb
 float4 _RV_CovSize;     // xy coverage size and last mip, zw wisp and wave strengths
 float4x4 _RV_WorldToLayer;
@@ -158,6 +158,24 @@ float2 WakeAt(float3 position,out float3 shift)
 float2 TerrainUV(float3 rel)
 {
     return float2(dot(rel, _RV_East.xyz) + _RV_East.w, dot(rel, _RV_North.xyz) + _RV_North.w);
+}
+
+float CloudClearance(float r, float elevation)
+{
+    float margin = 0.035 + _RV_Relief.x * (0.5 / 255);
+    return smoothstep(margin, margin + 0.18, r - _RA_Radii.x - GroundHeight(elevation));
+}
+
+// Optical paths use the same survey as the view march. Layers entirely
+// above the highest peak skip both projection and the texture lookup.
+float ClearTerrainLightPath(float3 relative, float r)
+{
+    UNITY_BRANCH if (r >= _RV_Offset.w) return 1;
+    float2 uv = TerrainUV(relative);
+    float edge = TerrainEdge(uv);
+    UNITY_BRANCH if (edge >= 0.5) return 1;
+    float elevation = tex2Dlod(_RV_Terrain, float4(uv,0,0)).r;
+    return lerp(CloudClearance(r, elevation), 1.0, smoothstep(0.39,0.50,edge));
 }
 
 // G holds the height of the shadow cast by the local horizon, B the
@@ -713,7 +731,11 @@ float VolumeGroundShadow(PlanetRay ray, out float graded)
     UNITY_LOOP for (int k = 0; k < taps; k++)
     {
         float3 p = origin + sun * (span * (k + 0.5) * invTaps);
-        float sample = Density(p, length(p), footprint, float2(shape, 0.0), false, 0.0);
+        float radiusHere = length(p);
+        float sample = Density(p, radiusHere, footprint, float2(shape, 0.0), false, 0.0);
+        UNITY_BRANCH if (sample > 0 && radiusHere < _RV_Offset.w)
+            sample *= ClearTerrainLightPath(ray.dir * ray.surfaceT + _RA_SunDir.xyz *
+                (start + span * (k + 0.5) * invTaps), radiusHere);
         depth += sample;
         filled += sample > 0.02 ? 1.0 : 0.0;
     }

@@ -69,7 +69,7 @@ The Overview shows the latest 3D cloud resolution and march settings while the l
 
 **Vessel airflow grid** switches the fluid mode and wind-tunnel preview among 48 × 24, 80 × 40 and 128 × 64 cells. The default is 80 × 40. The two-dimensional D2Q9 solver consumes completed GPU snapshots. It uses a CPU fallback and transitions to compressible panel loads near Mach 1.
 
-**Valley and basin fog** follows sheltered ground on Kerbin and Earth in calm, moist conditions. It shares the local terrain survey with cloud clearance, terrain shadows and shallow water. The survey uses the planet's PQS elevation. Details displaced only by a terrain shader depend on camera depth.
+**Valley and basin fog** follows sheltered ground on Kerbin and Earth in calm, moist conditions. It shares the local terrain survey with cloud clearance, terrain shadows and shallow water. **Keep clouds above local terrain** uses the same PQS elevation survey even with local terrain shadows and rain shadow turned off. It also removes the corresponding cloud opacity from shafts, ground shadows and lens transmission. Details displaced only by a terrain shader depend on camera depth.
 
 **Bow shock refraction** bends the view along a detached front in supersonic flight. Reentry adds a hot sheath and a longer, fading wake shaped by the projected hull. During a ReAtmo reentry effect, the stock heating overlay and its camera shake are suppressed.
 

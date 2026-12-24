@@ -353,6 +353,17 @@ namespace ReAtmo.RenderCore
             cb.DrawProcedural(Matrix4x4.identity,mat,0,MeshTopology.Triangles,3,1,bakeBlock);
         }
 
+        // In the local survey G stores a directional shadow and R stores
+        // elevation. A static height map is sufficient for cloud clearance.
+        internal static float ClearanceCeiling(PlanetView view, VolumeCloudLayer layer)
+        {
+            if (!view.CloudClearance || view.Terrain == null || view.TerrainEast.w <= 0) return 0;
+            Vector4 relief = view.TerrainRelief;
+            float top = relief.x > 0 ? relief.x + relief.y : 16f;
+            top += 0.216f + relief.x * (0.5f / 255f);
+            return top > layer.BottomKm ? view.RadiusKm + top : 0;
+        }
+
         /// <summary>Layer values used by both the cloud pass and the atmosphere pass (for the ground shadow).</summary>
         internal static void FillLayer(MaterialPropertyBlock block, PlanetView pv, VolumeCloudLayer layer, VolumeSettings vs)
         {
@@ -404,7 +415,7 @@ namespace ReAtmo.RenderCore
             if (flat.Cirrus) stepM *= 1.6f;
             block.SetVector("_RV_Step", new Vector4(stepM * 0.001f, 2.8f, vs.GroundTaps, vs.ShadowWork > 0 ? vs.ShadowWork : 1f));
             block.SetVector(ShaderIds.VolLight, new Vector4(2.4f * layer.Brightness, layer.Ambient, Mathf.Clamp(vs.Downscale, 1, 8), Mathf.Clamp01(layer.ShadowStrength)));
-            block.SetVector(ShaderIds.VolOffset, new Vector4(drift, drift * 0.37f + cross * 0.8f, drift * 0.21f - cross * 0.62f, 0f));
+            block.SetVector(ShaderIds.VolOffset, new Vector4(drift, drift * 0.37f + cross * 0.8f, drift * 0.21f - cross * 0.62f, ClearanceCeiling(pv, layer)));
             block.SetVector(ShaderIds.VolTint, flat.Tint);
             block.SetFloat("_RV_Weight", pv.VolumeWeight);
             block.SetVector(ShaderIds.VolCovSize, new Vector4(layer.Coverage.width, 4f, layer.Wisps, layer.Waves));
@@ -469,7 +480,9 @@ namespace ReAtmo.RenderCore
             pv.PersistentCloudBuffer = vs.History != null && scratch.Count == 1 && scale >= 2
                 && vs.History.Begin(pv,cam,scratch[0],width,height,block,
                     HistoryOptics(pv, scratch[0].Flat, s, glory) |
-                    (pv.CloudShocks ? CloudHistoryOptics.Pressure : CloudHistoryOptics.None));
+                    (pv.CloudShocks ? CloudHistoryOptics.Pressure : CloudHistoryOptics.None) |
+                    (ClearanceCeiling(pv, scratch[0]) > 0 ? CloudHistoryOptics.Clearance : CloudHistoryOptics.None) |
+                    (pv.Terrain != null && pv.TerrainShadows ? CloudHistoryOptics.TerrainShadows : CloudHistoryOptics.None));
             if (pv.PersistentCloudBuffer)
             {
                 targets[0]=vs.History.Light;

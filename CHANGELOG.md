@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.3.73
+
+- Give local cloud clearance its own switch in ten languages. Use the surveyed terrain for the cloud view, shaft map, ground shadows and lens transmission even when directional shadows are disabled.
+- Skip terrain probes on optical paths above the surveyed peak. Avoid repeated ridge scans and texture uploads while only static elevation, water depth or fog shelter are needed.
+
 ## 1.3.72
 
 - Scale cloud light sampling, ground-shadow integration and the solar transmittance map with the 50–100% workload control. Preserve full-work settings and avoid sudden lighting cuts near 100%.
