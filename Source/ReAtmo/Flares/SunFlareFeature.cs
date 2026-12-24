@@ -180,9 +180,15 @@ namespace ReAtmo.Flares
                 if (!OnScreen(out Vector2 screen, out float edge)) return;
                 foreach (var planet in planets)
                 {
-                    Vector3 direction = planet.AtmosphereFrame.MultiplyVector(emitter.Direction).normalized;
-                    emitter.Visibility *= Occlusion(-planet.CameraPosKm, direction, planet.RadiusKm, emitter.AngularRadius, camera, planet.AtmosphereFrame);
+                    if (!planet.AtmosphereFrame.Equals(Matrix4x4.identity))
+                    {
+                        if (emitter.AddSpheroid(-planet.CameraPosKm,planet.RadiusKm,planet.AtmosphereFrame,
+                            emitter.Direction,camera.transform.up,emitter.AngularRadius)) return;
+                        continue;
+                    }
+                    emitter.Visibility *= Occlusion(-planet.CameraPosKm, emitter.Direction, planet.RadiusKm, emitter.AngularRadius, camera);
                 }
+                if (emitter.HasCurves && emitter.Visibility > 0) emitter.Visibility = emitter.TransitVisibility();
                 Submit(screen, edge);
                 return;
             }
@@ -249,7 +255,7 @@ namespace ReAtmo.Flares
                 if (n == star || bodies[n].Body == null) continue;
                 Vector3d rel = bodies[n].Body.position - position;
                 if (rel.sqrMagnitude >= distance * distance) continue;
-                float candidate = Occlusion(rel, direction, bodies[n].Radius, lightRadius, camera, Matrix4x4.identity);
+                float candidate = Occlusion(rel, direction, bodies[n].Radius, lightRadius, camera, bodies[n]);
                 if (candidate >= 1) continue;
                 if (candidate <= 0) return 0;
                 if (candidate < clear) clear = candidate;
@@ -262,19 +268,31 @@ namespace ReAtmo.Flares
                 }
                 eclipse.Add(rel, bodies[n].Radius);
             }
+            if (emitter.HasCurves) return emitter.TransitVisibility();
             return eclipse == null ? clear : eclipse.Visible(clear);
         }
 
-        private float Occlusion(Vector3d center, Vector3d towardLight, double radius, double lightRadius, Camera camera, Matrix4x4 frame)
+        private float Occlusion(Vector3d center, Vector3d towardLight, double radius, double lightRadius, Camera camera, BodyBinding body = null)
         {
             double ahead = Vector3d.Dot(center, towardLight);
             double distance = center.magnitude;
-            // At ground level the centre of the planet can be just behind
-            // the eye while its limb still cuts the lower half of the sun.
-            if (ahead < -distance * lightRadius) return 1;
             if (!(distance > 0) || !(radius > 0)) return 1;
+            // An oblate limb can cross a sight line even if the centre
+            // lies behind the eye. Exclude only bodies entirely behind it.
+            double bound = radius / 0.75;
+            if (ahead < -bound-distance*lightRadius) return 1;
             Vector3d cross = Vector3d.Cross(center, towardLight);
             double across2 = cross.sqrMagnitude;
+            double margin = bound + distance * (lightRadius + 1e-7);
+            if (across2 > margin * margin) return 1;
+            if (body != null && body.ScaledRenderer != null)
+            {
+                var frame = PlanetCollector.LensFrame(body);
+                if (!frame.Equals(Matrix4x4.identity))
+                    return emitter.AddSpheroid(center.x,center.y,center.z,radius,frame,(Vector3)towardLight,
+                        camera.transform.up,lightRadius) ? 0 : 1;
+            }
+            if (ahead < -distance * lightRadius) return 1;
             double sine = Math.Min(1, radius / distance);
             // Overlapping discs require sin(separation) <= sin(body angle) + light angle.
             // Compare squared lengths, allowing for roundoff and the minimum light radius.
@@ -283,11 +301,11 @@ namespace ReAtmo.Flares
             double angle = Math.Atan2(Math.Sqrt(across2), ahead);
             double angular = Math.Asin(sine);
             float visibility = SunFlarePass.DiscVisibility(angle, lightRadius, angular);
-            if (discDetail.Value && visibility > 0 && visibility < 1)
+            if (visibility > 0 && visibility < 1)
             {
                 Vector3 axis = towardLight;
                 Vector3 tangent = Vector3d.Cross(towardLight, cross).normalized;
-                Vector3 right = Vector3.Cross(frame.MultiplyVector(camera.transform.up), axis).normalized;
+                Vector3 right = Vector3.Cross(camera.transform.up, axis).normalized;
                 Vector3 up = Vector3.Cross(axis, right);
                 Vector2 plane = new Vector2(Vector3.Dot(tangent, right), Vector3.Dot(tangent, up));
                 emitter.AddLimb(plane.normalized, angle / lightRadius, angular / lightRadius);

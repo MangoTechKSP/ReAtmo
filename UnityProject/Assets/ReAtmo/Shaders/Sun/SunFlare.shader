@@ -14,6 +14,8 @@ Shader "ReAtmo/Optics/Lens"
         float4 _RL_Lens, _RL_Diffraction, _RL_Internal, _RL_SensorBloom;
         float4 _RL_Image[8], _RL_Tint[8];
         float4 _RL_Disc, _RL_Limbs[8];
+        float _RL_Shaped;
+        float4 _RL_Curves[8], _RL_Fronts[8];
 
         float DiscClearance(float2 p)
         {
@@ -21,7 +23,13 @@ Shader "ReAtmo/Optics/Lens"
             UNITY_LOOP for (int n = 0; n < (int)_RL_Disc.x; n++)
             {
                 float4 limb = _RL_Limbs[n];
-                nearest = min(nearest, dot(p, limb.xy) + limb.z + dot(p,p) * limb.w);
+                float gap = dot(p, limb.xy) + limb.z + dot(p,p) * limb.w;
+                UNITY_BRANCH if (_RL_Shaped > 0)
+                {
+                    if (dot(float3(p,1), _RL_Fronts[n].xyz) < 0) continue;
+                    gap += p.y * dot(p, _RL_Curves[n].xy);
+                }
+                nearest = min(nearest, gap);
             }
             return nearest;
         }

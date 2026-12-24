@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.3.81
+
+- Project non-spherical menu planets and Mirage gas giants onto the stellar disc. Use the same silhouette for eclipse brightness, depth probes and the resolved star.
+- Integrate overlapping partial spheroid and moon transits without double dimming. Spherical eclipses keep their analytic path.
+
 ## 1.3.80
 
 - Trace lens transmission from the transformed eye on oblate worlds and compare atmospheric entries in world kilometres. Stop at nearby lamps and exhaust sources.
