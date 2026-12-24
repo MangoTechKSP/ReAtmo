@@ -2614,6 +2614,51 @@ namespace ReAtmo.EditorTools
                     Debug.Log($"[ReAtmoTest] hull {range}m dry={Delta(air,dry)} wet={Delta(air,wet)}");
                     if(Delta(air,dry)>3 || Delta(air,wet)<8) throw new Exception("Hull waterline at "+range);
                 }
+                // A low upward ray enters the rising face of a crest at 2 m.
+                // The wing is above the entry point but 72 cm below the wave.
+                Array.Clear(view.Swell,0,view.Swell.Length);
+                WindSwell.Advance(view.Swell,new Vector2(8,0),9.81f,Vector2.zero,11.6f);
+                ray=new Vector3(Mathf.Sqrt(1-.025f*.025f),.025f,0);
+                cam.transform.rotation=wing.transform.rotation=Quaternion.LookRotation(ray);
+                wing.transform.position=Vector3.up*.05f+ray*12;
+                var red=Center("rising-red",.05f);
+                paint.SetColor("_EmissionColor",new Color(.018f,.65f,.96f));
+                var blue=Center("rising-blue",.05f);
+                Debug.Log($"[ReAtmoTest] rising wave receiver delta={Delta(red,blue)}");
+                if(Delta(red,blue)<8) throw new Exception("Submerged wing missing behind rising wave");
+                wing.transform.position=Vector3.up*.05f+ray*35;
+                var dryBlue=Center("behind-crest-blue",.05f);
+                paint.SetColor("_EmissionColor",new Color(.96f,.08f,.018f));
+                if(Delta(dryBlue,Center("behind-crest-red",.05f))>3)
+                    throw new Exception("Dry wing leaking through foreground crest");
+
+                // Move a shallow receiver through the slant-distance limit.
+                // Varying only its colour isolates transmission from reflections.
+                Array.Clear(view.Swell,0,view.Swell.Length);
+                ray=new Vector3(Mathf.Sqrt(1-.11f*.11f),-.11f,0);
+                cam.transform.rotation=wing.transform.rotation=Quaternion.LookRotation(ray);
+                double r=view.RadiusKm*1000.0, b=(r+50)*.11, c=50*(2*r+50);
+                float hit=(float)(c/(b+Math.Sqrt(b*b-c)));
+                int Contrast(int metres)
+                {
+                    wing.transform.position=Vector3.up*50+ray*(hit+metres);
+                    paint.SetColor("_EmissionColor",new Color(.96f,.08f,.018f));
+                    var a=Center("range-"+metres+"-red",50);
+                    paint.SetColor("_EmissionColor",new Color(.018f,.65f,.96f));
+                    return Delta(a,Center("range-"+metres+"-blue",50));
+                }
+                int inside=Contrast(145),limit=Contrast(179),outside=Contrast(181);
+                Debug.Log($"[ReAtmoTest] grazing receiver delta={inside}/{limit}/{outside}");
+                if(inside<8 || limit>6 || outside>3) throw new Exception("Sharp water visibility cutoff");
+                // Dry basin floor several kilometres above the ocean.
+                wing.transform.localScale=new Vector3(120,70,2);
+                wing.transform.position=Vector3.up*4800+ray*1500;
+                view.Surface.x=0;
+                var basin=Center("basin-control",4800);
+                view.Surface.x=1;
+                if(Delta(basin,Center("basin-ocean",4800))>3)
+                    throw new Exception("False water over high dry ground");
+
                 wing.SetActive(false);
                 cam.fieldOfView=52;
                 cam.transform.rotation=Quaternion.Euler(64,0,0);
@@ -2701,7 +2746,7 @@ namespace ReAtmo.EditorTools
             var floor = Receiver(new Vector3(0,-5,24), new Vector3(26,1,17), new Color(0.85f,0.55f,0.25f));
 
             byte[] Capture(string name, float altitude, float down, float solarY, bool fft,
-                bool calm = false, bool targets = true, bool hdr = true)
+                bool calm = false, bool targets = true, bool hdr = true, bool composite = true)
             {
                 near.SetActive(targets && altitude < 0);
                 far.SetActive(targets && altitude < 0);
@@ -2726,7 +2771,7 @@ namespace ReAtmo.EditorTools
                     settings.DisableOceanSpectrum = !fft;
                     settings.HdrTarget = hdr;
                     PlanetPasses.SetCamera(cb, cam, settings);
-                    PlanetPasses.DrawAtmosphere(cb, atmoMaterial, view, cam, settings);
+                    if (composite) PlanetPasses.DrawAtmosphere(cb, atmoMaterial, view, cam, settings);
                     cam.AddCommandBuffer(CameraEvent.BeforeForwardAlpha, cb);
                     cam.Render();
                     var raw = ReadCloudDepthBytes(rt, hdr ? TextureFormat.RGBAHalf : TextureFormat.RGBA32);
@@ -2777,6 +2822,22 @@ namespace ReAtmo.EditorTools
             Capture("below-calm-legacy", -4, 5, day, false, calm: true);
             Capture("surface-dark-legacy", 16, 40, dark, false, hdr: false);
             Capture("below-dark-legacy", -4, 5, dark, false, hdr: false);
+
+            // Simulate a near pass with cleared depth over a coloured far pass.
+            // The near camera owns only the two receivers, at either side of
+            // the old -12 m fast-path boundary.
+            cam.backgroundColor = new Color(.72f,.12f,.55f);
+            view.ApplyBackground = false;
+            foreach (int metres in new[]{11,13})
+            {
+                string id="split-"+metres;
+                var farColour=Capture(id+"-control",-metres,-10,day,false,targets:false,composite:false);
+                var empty=Capture(id+"-empty",-metres,-10,day,false,targets:false);
+                for(int j=0;j<empty.Length;j++)
+                    if(empty[j]!=farColour[j]) throw new Exception("Near water pass overwrote far colour at "+metres);
+                var raw=Capture(id+"-raw",-metres,-10,day,false,composite:false);
+                CheckBoth(id,raw,Capture(id+"-wet",-metres,-10,day,false));
+            }
         }
 
         private static void ReferenceViews(bool probe = false)

@@ -345,9 +345,9 @@ Shader "ReAtmo/Atmosphere/Composite"
             {
                 float3 lum, trans;
                 float shadow;
-                // Below the trough envelope the water integral replaces
-                // the entire air path. Keep only the small refracted sky LUT.
-                if(_RE_Surface.x>0.5 && _RE_Origin.w>0 && _RE_Origin.z < -12)
+                // The water integral replaces the air path even in shallow
+                // water. ApplyEnvironment still checks which camera owns the pixel.
+                if(_RE_Surface.x>0.5 && _RE_Origin.w>0.5 && _RE_WaterClearance<0)
                 {
                     lum=0; trans=1; shadow=1;
                 }
