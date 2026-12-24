@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.3.65
+
+- Preserve discontinuities in smoke trails and contrails when sampling distant paths at lower resolution. Record continuity as samples arrive so skipped knots need no rescanning.
+- Advance tank frost, condensation and ignition with simulation time. Keep active launch tanks across map changes and short packing transitions, and discard future effects on rewind.
+
 ## 1.3.64
 
 - Integrate the pressure profile along existing cloud samples. Keep base weather and lighting locations fixed through the wave and reduce temporal reuse only where pressure changes the cloud.
