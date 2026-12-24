@@ -76,7 +76,7 @@ namespace ReAtmo.Clouds
             float delta=Time.unscaledDeltaTime*1000;
             averageMs=averageMs==0 ? delta : Mathf.Lerp(averageMs,delta,0.035f);
 #endif
-            bool inactive=!IsRunning || !ReAtmoScene.Active ||
+            bool inactive=ReAtmoScene.MapActive || !IsRunning || !ReAtmoScene.Active ||
                 (!ReAtmoScene.LocalPassActive && Time.frameCount - lastDrawFrame > 2);
             bool adapt = (efficient != null && efficient.Value) || (autoSteps != null && autoSteps.Value);
             if (inactive || !adapt || Time.frameCount - lastDrawFrame > 2) budget.Reset();
@@ -165,7 +165,7 @@ namespace ReAtmo.Clouds
 
         public override void FrameUpdate()
         {
-            if (volumeMaterial == null || noiseMaterial == null) return;
+            if (ReAtmoScene.MapActive || volumeMaterial == null || noiseMaterial == null) return;
 
             double time = Planetarium.fetch != null ? Planetarium.GetUniversalTime() : 0.0;
             int size = Mathf.Min(coverageSize.Value==5 ? 4096 : 512 << coverageSize.Value, PlatformCaps.MaxTextureSize);
@@ -179,7 +179,7 @@ namespace ReAtmo.Clouds
                 if (efficient.Value)
                     while (perLayer>512 && (long)perLayer*perLayer*assets.VolumeLayers.Count>4096L*4096)
                         perLayer/=2;
-                // Only the main body requests volumes, in flight or on the map.
+                // Only the main body in a flight view requests volumes.
                 if (Time.frameCount - assets.LastVolumeRequest > 180)
                 {
                     foreach (var old in assets.VolumeLayers)
@@ -205,7 +205,7 @@ namespace ReAtmo.Clouds
 
         public override void Render(RenderContext rc)
         {
-            if (volumeMaterial == null) return;
+            if (ReAtmoScene.MapActive || volumeMaterial == null) return;
             // Collect first so even a volume-only setup can request its first bake.
             List<PlanetView> views = PlanetCollector.For(rc);
             if (!CanDraw) return;

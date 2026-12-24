@@ -7,11 +7,17 @@ namespace ReAtmo.RenderCore
     {
         public static float Strength(float mach, float speed, float density)
         {
+            return Strength(mach, speed, density, out _);
+        }
+
+        public static float Strength(float mach, float speed, float density, out float pressurePa)
+        {
+            pressurePa = 0;
             if (!(mach > 1 && density > 0 && speed > 0)) return 0;
-            float pressure = 0.5f * density * speed * speed;
+            pressurePa = 0.5f * density * speed * speed;
             // A weak transonic front and highly rarefied air are optically thin.
             float gain = Mathf.SmoothStep(0, 1, Mathf.InverseLerp(1, 1.65f, mach))
-                * Mathf.Clamp01(Mathf.Sqrt(pressure / 24000f))
+                * Mathf.Clamp01(Mathf.Sqrt(pressurePa / 24000f))
                 * Mathf.Clamp01(Mathf.Sqrt(density / 0.007f));
             return gain > 0.018f ? gain : 0;
         }
@@ -19,8 +25,14 @@ namespace ReAtmo.RenderCore
         // All lengths are camera relative, in kilometres. The support point of
         // the fitted ellipsoid moves towards the leading flank at incidence.
         public static void Fit(PlanetView view, Vector3 centre, Vector3 radii, Matrix4x4 worldToHull,
-            Vector3 upstream, float mach, float strength)
+            Vector3 upstream, float mach, float strength, float pressurePa = 0)
         {
+            if (!(mach > 1))
+            {
+                view.BowShock = view.BowFlow = Vector4.zero;
+                view.BowSlope = 0;
+                return;
+            }
             Vector3 n = worldToHull.MultiplyVector(upstream);
             Vector3 scaled = Vector3.Scale(n, radii);
             Vector3 nose = worldToHull.transpose.MultiplyVector(Vector3.Scale(scaled.normalized, radii));
@@ -31,7 +43,16 @@ namespace ReAtmo.RenderCore
             Vector3 tip = centre + nose + upstream * (offset * radius);
             view.BowShock = new Vector4(tip.x, tip.y, tip.z, strength);
             view.BowFlow = new Vector4(upstream.x, upstream.y, upstream.z, radius);
-            view.BowSlope = Mathf.Min(1.4f, 1f / Mathf.Sqrt(Mathf.Max(0.01f, mach * mach - 1)));
+
+            // The Mach angle bounds the visible half-angle from below. The
+            // projected aspect ratio estimates the extra near-field opening.
+            // At fixed Mach, q weights how much of that shoulder is visible,
+            // with half the additional contrast at 12 kPa, independent of heat.
+            float mu = Mathf.Asin(1f / mach);
+            float bluntness = radius / (radius + scaled.magnitude);
+            float visible = Mathf.Lerp(0.30f, 1f, pressurePa / (pressurePa + 12000f));
+            float angle = Mathf.Lerp(mu, Mathf.PI * 0.5f, 0.5f * bluntness * visible);
+            view.BowSlope = Mathf.Tan(angle);
         }
 
         static readonly int Scene = Shader.PropertyToID("_RB_Scene");

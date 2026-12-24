@@ -139,6 +139,7 @@ namespace ReAtmo.EditorTools
                 }
                 else if (only == "scaled-scissor") TestScaledScissor();
                 else if (only == "cloud-depth") TestCloudDepth();
+                else if (only == "cloud-horizon") TestCloudHorizon();
                 else if (only == "cloud-uniforms") CloudUniformTest.Run(outDir, cloudMaterial, volumeMaterial);
                 else if (only == "earth-weather")
                 {
@@ -3118,6 +3119,112 @@ namespace ReAtmo.EditorTools
                 WindField.Enabled = oldWind;
                 drawFlare = oldFlare;
                 UnityEngine.Object.DestroyImmediate(map);
+            }
+        }
+
+        // Pitch the very same centre scanline across the analytic limb. The
+        // distant stretch of cloud appears on the sky side only. Neither the
+        // opacity nor the optical centroid of the dense foreground should jump.
+        private static void TestCloudHorizon()
+        {
+            const int width = 65, height = 17, scale = 2;
+            const float altitude = 2.85f;
+            var cam = NewCamera(0.21f, 750000);
+            cam.fieldOfView = 1f;
+            cam.depthTextureMode = DepthTextureMode.Depth;
+            cam.cullingMask = 1 << 30;
+            var blocker = GameObject.CreatePrimitive(PrimitiveType.Cube);
+            garbage.Add(blocker);
+            blocker.layer = 30;
+            blocker.transform.localScale = new Vector3(3, 3, 1);
+            var view = new PlanetView
+            {
+                Name = "Kerbin", RadiusKm = medium.GroundRadius, UnitsToKm = 0.001f,
+                CameraPosKm = Vector3.up * (medium.GroundRadius + altitude),
+                Medium = medium, Luts = luts, ApplyBackground = true, UseDepth = true,
+                SunDir = new Vector3(0.43f, 0.47f, -0.77f).normalized
+            };
+            float dip = Mathf.Acos(view.RadiusKm / view.CameraPosKm.y) * Mathf.Rad2Deg;
+            var deck = new VolumeCloudLayer
+            {
+                Name = "Horizon sheet", BottomKm = 1.52f, ThicknessKm = 3.96f,
+                ShapeSizeKm = 12.2f, DetailSizeKm = 1.06f, Density = 9f,
+                // Saturated stable sheet without an inversion or weather holes.
+                Regime = new Vector4(0, 0, 1, 1),
+                Flat = new FlatCloudLayer { AltitudeKm = 3.5f, ThicknessKm = 3.96f,
+                    ShellRadiusM = (view.RadiusKm + 3.5f) * 1000, WeatherTypes = true,
+                    Coverage = 1, CoverageMap = Texture2D.whiteTexture }
+            };
+            view.Volumes.Add(deck);
+            var rt = new RenderTexture(width * scale, height * scale, 24, RenderTextureFormat.ARGB32);
+            var light = new RenderTexture(width, height, 0, RenderTextureFormat.ARGBHalf, RenderTextureReadWrite.Linear);
+            var moments = new RenderTexture(width, height, 0,
+                VolumeCloudPass.MomentFormat(SystemInfo.SupportsRenderTextureFormat(RenderTextureFormat.RGHalf)),
+                RenderTextureReadWrite.Linear);
+            var cb = new CommandBuffer { name = "ReAtmo cloud horizon" };
+            var previous = RenderTexture.active;
+            try
+            {
+                if (!rt.Create() || !light.Create() || !moments.Create())
+                    throw new Exception("Cannot allocate horizon test targets");
+                cam.targetTexture = rt;
+                cam.AddCommandBuffer(CameraEvent.BeforeForwardAlpha, cb);
+                VolumeCloudPass.EnsureCoverage(volumeMaterial, deck, view.Time, 256);
+                Vector2 Capture(int steps, float offset, bool obstructed)
+                {
+                    cam.transform.rotation = Quaternion.Euler(dip + offset, 0, 0);
+                    blocker.SetActive(obstructed);
+                    blocker.transform.position = cam.transform.forward * 12.5f;
+                    blocker.transform.rotation = cam.transform.rotation;
+                    cb.Clear();
+                    var settings = Settings();
+                    PlanetPasses.SetCamera(cb, cam, settings);
+                    var clouds = new VolumeSettings { Steps = steps, Downscale = scale, StepLength = 12,
+                        LightSteps = 1, Detail = true, DisableShafts = true };
+                    if (!VolumeCloudPass.Draw(cb, volumeMaterial, view, cam, settings, clouds))
+                        throw new Exception("Horizon test did not record the volume pass");
+                    cb.CopyTexture(new RenderTargetIdentifier(ShaderIds.VolBuffer0), new RenderTargetIdentifier(light));
+                    cb.CopyTexture(new RenderTargetIdentifier(ShaderIds.VolBuffer1), new RenderTargetIdentifier(moments));
+                    VolumeCloudPass.ReleaseBuffers(cb, view);
+                    cam.Render();
+                    var rgba = ReadCloudDepthBytes(light, TextureFormat.RGBAHalf);
+                    var depth = ReadCloudDepthBytes(moments, TextureFormat.RGBAHalf);
+                    float through = 0, distance = 0, mass = 0;
+                    for (int x = 0; x < width; x++)
+                    {
+                        int i = ((height / 2) * width + x) * 8;
+                        through += Mathf.HalfToFloat(BitConverter.ToUInt16(rgba, i + 6));
+                        distance += Mathf.HalfToFloat(BitConverter.ToUInt16(depth, i));
+                        mass += Mathf.HalfToFloat(BitConverter.ToUInt16(depth, i + 2));
+                    }
+                    if (!(mass > 0)) throw new Exception("Empty cloud horizon scanline");
+                    return new Vector2(through / width, distance / mass);
+                }
+                foreach (int steps in new[] { 52, 104 })
+                {
+                    var sea = Capture(steps, 0.03f, false);
+                    var sky = Capture(steps, -0.03f, false);
+                    var near = Capture(steps, -0.03f, true);
+                    Debug.Log($"[ReAtmoTest] cloud-horizon steps={steps} (transmission, km) sea={sea:F4} sky={sky:F4} near={near:F4}");
+                    if (!(sea.x < 0.035f && sky.x < 0.035f && Mathf.Abs(sea.x - sky.x) < 0.015f &&
+                        sea.y > 0 && sky.y > 0 && Mathf.Max(sea.y, sky.y) < 0.24f && Mathf.Abs(sea.y - sky.y) < 0.025f))
+                        throw new Exception("Near-cloud extinction changed across the horizon");
+                    if (!(near.x > 0.65f && near.x < 1 && near.y > 0 && near.y < 0.013f))
+                        throw new Exception("The 12 m foreground object failed to clip the cloud");
+                }
+            }
+            finally
+            {
+                cam.RemoveCommandBuffer(CameraEvent.BeforeForwardAlpha, cb);
+                cb.Release();
+                cam.targetTexture = null;
+                RenderTexture.active = previous;
+                deck.Release();
+                foreach (var target in new[] { rt, light, moments })
+                {
+                    target.Release();
+                    UnityEngine.Object.DestroyImmediate(target);
+                }
             }
         }
 

@@ -417,9 +417,29 @@ namespace ReAtmo.EditorTools
                 Aim(.71f,.67f,12);
                 Check(near > 5 && Math.Abs(Frame("lamp-hidden")-blackLevel)<.01, "Finite depth mismatch");
                 shield.SetActive(false);
-                source.Style.Color = new Color(1,.64f,.39f);
-                source.Style.Size = .48f;
+                source.Style = SunFlareStyle.CreatePlume();
                 source.Brightness = .72f;
+                // Test the actual nozzle profile with all lens options on,
+                // then without the optional sensor streak or disc detail.
+                void CheckPlume(string name)
+                {
+                    Aim(.5f,.5f,120);
+                    Check(Frame(name)>5 && Pixel(0,0)>.1f, "Missing nozzle flare");
+                    Check(Pixel(-13,0)>.04f && Pixel(12,0)>.04f &&
+                        Pixel(0,6)<.001f && Pixel(0,-7)<.001f, "Plume is not a flat horizontal streak");
+                    Check(Mathf.Abs(Pixel(-13,0)-Pixel(12,0))<.003f, "Asymmetric plume wings");
+                }
+                controls.ResolveDisc=true;
+                CheckPlume("plume-horizontal");
+                camera.transform.rotation=Quaternion.AngleAxis(63,Vector3.forward);
+                controls.ResolveDisc=controls.Streak=false;
+                CheckPlume("plume-rolled");
+                camera.transform.rotation=Quaternion.identity;
+                controls.Streak=true;
+                shield.SetActive(true);
+                Aim(.71f,.67f,12);
+                Check(Math.Abs(Frame("plume-hidden")-blackLevel)<.01, "Nozzle leaked through terrain");
+                shield.SetActive(false);
                 Aim(.38f,.56f,120);
                 var view = new PlanetView { Name="Earth", RadiusKm=6371, CameraPosKm=source.Direction * 6371.125f };
                 var cloud = new FlatCloudLayer { CoverageMap=Texture2D.whiteTexture, AltitudeKm=.55f,

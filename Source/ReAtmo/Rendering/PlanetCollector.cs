@@ -361,10 +361,11 @@ namespace ReAtmo.Rendering
             e.Views.Add(pv);
         }
 
-        // The cloud MRT belongs to one body at a time. In map and tracking
-        // views the scaled camera owns the main body in place of the local pair.
+        // Map and tracking cameras use the full set of flat proxy layers.
+        // A scaled flight camera still follows the normal altitude transition.
         private static void CollectVolumes(RenderContext rc, PlanetView pv, PlanetAssets a)
         {
+            if (ReAtmoScene.MapActive) return;
             var volume = FeatureRegistry.Get<VolumeCloudFeature>();
             var flat = FeatureRegistry.Get<FlatCloudFeature>();
             float altitudeKm = (float)(rc.Frame.CameraAltitude * 0.001);

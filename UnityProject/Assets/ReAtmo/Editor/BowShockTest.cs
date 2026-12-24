@@ -29,6 +29,22 @@ namespace ReAtmo.EditorTools
                     BowShockPass.Strength(3, 900, 0.001f) >= BowShockPass.Strength(3, 900, 0.1f))
                     throw new Exception("Invalid Mach or density response");
 
+                // Hold strength constant to isolate the visible angle from heat and opacity.
+                var sample = new PlanetView();
+                float HalfAngle(float mach, float q, float length)
+                {
+                    BowShockPass.Fit(sample, Vector3.zero, new Vector3(0.004f, length, 0.004f),
+                        Matrix4x4.identity, Vector3.down, mach, 1, q);
+                    return Mathf.Atan(sample.BowSlope) * Mathf.Rad2Deg;
+                }
+                BowShockPass.Strength(2, 600, 0.1f, out float pressurePa);
+                float weak = HalfAngle(2, 500, 0.024f);
+                float strong = HalfAngle(2, 60000, 0.024f);
+                if (Mathf.Abs(pressurePa - 18000) > 0.1f || !(weak >= 30 && strong > weak + 1 &&
+                    HalfAngle(2, 60000, 0.004f) > strong && HalfAngle(5, 60000, 0.024f) < strong &&
+                    HalfAngle(1.1f, 500, 0.024f) >= Mathf.Asin(1 / 1.1f) * Mathf.Rad2Deg))
+                    throw new Exception("Invalid bow pressure, hull or Mach angle response");
+
                 var mat = Keep(new Material(Shader.Find(PlanetPasses.PlasmaShader)));
                 var root = Keep(new GameObject("Bow shock camera"));
                 var cam = root.AddComponent<Camera>();
@@ -126,8 +142,9 @@ namespace ReAtmo.EditorTools
                     view.CameraPosKm = Vector3.up * (view.RadiusKm + 10);
                     float mach = earth ? 4.5f : 2.4f;
                     Vector3 wind = rotation * new Vector3(earth ? 0.16f : 0, -1, earth ? 0.24f : 0).normalized;
+                    float gain = BowShockPass.Strength(mach, mach * 310, 0.2f, out float qPa);
                     BowShockPass.Fit(view, centre * 0.001f, new Vector3(0.004f,0.024f,0.004f),
-                        Matrix4x4.Rotate(Quaternion.Inverse(rotation)), wind, mach, BowShockPass.Strength(mach, mach * 310, 0.2f));
+                        Matrix4x4.Rotate(Quaternion.Inverse(rotation)), wind, mach, gain, qPa);
                     float gap = Vector3.Dot((Vector3)view.BowShock - centre * 0.001f, wind);
                     if (!earth && !(gap > 0.0263f && gap < 0.0281f)) throw new Exception("Incorrect standoff");
                     var before = Frame(name + "-off", false);

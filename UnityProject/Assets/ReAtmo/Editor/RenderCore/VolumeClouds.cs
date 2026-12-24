@@ -209,7 +209,7 @@ namespace ReAtmo.RenderCore
             {
                 var layer = layers[i];
                 if (altitudeKm >= layer.BottomKm - 0.65f &&
-                    altitudeKm <= layer.BottomKm + Mathf.Max(0.05f, layer.ThicknessKm) + 0.65f) return true;
+                    altitudeKm <= layer.BottomKm + Mathf.Max(0.05f, layer.ThicknessKm) + CrownKm(layers, layer) + 0.65f) return true;
             }
             return false;
         }
@@ -362,6 +362,19 @@ namespace ReAtmo.RenderCore
 
         // In the local survey G stores a directional shadow and R stores
         // elevation. A static height map is sufficient for cloud clearance.
+        // Reserve room for overshooting liquid towers without extending into
+        // another deck. The density field decides which columns use this room.
+        internal static float CrownKm(List<VolumeCloudLayer> layers, VolumeCloudLayer layer)
+        {
+            if (layer.Flat == null || layer.Flat.Cirrus || layer.Flat.Jets >= .5f) return 0;
+            float cap = Mathf.Min(.30f, .08f * Mathf.Max(.05f, layer.ThicknessKm));
+            float top = layer.BottomKm + Mathf.Max(.05f, layer.ThicknessKm);
+            for (int i = 0; i < layers.Count; i++)
+                if (layers[i].BottomKm > layer.BottomKm)
+                    cap = Mathf.Min(cap, Mathf.Max(0, layers[i].BottomKm - top - .01f));
+            return cap;
+        }
+
         internal static float ClearanceCeiling(PlanetView view, VolumeCloudLayer layer)
         {
             if (!view.CloudClearance || view.Terrain == null || view.TerrainEast.w <= 0) return 0;
@@ -370,7 +383,7 @@ namespace ReAtmo.RenderCore
             // A lifted column stays inside its own shell. Skip even the
             // terrain lookup if the entire layer already clears the survey.
             if(view.MountainClouds)
-                return top>layer.BottomKm ? view.RadiusKm+layer.BottomKm+Mathf.Max(.05f,layer.ThicknessKm)+.001f : 0;
+                return top>layer.BottomKm ? view.RadiusKm+layer.BottomKm+Mathf.Max(.05f,layer.ThicknessKm)+CrownKm(view.Volumes, layer)+.001f : 0;
             top += view.TerrainLift && !layer.Flat.Cirrus && relief.x>.25f ? 2.0f : 0.216f + relief.x * (0.5f / 255f);
             return top > layer.BottomKm ? view.RadiusKm + top : 0;
         }
@@ -406,7 +419,10 @@ namespace ReAtmo.RenderCore
             VolumeSettings vs, bool march = false)
         {
             float bottom = pv.RadiusKm + layer.BottomKm;
-            float top = bottom + Mathf.Max(layer.ThicknessKm, 0.05f);
+            float thickness = Mathf.Max(layer.ThicknessKm, 0.05f);
+            float crown = CrownKm(pv.Volumes, layer);
+            float top = bottom + thickness + crown;
+            block.SetFloat("_RV_Crown", crown / thickness);
             FlatCloudLayer flat = layer.Flat;
 
             // The fine noise drifts slowly through the pattern so individual clouds keep changing shape.
@@ -443,7 +459,7 @@ namespace ReAtmo.RenderCore
             // the same vertical sampling density. Keep grazing rays continuous.
             int steps = flat.Cirrus ? Mathf.Min(vs.Steps, 24) : vs.Steps;
             int lights = flat.Cirrus ? 1 : vs.LightSteps;
-            block.SetVector(ShaderIds.VolMarch, new Vector4(steps, lights, vs.Detail ? 1f : 0f, march ? MaxDistance(pv, layer) : 0f));
+            block.SetVector(ShaderIds.VolMarch, new Vector4(steps, lights, vs.Detail ? 1f : 0f, march ? MaxDistance(pv, top) : 0f));
             float stepM = vs.StepLength >= 0.5f ? vs.StepLength : 12f;
             if (flat.Cirrus) stepM *= 1.6f;
             block.SetVector("_RV_Step", new Vector4(stepM * 0.001f, 2.8f, vs.GroundTaps, vs.ShadowWork > 0 ? vs.ShadowWork : 1f));
@@ -460,10 +476,9 @@ namespace ReAtmo.RenderCore
         }
 
         /// <summary>Nothing of the layer can be seen beyond the point where a ray from the camera leaves it over the horizon.</summary>
-        private static float MaxDistance(PlanetView pv, VolumeCloudLayer layer)
+        private static float MaxDistance(PlanetView pv, float top)
         {
             float rg = pv.RadiusKm;
-            float top = rg + layer.BottomKm + layer.ThicknessKm;
             float r = Mathf.Max(pv.CameraPosKm.magnitude, rg);
             float horizon = Mathf.Sqrt(Mathf.Max(r * r - rg * rg, 0f)) + Mathf.Sqrt(Mathf.Max(top * top - rg * rg, 0f));
             return horizon * 1.05f + 1f;
@@ -561,16 +576,19 @@ namespace ReAtmo.RenderCore
                     float bow=0,pulse=0;
                     if(pv.CloudShocks && (pv.BowShock.w>0 || pv.PressureGain>0))
                     {
-                        float mid=pv.RadiusKm+layer.BottomKm+layer.ThicknessKm*0.5f;
-                        if(pv.BowShock.w>0 && Mathf.Abs((pv.CameraPosKm+(Vector3)pv.BowShock).magnitude-mid)
-                            <layer.ThicknessKm*0.5f+pv.BowFlow.w*18)
+                        float halfDepth=(layer.ThicknessKm+CrownKm(pv.Volumes,layer))*0.5f;
+                        float mid=pv.RadiusKm+layer.BottomKm+halfDepth;
+                        // Match the cloud shader's bounding sphere, including wide transonic bows.
+                        Vector3 bowMid=(Vector3)pv.BowShock-(Vector3)pv.BowFlow*(4.5f*pv.BowFlow.w);
+                        if(pv.BowShock.w>0 && Mathf.Abs((pv.CameraPosKm+bowMid).magnitude-mid)
+                            <halfDepth+pv.BowFlow.w*Mathf.Sqrt(87+81*pv.BowSlope*pv.BowSlope))
                         {
                             bow=pv.BowShock.w;
                             block.SetVector("_RV_BowTip",pv.BowShock);
                             block.SetVector("_RV_BowFlow",pv.BowFlow);
                         }
                         if(pv.PressureGain>0 && Mathf.Abs((pv.CameraPosKm+(Vector3)pv.PressureFront).magnitude-mid)
-                            <layer.ThicknessKm*0.5f+pv.PressureFront.w*1.5f+0.02f)
+                            <halfDepth+pv.PressureFront.w*1.5f+0.02f)
                         {
                             pulse=pv.PressureGain;
                             block.SetVector("_RV_Front",pv.PressureFront);
@@ -603,7 +621,7 @@ namespace ReAtmo.RenderCore
             {
                 float altitude = pv.CameraPosKm.magnitude - pv.RadiusKm;
                 float daylight = Vector3.Dot(pv.CameraPosKm.normalized, pv.SunDir.normalized);
-                float ceiling = caster.BottomKm + caster.ThicknessKm;
+                float ceiling = caster.BottomKm + caster.ThicknessKm + CrownKm(pv.Volumes, caster);
                 pv.ShaftStrength = caster.Shafts * Mathf.SmoothStep(0, 1, Mathf.InverseLerp(-0.027f, 0.096f, daylight))
                     * Mathf.InverseLerp(ceiling + 12f, ceiling, altitude);
                 if (pv.ShaftStrength > 0f)

@@ -379,6 +379,12 @@ Shader "ReAtmo/Clouds/Volume"
                 // Add samples only for a long path through cloud. The remaining
                 // distance sets a coverage floor even on the last iteration.
                 int maxSteps = steps + (int)(steps * 0.5 * smoothstep(6.0, 24.0, span));
+                // At the horizon the planet can hide the entire second stretch
+                // between two adjacent rays. Give the first kilometre its own
+                // spacing, independent of that stretch and of the span bonus.
+                // These are part of the normal budget, not extra iterations.
+                int localSteps = min(24, steps / 3);
+                float localWeight = 1.0 - smoothstep(0.0, 1.5, startA);
                 // A 12 m near stride would grow past 27 km at one Earth radius.
                 // Keep several vertical samples even on a nadir ray through a
                 // thin deck. The remaining-step floor still bounds grazing work.
@@ -407,6 +413,12 @@ Shader "ReAtmo/Clouds/Volume"
                         + 0.52 * smoothstep(0.16, 0.42, prevDensity);
                     float spacing = max(min(nominal * stride, orbitalStride),
                         pathLeft / remainingSteps);
+                    if (!second && s < localSteps && localWeight > 0.0)
+                    {
+                        float u = (s + 0.5) / localSteps;
+                        float localStride = max(nominal * stride, nearStep + 0.15 * u * u);
+                        spacing = lerp(spacing, min(spacing, localStride), localWeight);
+                    }
                     float lo = cursor;
                     float hi = min(segmentEnd, cursor + spacing);
                     cursor = hi;
@@ -435,7 +447,9 @@ Shader "ReAtmo/Clouds/Volume"
                     // Coarsen the integration intervals under a manual work
                     // limit without mip-filtering the weather a second time.
                     // The projected footprint remains the anti-aliasing floor.
-                    float filterSpacing = spacing * _RV_Step.w;
+                    // A wake refinement or a clipped shell end can be much
+                    // shorter than the proposed stride, even beside the eye.
+                    float filterSpacing = dt * _RV_Step.w;
                     float2 fade = NoiseVisibility(max(footprint, filterSpacing * 0.46));
 
                     float3 relative = ray.dir * t;
