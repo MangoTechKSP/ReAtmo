@@ -188,7 +188,9 @@ namespace ReAtmo.Rendering
                 SetBodySun(pv, b.Body);
                 if (!mirageGasGiant) pv.WorldToBody = BodyRotation(b);
                 pv.Time = rc.Frame.UniversalTime;
-                if (layers != null) AddFlatLayers(pv,layers);
+                if (!localDrawsMain && b.Body == rc.Frame.MainBody)
+                    CollectVolumes(rc, pv, a);
+                if (layers != null) AddCloudShells(pv, a);
 
                 pv.UseMeshSurface = UsesMirageScaledSurface(renderer, cam, kind);
                 pv.UseDepth = pv.UseMeshSurface;
@@ -326,25 +328,7 @@ namespace ReAtmo.Rendering
             // When the local scene is split across two cameras, the far one handles the sky and everything
             // without local geometry; the near one only treats what it drew itself.
             pv.ApplyBackground = rc.Kind == CameraKind.LocalFar || !ReAtmoScene.FarCameraActive;
-            var volume = FeatureRegistry.Get<VolumeCloudFeature>();
-            var flat = FeatureRegistry.Get<FlatCloudFeature>();
-            double heightM = a.Medium != null ? a.Medium.Height * 1000.0 : a.AtmosphereHeightM;
-            float altitudeKm = (float)(rc.Frame.CameraAltitude * 0.001);
-            bool hasVolumes = a.VolumeLayers.Count != 0;
-            float blend = flat.CanDraw ? CloudStepPlan.OrbitalVolumeWeight(altitudeKm, (float)(heightM * 0.001)) : 1f;
-            if (hasVolumes && blend > 0 && volume != null && volume.IsRunning)
-            {
-                a.LastVolumeRequest = Time.frameCount;
-                bool ready = volume.CanDraw;
-                foreach (var layer in a.VolumeLayers) ready &= layer.CoverageReady;
-                if (ready)
-                {
-                    pv.VolumeWeight = blend;
-                    pv.FadeVolumeProxies = blend < 1f;
-                    pv.Volumes.AddRange(a.VolumeLayers);
-                    foreach (var layer in a.VolumeLayers) pv.SunOccluders.Add(layer.Flat);
-                }
-            }
+            CollectVolumes(rc, pv, a);
             // Select after the current camera's ready cloud decks have been assigned.
             if (env != null && env.IsRunning && env.Blasts.Active &&
                 (pv.BlastRefraction || (pv.CloudShocks && pv.Volumes.Count != 0)))
@@ -359,11 +343,38 @@ namespace ReAtmo.Rendering
                 nativeBands = BindScaledShape(pv, surface, ClassifyScaledMaterial(surface));
             }
             if (!nativeBands || !UseNativeBands(a.Config))
-            {
-                if (pv.Volumes.Count == 0 || pv.FadeVolumeProxies) AddFlatLayers(pv, a.MenuLayers, pv.Volumes.Count == 0);
-                else AddFlatLayers(pv, a.FlatLayers);
-            }
+                AddCloudShells(pv, a);
             e.Views.Add(pv);
+        }
+
+        // The cloud MRT belongs to one body at a time. In map and tracking
+        // views the scaled camera owns the main body in place of the local pair.
+        private static void CollectVolumes(RenderContext rc, PlanetView pv, PlanetAssets a)
+        {
+            var volume = FeatureRegistry.Get<VolumeCloudFeature>();
+            var flat = FeatureRegistry.Get<FlatCloudFeature>();
+            float altitudeKm = (float)(rc.Frame.CameraAltitude * 0.001);
+            bool hasVolumes = a.VolumeLayers.Count != 0;
+            float blend = flat.CanDraw ? CloudStepPlan.OrbitalVolumeWeight(altitudeKm, pv.RadiusKm) : 1f;
+            if (hasVolumes && blend > 0 && volume != null && volume.IsRunning)
+            {
+                a.LastVolumeRequest = Time.frameCount;
+                bool ready = volume.CanDraw;
+                foreach (var layer in a.VolumeLayers) ready &= layer.CoverageReady;
+                if (ready)
+                {
+                    pv.VolumeWeight = blend;
+                    pv.FadeVolumeProxies = blend < 1f;
+                    pv.Volumes.AddRange(a.VolumeLayers);
+                    foreach (var layer in a.VolumeLayers) pv.SunOccluders.Add(layer.Flat);
+                }
+            }
+        }
+
+        private static void AddCloudShells(PlanetView pv, PlanetAssets a)
+        {
+            bool proxy = pv.Volumes.Count == 0;
+            AddFlatLayers(pv, proxy || pv.FadeVolumeProxies ? a.MenuLayers : a.FlatLayers, proxy);
         }
 
         private static void AddFlatLayers(PlanetView pv, List<FlatCloudLayer> layers, bool addProxyOccluders = true)

@@ -166,7 +166,7 @@ Shader "ReAtmo/Atmosphere/Composite"
             float4 cloud = float4(0.0, 0.0, 0.0, 1.0);
             float cloudT = 1e20;
             if (_RV_Enable.x > 0.5 && cloudVisibility>0)
-                cloud = lerp(cloud,SampleCloudBuffers(i.uv, ray.surfaceT, cloudT),cloudVisibility);
+                cloud = lerp(cloud,SampleCloudBuffers(i.uv, ray, cloudT),cloudVisibility);
             if(skyPass) jitter=0.5;
             bool cloudPending = cloud.a < 0.999;
             // Atmosphere jitter is independent of cloud reprojection.

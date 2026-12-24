@@ -86,7 +86,7 @@ float4 AuroraFrag(FullscreenVaryings i):SV_Target
     if (_AU_Control.z>0 && ray.originRadius<_AU_Shell.x)
     {
         float dist;
-        glow*=SampleCloudBuffers(i.uv,ray.surfaceT,dist).a;
+        glow*=SampleCloudBuffers(i.uv,ray,dist).a;
     }
     float mu=dot(ray.origin,ray.dir)/ray.originRadius;
     float air=exp(-max(0,ray.originRadius-_RA_Radii.x)/8);

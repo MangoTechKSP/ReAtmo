@@ -759,10 +759,18 @@ float VolumeGroundShadow(PlanetRay ray)
 sampler2D _RV_Buffer0;
 sampler2D _RV_Buffer1;
 
-float4 SampleCloudBuffers(float2 uv, float surfaceT, out float distance)
+float4 SampleCloudBuffers(float2 uv, PlanetRay ray, out float distance)
 {
+    float surfaceT = ray.surfaceT;
     float2 moments = tex2Dlod(_RV_Buffer1, float4(uv, 0.0, 0.0)).rg;
     distance = moments.x / max(moments.y, 1e-4);
+    // Neighbouring rays can travel tens of km farther than this pixel's
+    // ray to sea level. The march already clipped each ray to its own globe.
+    // Reproject the filtered centroid onto this ray instead of punching
+    // holes in low decks. Actual foreground geometry retains strict depth.
+    bool orbital = ray.originRadius > 1.12*_RA_Radii.x && _RV_CloudBufferSize.z >= 1.5;
+    if (orbital && ray.hitGround && surfaceT >= ray.groundT)
+        distance = min(distance,max(0,ray.groundT-0.002));
     if (moments.y <= 1e-4 || distance >= surfaceT)
     {
         distance = 1e20;
@@ -770,7 +778,9 @@ float4 SampleCloudBuffers(float2 uv, float surfaceT, out float distance)
     }
     float4 centre = tex2Dlod(_RV_Buffer0, float4(uv, 0.0, 0.0));
     const float4 clearCloud = float4(0, 0, 0, 1);
-    if (_RV_CloudBufferSize.z < 1.5) return lerp(clearCloud, centre, _RV_Weight);
+    // At orbital scale bilinear reconstruction already spans multiple
+    // cloud systems. Four more depth-dependent taps add a moving grid.
+    if (orbital || _RV_CloudBufferSize.z < 1.5) return lerp(clearCloud, centre, _RV_Weight);
     // The buffer may round down at odd target sizes. Use its actual texel size,
     // including on paths which do not bind a cloud shadow caster.
     float2 texel = _RV_CloudBufferSize.xy;
