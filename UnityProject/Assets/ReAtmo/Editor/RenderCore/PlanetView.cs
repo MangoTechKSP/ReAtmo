@@ -191,7 +191,33 @@ namespace ReAtmo.RenderCore
         // xy wrapped tangent position (m), z true signed altitude (m),
         // w near ocean, with stock water removed from this camera.
         public Vector4 OceanOrigin;
-        public bool BelowWater => Surface.x>0 && OceanOrigin.w>0 && OceanOrigin.z<0;
+        internal float PatchAtEye, TrailAtEye;
+        internal Color32[] PatchSamples, TrailSamples;
+        internal float? EyeClearance;
+        internal void CacheClearance() => EyeClearance = ComputeClearance();
+
+        // Only queried for visible lamps/nozzles near sea level. Sample the
+        // same short-range height buffers, without touching a GPU texture.
+        internal bool SubmergedSource(Vector3 offsetM, double altitudeM)
+        {
+            if (Surface.x <= 0 || OceanOrigin.w <= 0 || altitudeM > 12 || altitudeM < -12 ||
+                offsetM.sqrMagnitude >= 190*190) return altitudeM < 0;
+            Vector3 east = WaterEast, north = Vector3.Cross(CameraPosKm.normalized, east);
+            float water = WindSwell.Height(Swell, new Vector2(Vector3.Dot(offsetM,east), Vector3.Dot(offsetM,north)));
+            Vector4 shift = offsetM * 0.001f;
+            if (PatchSamples != null && WaterOrigin.w > 0)
+                water += WindSwell.LocalHeight(PatchSamples, Ripples.width, WaterOrigin-shift, east, north, false);
+            if (TrailSamples != null && TrailOrigin.w > 0)
+                water += WindSwell.LocalHeight(TrailSamples, WaterTrail.width, TrailOrigin-shift, TrailEast, TrailNorth, true);
+            float fade = Mathf.InverseLerp(140,190,offsetM.magnitude);
+            return altitudeM < water * (1 - Mathf.SmoothStep(0,1,fade));
+        }
+        // Retain the mean-sphere altitude for intersections. Deep cameras
+        // still need the actual water column for absorption and caustics.
+        public float WaterClearance => EyeClearance ?? ComputeClearance();
+        private float ComputeClearance() => OceanOrigin.z>12 || Surface.x<=0 || OceanOrigin.w<=0
+            ? OceanOrigin.z : OceanOrigin.z-WindSwell.Height(Swell,Vector2.zero)-PatchAtEye-TrailAtEye;
+        public bool BelowWater => Surface.x>0 && OceanOrigin.w>0 && (OceanOrigin.z< -12 || WaterClearance<0);
         public StormField Storm;
         public VolumeCloudLayer StormLayer;
         public Texture RainMap;

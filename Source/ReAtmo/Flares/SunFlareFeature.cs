@@ -213,10 +213,11 @@ namespace ReAtmo.Flares
             }
 
             if (!local) return;
+            PlanetView sea = planets.Count > 0 && planets[0].OceanOrigin.w > 0 ? planets[0] : null;
             if (exhaustFlare.Value) SubmitNozzle();
             if (lightFlare.Value)
             {
-                int count = lamps.Collect(context.Frame, settings.WorkScale);
+                int count = lamps.Collect(context.Frame, settings.WorkScale, sea);
                 for (int i = 0; i < count; i++)
                 {
                     lamps.SetSource(i, emitter, out Vector2 lampScreen, out float lampEdge);
@@ -228,7 +229,7 @@ namespace ReAtmo.Flares
             void SubmitNozzle()
             {
                 var engine = FeatureRegistry.Get<EnvironmentFeature>()?.ActiveEngines;
-                int count = plumes.Collect(engine, context.Frame, settings.WorkScale);
+                int count = plumes.Collect(engine, context.Frame, settings.WorkScale, sea);
                 for (int i = 0; i < count; i++)
                 {
                     plumes.SetSource(i, nozzleLens, emitter, out Vector2 screen, out float edge);

@@ -204,6 +204,8 @@ namespace ReAtmo.RenderCore
             view.TrailEast=bodyToWorld.MultiplyVector(tangent);
             view.TrailNorth=bodyToWorld.MultiplyVector(binormal);
             view.WaterTrail=texture;
+            view.TrailSamples=pixels;
+            view.TrailAtEye=WindSwell.LocalHeight(pixels,Side,view.TrailOrigin,view.TrailEast,view.TrailNorth,true);
         }
 
         void Bake(double now)

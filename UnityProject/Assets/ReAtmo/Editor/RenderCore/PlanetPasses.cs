@@ -469,7 +469,7 @@ namespace ReAtmo.RenderCore
 
         internal static void DrawPlasma(CommandBuffer cb, Material material, PlanetView view, Camera camera, PassSettings settings,bool clip)
         {
-            if (material == null || view.PlasmaCenter.w <= 0) return;
+            if (material == null || view.PlasmaCenter.w <= 0 || view.BelowWater) return;
             FillCommon(view, camera, settings);
             block.SetVector("_RP_Centre", view.PlasmaCenter);
             block.SetVector("_RP_Wind", view.PlasmaWind);
@@ -672,6 +672,7 @@ namespace ReAtmo.RenderCore
                     block.SetVector("_RE_Anchor",pv.SurfaceAnchor);
                     block.SetVector("_RE_CamMotion",pv.CamMotion);
                     block.SetVector("_RE_Origin",pv.OceanOrigin);
+                    block.SetFloat("_RE_WaterClearance",pv.WaterClearance);
                     block.SetVector("_RE_Strike",pv.Strike);
                     block.SetVector("_RE_East",pv.WaterEast);
                     block.SetVector("_RE_Wind",pv.WaterAxis);
@@ -684,7 +685,7 @@ namespace ReAtmo.RenderCore
                 }
                 run.Capture(cb, s.HdrTarget, eligible, clip);
                 bool reflect=pv.Surface.x>0 || (pv.UseDepth && (pv.Surface.y>0.01f || pv.RainMap!=null));
-                bool nearWater=!s.DisableSeaReflections && !pv.BelowWater && pv.Surface.x>0 && pv.OceanOrigin.z> -8 && pv.OceanOrigin.z<205;
+                bool nearWater=!s.DisableSeaReflections && !pv.BelowWater && pv.Surface.x>0 && pv.OceanOrigin.z<205;
                 block.SetFloat("_RE_SceneReflection", nearWater ? 1 : 0);
                 float workScale = s.WorkScale;
                 if (reflect)

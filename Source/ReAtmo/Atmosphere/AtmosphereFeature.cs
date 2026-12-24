@@ -222,7 +222,7 @@ namespace ReAtmo.Atmosphere
                         // The approximate atmosphere compositor itself remains
                         // selectable. A local ocean needs depth and scene color.
                         current.ExactComposite = true;
-                        rc.Hook.ExposeSeabed(pv.OceanOrigin.z);
+                        rc.Hook.ExposeSeabed(Mathf.Min(pv.OceanOrigin.z,pv.WaterClearance));
                     }
                     bool refract = (rc.Kind == CameraKind.Local || rc.Kind == CameraKind.LocalFar) &&
                         (pv.BowShock.w > 0 || (pv.BlastRefraction && pv.RefractionGain > 0.025f));

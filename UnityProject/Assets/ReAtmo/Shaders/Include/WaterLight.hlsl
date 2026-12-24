@@ -46,7 +46,7 @@ float FocusedLight(float2 p)
     return focus;
 }
 
-float3 SubmergedView(PlanetRay ray,float3 up,float3 east,float3 north,float eye,
+float3 SubmergedView(PlanetRay ray,float3 up,float3 east,float3 north,float clearance,
                      float surfaceT,float sun,float3 original)
 {
     float z=min(ray.sceneT,surfaceT);
@@ -55,7 +55,7 @@ float3 SubmergedView(PlanetRay ray,float3 up,float3 east,float3 north,float eye,
     float3 source=0;
     float3 beam=WaterSun(up);
     float2 horizontal=OceanPlane(beam,east,north)*0.001/max(0.5,dot(beam,up));
-    float depth=max(0,-1000*eye);
+    float depth=max(0,-clearance);
     float direction=dot(ray.dir,up);
     float2 planar=OceanPlane(ray.dir,east,north)*0.001;
     float2 start=_RE_Origin.xy+horizontal*depth;
