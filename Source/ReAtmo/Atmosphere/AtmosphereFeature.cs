@@ -63,12 +63,14 @@ namespace ReAtmo.Atmosphere
             flipCopy = settings.Bool("flipCopy", false);
         }
 
-        public bool CanDraw(PlanetView view) { return IsRunning && material != null && view.HasAtmosphere; }
+        internal bool CanReplaceSky => IsRunning && material != null && lutMaterial != null;
+        public bool CanDraw(PlanetView view) { return CanReplaceSky && view.HasAtmosphere; }
 
         public override void Create() { CreateMaterials(); }
 
         public override void OnShadersReloaded()
         {
+            StockSuppressor.RestoreAtmosphere();
             DestroyMaterials();
             CreateMaterials();
             // Tables were rendered with the old shader.
@@ -88,7 +90,8 @@ namespace ReAtmo.Atmosphere
 
         private void CreateMaterials()
         {
-            lutMaterial = ShaderLibrary.CreateMaterial(AtmosphereLuts.ShaderName);
+            if (PlatformCaps.FloatRenderTargets)
+                lutMaterial = ShaderLibrary.CreateMaterial(AtmosphereLuts.ShaderName);
             material = ShaderLibrary.CreateMaterial(PlanetPasses.AtmosphereShader);
             tornadoMaterial = ShaderLibrary.CreateMaterial(PlanetPasses.TornadoShader);
             plasmaMaterial = ShaderLibrary.CreateMaterial(PlanetPasses.PlasmaShader);
@@ -148,8 +151,14 @@ namespace ReAtmo.Atmosphere
         public override void FrameUpdate()
         {
             // Tables are built here, outside camera rendering, the frame after a body is first needed.
-            if (lutMaterial == null) return;
-            foreach (PlanetAssets a in PlanetAssetCache.All) a.EnsureLuts(lutMaterial);
+            if (!CanReplaceSky) return;
+            foreach (PlanetAssets a in PlanetAssetCache.All)
+            {
+                if (a.Medium == null || a.LutsReady) continue;
+                if (a.Luts != null) StockSuppressor.RestoreAtmosphere();
+                a.EnsureLuts(lutMaterial);
+                if (a.LutsReady) StockSuppressor.RefreshAtmospheres();
+            }
         }
 
         public override bool AcceptsCamera(CameraKind kind)

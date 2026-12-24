@@ -98,6 +98,7 @@ namespace ReAtmo.Rendering
                 Log.Error("shader not found in bundle: " + shaderName);
                 return null;
             }
+            if (!s.isSupported) return null;
             return new Material(s) { hideFlags = HideFlags.HideAndDontSave };
         }
 

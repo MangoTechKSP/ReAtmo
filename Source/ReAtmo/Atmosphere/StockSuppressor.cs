@@ -44,7 +44,7 @@ namespace ReAtmo.Atmosphere
             Sun star=Sun.Instance;
             CelestialBody planet=FlightGlobals.currentMainBody;
             if(star==null || star.sun==null || planet==null || star.sun==planet ||
-               BodyRegistry.Get(planet)?.Config?.Atmosphere==null)
+               !Rendering.PlanetAssetCache.HasReadyAtmosphere(planet.bodyName))
             { RestoreSun(); return; }
             Light light=star.sunLight;
             if(light==null || light.type!=LightType.Directional || (light.cullingMask & 1)==0)
@@ -105,6 +105,9 @@ namespace ReAtmo.Atmosphere
 
         // ------------------------------------------------------------------ atmosphere
 
+        // A newly built table can become drawable between the periodic scene scans.
+        internal static void RefreshAtmospheres() => nextApply = 0f;
+
         private static void SuppressAtmosphere()
         {
             // Re-applied now and then: bodies load and unload, and the game re-enables some of these itself.
@@ -116,7 +119,7 @@ namespace ReAtmo.Atmosphere
             for (int i = 0; i < bodies.Count; i++)
             {
                 BodyBinding b = bodies[i];
-                if (b.Body == null || b.Config == null || b.Config.Atmosphere == null) continue;
+                if (b.Body == null || !Rendering.PlanetAssetCache.HasReadyAtmosphere(b.Name)) continue;
 
                 if (b.Afg != null)
                     foreach (Renderer r in b.Afg.GetComponents<Renderer>()) Hide(r);
@@ -134,7 +137,7 @@ namespace ReAtmo.Atmosphere
             }
 
             foreach (MenuPlanet p in MenuScene.Planets)
-                if (p.Renderer != null)
+                if (p.Renderer != null && Rendering.PlanetAssetCache.HasReadyAtmosphere(p.BodyName))
                 {
                     SuppressRim(p.Renderer);
                     SuppressMirageAtmosphere(p.Renderer.sharedMaterial);
@@ -179,7 +182,7 @@ namespace ReAtmo.Atmosphere
             m.SetTexture(RimRamp, noRim);
         }
 
-        private static void RestoreAtmosphere()
+        internal static void RestoreAtmosphere()
         {
             RestoreSun();
             if (!AtmosphereApplied) return;
