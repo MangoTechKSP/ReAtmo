@@ -66,6 +66,37 @@ namespace ReAtmo.RenderCore
         /// <summary>Camera position relative to the planet centre, kilometres, world orientation.</summary>
         public Vector3 CameraPosKm;
         public int JetCount;
+        public const int HeatCapacity = 8;
+        public int JetHeatCount;
+        public Vector4 JetHeatBounds;
+        public readonly Vector4[] JetHeatPoint = new Vector4[HeatCapacity], JetHeatState = new Vector4[HeatCapacity];
+
+        public void AddJetHeat(Vector3 center, float radius, float heat, float steam)
+        {
+            if (JetHeatCount >= HeatCapacity) return;
+            // Test one conservative sphere before looping over impacts per pixel.
+            if (JetHeatCount == 0) JetHeatBounds = new Vector4(center.x, center.y, center.z, radius*radius);
+            else
+            {
+                float span = (center - (Vector3)JetHeatBounds).magnitude + radius;
+                JetHeatBounds.w = Mathf.Max(JetHeatBounds.w, span*span);
+            }
+            JetHeatPoint[JetHeatCount] = new Vector4(center.x, center.y, center.z, radius);
+            JetHeatState[JetHeatCount++] = new Vector4(heat, 0, 0, 0);
+            if (steam < 0.015f || center.sqrMagnitude > 240*240) return;
+            // Reuse the matching dust emitter when enabled. Negative w marks
+            // steam; x allows dry ground to retain that emitter's original dust.
+            int index = WashCount;
+            for (int i = 0; i < WashCount; i++)
+                if (WashCenter[i].w > 0 && SprayVelocity[i].w == 0 &&
+                    ((Vector3)WashCenter[i] - center).sqrMagnitude < radius*radius*0.25f)
+                { index = i; break; }
+            if (index >= WashCenter.Length) return;
+            bool dust = index < WashCount;
+            if (!dust) WashCenter[WashCount++] = new Vector4(center.x, center.y, center.z, steam);
+            SprayVelocity[index] = new Vector4(dust ? 1 : 0, steam, 0, -radius);
+        }
+
         public int WashCount;
         public readonly Vector4[] WashCenter=new Vector4[4];
         public readonly Vector4[] SprayVelocity=new Vector4[4];

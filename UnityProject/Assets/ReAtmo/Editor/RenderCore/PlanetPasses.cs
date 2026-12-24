@@ -692,6 +692,13 @@ namespace ReAtmo.RenderCore
                 block.SetFloat("_RE_MoonBow",pv.MoonBow ? 1f : 0f);
                 block.SetVector("_RE_Snow",pv.SnowSurface);
                 block.SetVector("_RE_SnowExclusion",pv.SnowExclusion);
+                if (pv.JetHeatCount > 0)
+                {
+                    block.SetInt("_RE_HeatCount",pv.JetHeatCount);
+                    block.SetVector("_RE_HeatBounds",pv.JetHeatBounds);
+                    block.SetVectorArray("_RE_HeatPoint",pv.JetHeatPoint);
+                    block.SetVectorArray("_RE_HeatState",pv.JetHeatState);
+                }
                 block.SetVector("_RE_Climate",pv.AirOpticsClimate);
                 block.SetVector("_RE_Weather",pv.Weather);
                 Vector4 season=pv.Season;

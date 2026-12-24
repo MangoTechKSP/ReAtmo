@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.3.88
+
+- Melt nearby snow, dry water films and loft steam at active engine impacts. Reuse the surface spray pass, sample moisture at the impact and retain up to eight body-fixed marks.
+- Reject unused droplet vertices and fully hidden spray fragments before evaluating noise.
+
 ## 1.3.87
 
 - Keep settled snow visible through orbital views with a body-fixed seasonal cover map. Match the precipitation field, preserve coastlines and clear stale cover on clock rewinds.

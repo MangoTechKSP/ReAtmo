@@ -29,7 +29,8 @@ namespace ReAtmo
         BoolSetting glStormFeedback,cloudLightning;
         readonly WheelWeather wheels=new WheelWeather();
         readonly WaterTrail waterTrail=new WaterTrail();
-        BoolSetting jetWind,optics,haze,basinFog,rainbow,moonBow,fogBow,evaporation,wetGrip,airWash,shipFoam,lens,tornadoes,reentryPlasma,bowShock;
+        readonly JetHeatHistory heatMarks = new JetHeatHistory();
+        BoolSetting jetHeat,jetWind,optics,haze,basinFog,rainbow,moonBow,fogBow,evaporation,wetGrip,airWash,shipFoam,lens,tornadoes,reentryPlasma,bowShock;
         Vector4 tornado;
         int tornadoFrame = -1;
         double tornadoSampleTime = double.NaN;
@@ -89,6 +90,7 @@ namespace ReAtmo
             wind=b.Bool("wind",true);
             glStormFeedback=b.Bool("glStormFeedback",false);
             jetWind=b.Bool("jetWind",true);
+            jetHeat=b.Bool("jetHeat",true);
             optics=b.Bool("optics",true);
             haze=b.Bool("haze",true);
             basinFog=b.Bool("basinFog",true);
@@ -150,6 +152,7 @@ namespace ReAtmo
             engines.Clear(); flightTrails.Clear(); stormField.Clear(); wheels.Clear(); waterTrail.Clear();
             Blasts.Sync(false);
             plasmaHull.Clear();
+            heatMarks.Clear();
             owner=climateBody=stormOwner=null; floating=null; seaReady=false; simulating=false; vapour=particles=0;
             motions.Clear();
             tornadoBody=null; tornadoFrame=-1; tornadoSampleTime=double.NaN;
@@ -174,6 +177,7 @@ namespace ReAtmo
                 flightTrails.Clear();
             }
             else flightTrails.Retain(trailSmoke.Value && !externalTrails, contrails.Value);
+            if (!run || !FlightGlobals.ready || !weather.Value || !jetHeat.Value) heatMarks.Clear();
             if(!run || !weather.Value) { stormField.Clear(); stormOwner=null; }
             else if(!snowCover.Value) stormField.ReleaseSnow();
             UpdateStormFeedback(run && weather.Value);
@@ -258,7 +262,9 @@ namespace ReAtmo
             bool jetVisuals=weather.Value || (ripples.Value && craft?.mainBody?.ocean==true);
             bool smoke = trailSmoke.Value && !externalTrails;
             bool sharedJets = interaction.Value || (jets && (jetLoads || jetVisuals));
-            UpdateEngines(craft, lensEngines || sharedJets || smoke || contrails.Value, sharedJets);
+            bool heat = jetHeat.Value && weather.Value && craft != null && craft.altitude - craft.terrainAltitude < 245;
+            UpdateEngines(craft, lensEngines || sharedJets || smoke || contrails.Value || heat, sharedJets);
+            if (heat && engines.Count > 0) heatMarks.Record(craft, engines, Planetarium.GetUniversalTime());
             bool sampleTrails = (smoke || contrails.Value) && engines.Count > 0 && craft.mainBody?.atmosphere == true;
             double trailTime = sampleTrails ? Planetarium.GetUniversalTime() : 0;
             Vector3? trailWind = null;
@@ -926,6 +932,8 @@ namespace ReAtmo
                     waterQuality.Value,waterRange.Value,waterResponse.Value);
             else surface.Clear();
             if (pv.Surface.x > 0 && pv.OceanOrigin.w > 0) pv.CacheClearance();
+            if (rainy && jetHeat.Value && pv.UnitsToKm <= 0.001f && !pv.BelowWater)
+                heatMarks.Fill(pv, body, camera);
             UpdateLens(pv,renderCamera,pv.Weather.x,pv.Weather.y,pv.BelowWater);
         }
     }

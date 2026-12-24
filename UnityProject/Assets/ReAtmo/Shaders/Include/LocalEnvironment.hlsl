@@ -1,6 +1,8 @@
 // World-space weather and water share the existing scene colour and depth.
 float4 _RE_Swell[5], _RE_Origin, _RE_Surface, _RE_Weather, _RE_Wind, _RE_Patch, _RE_Sea, _RE_Drift, _RE_Strike, _RE_Anchor, _RE_Season;
 float4 _RE_CamMotion, _RE_SurfaceFlow, _RE_Lens;
+int _RE_HeatCount;
+float4 _RE_HeatPoint[8], _RE_HeatState[8], _RE_HeatBounds;
 #include "StormField.hlsl"
 float4x4 _RE_Body;
 sampler2D _RE_Waves, _RE_Mirror;
@@ -712,6 +714,27 @@ void ApplyEnvironment(FullscreenVaryings i,inout float3 scene,inout float3 lum,i
         }
         else if(ray.geometry)
         {
+            // Work on the opaque ground hit only, never on the sea or sky.
+            // Fresh meltwater glistens until sustained heating dries the film.
+            float3 fromHeat=geom*1000-_RE_HeatBounds.xyz;
+            UNITY_BRANCH if(_RE_HeatCount>0 && dot(fromHeat,fromHeat)<_RE_HeatBounds.w &&
+                slope>0.34 && wetness+snowCover>0.001)
+            {
+                float heat=0;
+                UNITY_LOOP for(int h=0; h<_RE_HeatCount; h++)
+                {
+                    float4 mark=_RE_HeatPoint[h];
+                    float3 delta=geom*1000-mark.xyz;
+                    float height=dot(delta,up);
+                    float d2=(dot(delta,delta)+3*height*height)/(mark.w*mark.w);
+                    heat=max(heat,_RE_HeatState[h].x*(1-smoothstep(0.045,1,d2)));
+                }
+                float melted=smoothstep(0.02,0.56,heat);
+                float dry=smoothstep(0.22,0.93,heat);
+                wetness=saturate(wetness+snowCover*_RE_Snow.x*melted*0.78)*(1-dry);
+                snowCover*=1-melted;
+                impact*=1-dry;
+            }
             UNITY_BRANCH if(wetness>0 || rain>0)
             {
                 // Procedural 16K grid over 256 metres. Interpolate at the
