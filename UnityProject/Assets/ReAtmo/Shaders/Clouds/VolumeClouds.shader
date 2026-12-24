@@ -46,33 +46,39 @@ Shader "ReAtmo/Clouds/Volume"
             return rim*rim*0.76-rare*rare*0.38;
         }
 
-        float CloudCompression(float3 p,float lengthKm)
+        // Integrate only the pressure profile inside an existing cloud step.
+        // Neither pressure nor its bounds may move any weather or lighting sample.
+        // x is the signed change in optical length, y is its compressed part.
+        float2 PressureIntegral(float3 dir,float2 interval,bool bow)
         {
-            float response=0;
-            UNITY_BRANCH if(_RV_Shocks.x>0)
+            float span=interval.y-interval.x;
+            if(span<=0) return 0;
+            float a=_RV_BowFlow.w;
+            float width=bow ? 0.85*a : 0.006+0.038*_RV_Front.w;
+            float slope2=_RV_Shocks.z*_RV_Shocks.z;
+            float3 origin=bow ? _RV_BowTip.xyz : _RV_Front.xyz;
+            float2 sum=0;
+            int count=bow ? 24 : 10;
+            float ds=span/count;
+            UNITY_LOOP for(int j=0;j<count;j++)
             {
-                float3 rel=p-_RV_BowTip.xyz;
-                float a=_RV_BowFlow.w;
-                float back=-dot(rel,_RV_BowFlow.xyz);
-                if(back>-a && back<9*a)
+                float3 rel=dir*(interval.x+(j+0.5)*ds)-origin;
+                float response;
+                if(bow)
                 {
-                    // Signed first-order normal distance to the optical bow.
+                    float back=-dot(rel,_RV_BowFlow.xyz);
+                    if(back<=-a || back>=9*a) continue;
                     float radial2=max(0,dot(rel,rel)-back*back);
-                    float slope2=_RV_Shocks.z*_RV_Shocks.z;
                     float q=3.7*a+back*slope2;
                     float d=(radial2-back*(7.4*a+back*slope2))*0.5*rsqrt(max(1e-12,radial2+q*q));
-                    float width=max(0.46*a,0.57*lengthKm);
-                    response+=_RV_Shocks.x*(1-smoothstep(4*a,9*a,back))*PressureResponse(d/width)*min(1,a/width);
+                    response=(1-smoothstep(4*a,9*a,back))*PressureResponse(d/width);
                 }
+                else response=PressureResponse((length(rel)-_RV_Front.w)/width);
+                sum+=float2(response,max(0,response));
             }
-            UNITY_BRANCH if(_RV_Shocks.y>0)
-            {
-                float width=max(0.006+0.038*_RV_Front.w,0.55*lengthKm);
-                float d=length(p-_RV_Front.xyz)-_RV_Front.w;
-                response+=_RV_Shocks.y*PressureResponse(d/width);
-            }
-            return max(0.2,1+response);
+            return sum*(ds*(bow ? _RV_Shocks.x : _RV_Shocks.y));
         }
+
         float3 _RV_CameraDelta;
         sampler2D _RV_LastLight, _RV_LastMoments;
         float4 _RV_Upper;
@@ -361,7 +367,7 @@ Shader "ReAtmo/Clouds/Volume"
                     }
                 }
                 int wakeRefinements=20;
-                int pressureSteps=12;
+                float pressureChange=0;
                 // Add samples only for a long path through cloud. The remaining
                 // distance sets a coverage floor even on the last iteration.
                 int maxSteps = steps + (int)(steps * 0.5 * smoothstep(6.0, 24.0, span));
@@ -391,7 +397,6 @@ Shader "ReAtmo/Clouds/Volume"
                     float lo = cursor;
                     float hi = min(segmentEnd, cursor + spacing);
                     cursor = hi;
-                    float coarseEnd=hi;
                     // Preserve the regular march outside the short trail.
                     if(wakeRefinements>0 && hi>wakeBegin && lo<wakeEnd && hi-lo>0.041)
                     {
@@ -402,26 +407,6 @@ Shader "ReAtmo/Clouds/Volume"
                             hi=cursor=split;
                             s--;
                             wakeRefinements--;
-                        }
-                    }
-                    bool wave=false;
-                    UNITY_BRANCH if(_RV_Shocks.x+_RV_Shocks.y>0)
-                    {
-                        bool bow=hi>bowSpan.x && lo<bowSpan.y;
-                        bool firstPulse=hi>pulseA.x && lo<pulseA.y;
-                        bool pulse=firstPulse || (hi>pulseB.x && lo<pulseB.y);
-                        wave=bow || pulse;
-                        if(wave && pressureSteps>0)
-                        {
-                            float enter=min(bow?bowSpan.x:1e20,pulse?(firstPulse?pulseA.x:pulseB.x):1e20);
-                            float stepKm=max(lo*_RA_March.z,max(0.002,bow ? _RV_BowFlow.w : 0.007+_RV_Front.w*0.04));
-                            float cut=max(lo,enter)+stepKm;
-                            if(cut<hi-0.001)
-                            {
-                                if(hi==coarseEnd) s--;
-                                hi=cursor=cut;
-                                pressureSteps--;
-                            }
                         }
                     }
                     float dt = hi - lo;
@@ -457,9 +442,23 @@ Shader "ReAtmo/Clouds/Volume"
                             density+=mist*smoothstep(0.0,0.17,height)*(1-smoothstep(0.58,0.83,height));
                         }
                     }
-                    if(wave && density>0) density*=CloudCompression(relative,max(dt,footprint));
                     prevDensity = density;
                     if (density <= 0.0) continue;
+                    float compressedFraction=0;
+                    UNITY_BRANCH if(_RV_Shocks.x+_RV_Shocks.y>0)
+                    {
+                        float2 integral=0;
+                        if(hi>bowSpan.x && lo<bowSpan.y)
+                            integral+=PressureIntegral(ray.dir,float2(max(lo,bowSpan.x),min(hi,bowSpan.y)),true);
+                        if(hi>pulseA.x && lo<pulseA.y)
+                            integral+=PressureIntegral(ray.dir,float2(max(lo,pulseA.x),min(hi,pulseA.y)),false);
+                        if(hi>pulseB.x && lo<pulseB.y)
+                            integral+=PressureIntegral(ray.dir,float2(max(lo,pulseB.x),min(hi,pulseB.y)),false);
+                        float2 fraction=integral/dt;
+                        density*=max(0.2,1+fraction.x);
+                        compressedFraction=fraction.y;
+                        pressureChange=max(pressureChange,abs(fraction.x)+fraction.y);
+                    }
                     float terrainLight=1;
                     UNITY_BRANCH if (_RV_East.w > 0 && _RV_TerrainShadows>0)
                     {
@@ -602,7 +601,7 @@ Shader "ReAtmo/Clouds/Volume"
                         UNITY_BRANCH if (moonCorona) coronaLight += w * moonLight;
                     }
                     float compressed=wake.y*(1-wake.x);
-                    source*=1+0.54*compressed;
+                    source*=1+0.54*compressed+1.15*compressedFraction;
                     source+=compressed*(0.0036*sky+sun*(0.0028*occlusion));
 
 
@@ -667,7 +666,7 @@ Shader "ReAtmo/Clouds/Volume"
                         float3 lateral = cross(_RV_CameraDelta,ray.dir);
                         float travel = dot(lateral,lateral)/max(0.01,expected*expected);
                         trust *= 1.0 - 0.78*smoothstep(0.000002,0.00014,travel);
-                        if(wakeEnd>0 || bowSpan.y>0 || pulseA.y>0 || pulseB.y>0) trust*=0.18;
+                        trust*=wakeEnd>0 ? 0.18 : lerp(1,0.18,saturate(pressureChange*8));
                         float4 range = 0.28 * o.light + float4(0.005,0.005,0.005,0.1);
                         o.light = lerp(o.light,clamp(old,o.light-range,o.light+range),_RV_Temporal.y*trust);
                     }

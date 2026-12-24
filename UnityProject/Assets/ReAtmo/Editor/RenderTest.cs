@@ -3464,14 +3464,25 @@ namespace ReAtmo.EditorTools
                 }
                 var baseline=Frame("control");
                 view.CloudShocks=true;
+                // Positive, but below half an ulp at unit density. Keep the same
+                // intersections and pressure quadrature with no visible response.
+                const float neutral=1e-9f;
                 view.PressureFront=new Vector4(0,0,.23f,.085f);
+                view.PressureGain=neutral;
+                var pulseZero=Frame("pulse-zero");
+                view.PressureGain=.013f;
+                int weakPulse=Changed(pulseZero,Frame("pulse-tiny"));
                 view.PressureGain=.95f;
-                int small=Changed(baseline,Frame("pulse-a"));
+                int small=Changed(pulseZero,Frame("pulse-a"));
                 view.PressureFront.w=.147f;
                 int large=Changed(baseline,Frame("pulse-b"));
                 view.PressureGain=0;
-                BowShockPass.Fit(view,new Vector3(0,0,.17f),new Vector3(.008f,.034f,.008f),Matrix4x4.identity,Vector3.down,2.5f,1);
-                int bow=Changed(baseline,Frame("bow"));
+                BowShockPass.Fit(view,new Vector3(0,0,.17f),new Vector3(.008f,.034f,.008f),Matrix4x4.identity,Vector3.down,2.5f,neutral);
+                var bowZero=Frame("bow-zero");
+                view.BowShock.w=.019f;
+                int weakBow=Changed(bowZero,Frame("bow-tiny"));
+                view.BowShock.w=1;
+                int bow=Changed(bowZero,Frame("bow"));
                 view.CloudShocks=false;
                 int disabled=Changed(baseline,Frame("disabled"));
                 view.CloudShocks=true;
@@ -3479,9 +3490,87 @@ namespace ReAtmo.EditorTools
                 view.PressureFront.y=6;
                 view.BowShock.y=6;
                 int outside=Changed(baseline,Frame("outside-layer"));
-                Debug.Log($"[ReAtmoTest] pressure small={small} large={large} bow={bow} disabled={disabled} outside={outside}");
-                if(small<10 || large<10 || bow<10 || disabled!=0 || outside!=0)
-                    throw new Exception("Cloud pressure feedback is missing or affects inactive views");
+                int residual=Changed(baseline,pulseZero)+Changed(baseline,bowZero);
+                Debug.Log($"[ReAtmoTest] pressure small={small} large={large} bow={bow} disabled={disabled} outside={outside} neutral={residual} weak={weakPulse}/{weakBow}");
+                if(small<10 || large<10 || bow<10 || disabled!=0 || outside!=0 || residual!=0 ||
+                   weakPulse*4>=small || weakBow*4>=bow)
+                    throw new Exception("Pressure sampling displaced the cloud or obscured the response");
+
+                // A broken deck viewed from its lower edge. Check the raw
+                // transmittance as well as the final atmospheric composite.
+                deck.Release();
+                deck.ThicknessKm=deck.Flat.ThicknessKm=.65f;
+                deck.Density=9;
+                deck.ShapeSizeKm=.42f;
+                deck.DetailSizeKm=.066f;
+                deck.Flat.AltitudeKm=1.825f;
+                deck.Flat.ShellRadiusM=(view.RadiusKm+deck.Flat.AltitudeKm)*1000;
+                deck.Flat.Coverage=.66f;
+                view.CameraPosKm=Vector3.up*(medium.GroundRadius+1.52f);
+                cam.transform.rotation=Quaternion.Euler(-15,0,0);
+                view.PressureFront=new Vector4(0,.091f,.25f,.112f);
+                view.BowShock=Vector4.zero;
+                view.PressureGain=0;
+                var light=new RenderTexture(SequenceWidth/2,SequenceHeight/2,0,RenderTextureFormat.ARGBHalf,RenderTextureReadWrite.Linear);
+                try
+                {
+                    light.Create();
+                    testBeforeAir=cb=>cb.CopyTexture(new RenderTargetIdentifier(ShaderIds.VolBuffer0),new RenderTargetIdentifier(light));
+                    var edge=Frame("edge-control");
+                    byte[] control=ReadCloudDepthBytes(light,TextureFormat.RGBAHalf);
+                    void CheckEdge(string name)
+                    {
+                        int pixels=Changed(edge,Frame("edge-"+name));
+                        byte[] current=ReadCloudDepthBytes(light,TextureFormat.RGBAHalf);
+                        int partial=0,clear=0;
+                        for(int i=6;i<current.Length;i+=8)
+                        {
+                            float t=Mathf.HalfToFloat(BitConverter.ToUInt16(control,i));
+                            float delta=Mathf.Abs(t-Mathf.HalfToFloat(BitConverter.ToUInt16(current,i)));
+                            if(t>0.05f && t<0.98f && delta>.001f) partial++;
+                            if(t==1 && delta>.001f) clear++;
+                        }
+                        Debug.Log($"[ReAtmoTest] edge {name} pixels={pixels} partial={partial} clear={clear}");
+                        if(pixels<100 || partial<32 || clear!=0)
+                            throw new Exception("Missing cloud edge pressure or pressure in clear air: "+name);
+                    }
+                    view.PressureGain=1;
+                    CheckEdge("pulse");
+                    view.PressureGain=0;
+                    BowShockPass.Fit(view,(Vector3)view.PressureFront,new Vector3(.012f,.035f,.012f),Matrix4x4.identity,Vector3.down,2.5f,1);
+                    CheckEdge("bow");
+
+                    // An elevated cloud deck on a rescaled or custom body.
+                    // A 20 km camera is above the local surface-effects cutoff.
+                    deck.Release();
+                    deck.BottomKm=19;
+                    deck.ThicknessKm=deck.Flat.ThicknessKm=3;
+                    deck.Flat.AltitudeKm=20.5f;
+                    deck.Flat.ShellRadiusM=(view.RadiusKm+20.5f)*1000;
+                    deck.Flat.Coverage=.84f;
+                    view.CameraPosKm=Vector3.up*(view.RadiusKm+20);
+                    view.CloudShocks=false;
+                    if(!VolumeCloudPass.WakeInRange(view.Volumes,20,1) ||
+                        VolumeCloudPass.WakeInRange(view.Volumes,18,1) ||
+                        VolumeCloudPass.WakeInRange(view.Volumes,20,226))
+                        throw new Exception("Upper deck wake gate");
+                    cam.transform.rotation=Quaternion.identity;
+                    var calm=Frame("high-calm");
+                    view.WakeNodes[0]=new Vector4(.11f,0,.31f,.064f);
+                    view.WakeNodes[1]=new Vector4(-.24f,-.035f,.49f,.078f);
+                    view.WakeMotion[0]=new Vector4(.45f,0,.89f,0);
+                    view.WakeMotion[1]=new Vector4(.45f,0,.89f,1);
+                    view.SetWakeBounds(2);
+                    int wakePixels=Changed(calm,Frame("high-wake"));
+                    Debug.Log("[ReAtmoTest] upper cloud wake pixels="+wakePixels);
+                    if(wakePixels<50) throw new Exception("Missing upper deck wake");
+                }
+                finally
+                {
+                    testBeforeAir=null;
+                    light.Release();
+                    UnityEngine.Object.DestroyImmediate(light);
+                }
             }
             finally
             {
