@@ -50,7 +50,7 @@ float4 BakeStorm(FullscreenVaryings i):SV_Target
     {
         float2 uv=float2(dot(plane,_RW_HeightX.xyz)+_RW_HeightX.w,dot(plane,_RW_HeightY.xyz)+_RW_HeightY.w);
         float edge=max(abs(uv.x-0.5),abs(uv.y-0.5));
-        float terrain=tex2Dlod(_RV_Terrain,float4(saturate(uv),0,0)).r*16;
+        float terrain=GroundHeight(tex2Dlod(_RV_Terrain,float4(saturate(uv),0,0)).r);
         float local=1-smoothstep(0.37,0.49,edge);
         kelvin-=(terrain-_RW_Thermal.y)*6.5*local;
         float top=_RV_Shell.y-_RW_Centre.w;

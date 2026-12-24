@@ -294,6 +294,8 @@ namespace ReAtmo.UI
                 "Regenbogen bei Sonnenschein und Niederschlag", "Arc-en-ciel dans les précipitations ensoleillées", "Arcoíris en precipitaciones iluminadas por el Sol", "Arco-íris na precipitação iluminada pelo Sol", "Arcobaleno nelle precipitazioni illuminate dal Sole"),
             ["set_environment_moonBow"] = Text("Moonbows", "月虹", "月虹", "Лунные радуги", "月虹",
                 "Mondregenbögen", "Arcs-en-ciel lunaires", "Arcoíris lunares", "Arcos-íris lunares", "Arcobaleni lunari"),
+            ["set_environment_basinFog"] = Text("Valley and basin fog", "山谷与盆地雾", "山谷與盆地霧", "Туман в долинах и котловинах", "谷霧・盆地霧",
+                "Tal- und Beckennebel", "Brume de vallée et de bassin", "Niebla de valles y cuencas", "Nevoeiro de vales e bacias", "Nebbia nelle valli e nelle conche"),
             ["set_environment_fogBow"] = Text("Fog bows", "雾虹", "霧虹", "Туманные радуги", "白虹",
                 "Nebelbögen", "Arcs de brouillard", "Arcos de niebla", "Arcos de neblina", "Archi di nebbia"),
             ["set_environment_reentryPlasma"] = Text("Reentry plasma", "再入等离子体", "再入電漿", "Плазма при входе в атмосферу", "再突入プラズマ",

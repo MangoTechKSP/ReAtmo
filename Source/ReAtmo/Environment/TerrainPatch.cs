@@ -17,16 +17,20 @@ namespace ReAtmo
         Vector3 shownCenter,shownEast,shownNorth,groundCenter,shownGround;
         readonly Color32[] mask=new Color32[N*N];
         CelestialBody owner;
-        Texture2D texture;
+        Texture2D texture,fogTexture;
+        bool fogDirty;
         Vector3 center, east, north;
         int frame=-1;
         float refresh;
         Vector3 oldSun,oldWind;
+        Vector4 relief;
+        readonly float[] shelter=new float[N*N];
 
         public void Clear()
         {
             if(texture!=null) Object.Destroy(texture);
-            texture=null; owner=null; remaining=0; published=false;
+            if(fogTexture!=null) Object.Destroy(fogTexture);
+            texture=fogTexture=null; owner=null; remaining=0; published=false;
         }
 
         // Keep the same tangent lattice across small moves. A five-column shift
@@ -71,7 +75,7 @@ namespace ReAtmo
 
         public void Sample(PlanetView pv,CelestialBody body,Vector3 wind)
         {
-            if(body.pqsController==null || pv.CameraPosKm.magnitude-pv.RadiusKm>18f) return;
+            if(body.pqsController==null || pv.CameraPosKm.magnitude-pv.RadiusKm>32f) return;
             var local=pv.WorldToBody;
             Vector3 pos=local.MultiplyVector(pv.CameraPosKm);
             Vector3 anchor=pos.normalized*pv.RadiusKm;
@@ -94,7 +98,7 @@ namespace ReAtmo
                     Vector3d world=body.position+(Vector3d)inv.MultiplyVector(p)*1000;
                     double h=body.TerrainAltitude(body.GetLatitude(world),body.GetLongitude(world),true);
                     depths[cursor]=(byte)Mathf.RoundToInt(255*Mathf.Sqrt(Mathf.Clamp01(-(float)h/310f)));
-                    heights[cursor]=Mathf.Clamp((float)h*0.001f,0,16);
+                    heights[cursor]=double.IsNaN(h) || double.IsInfinity(h) ? 0 : Mathf.Max(0,(float)h*0.001f);
                     if(Stopwatch.GetTimestamp()>=end) break;
                 }
             }
@@ -107,6 +111,7 @@ namespace ReAtmo
                 {filterMode=FilterMode.Bilinear,wrapMode=TextureWrapMode.Clamp};
             if(Time.realtimeSinceStartup>=refresh)
             {
+                if(refresh==0) PrepareRelief();
                 var sun=local.MultiplyVector(pv.SunDir);
                 var air=local.MultiplyVector(wind).normalized;
                 if(refresh==0 || (sun-oldSun).sqrMagnitude>0.0001f || (air-oldWind).sqrMagnitude>0.005f)
@@ -121,11 +126,14 @@ namespace ReAtmo
                         float h=heights[k];
                         float shade=Ridge(k,light,slope,Cell*Cell/(2*pv.RadiusKm));
                         float barrier=Ridge(k,lee,0.09f);
-                        Color32 value=new Color(h/16,shade/16,Mathf.Clamp01((barrier-h-0.4f)*0.45f)*0.63f,1);
+                        float deficit=Mathf.Clamp01((barrier-h-0.4f)*0.45f);
+                        Color32 value=new Color((h-relief.y)/relief.x,Mathf.Clamp01((shade-relief.y)/relief.x),
+                            (128+deficit*127)/255,1);
                         value.a=depths[k];
                         mask[k]=value;
                     }
                     texture.SetPixels32(mask); texture.Apply(false,false);
+                    fogDirty=true;
                     shownGround=groundCenter; shownCenter=center; shownEast=east; shownNorth=north; published=true;
                 }
                 refresh=Time.realtimeSinceStartup+1;
@@ -140,6 +148,51 @@ namespace ReAtmo
             e.w=0.5f+Vector3.Dot(pos-shownCenter,shownEast)/Span;
             n.w=0.5f+Vector3.Dot(pos-shownCenter,shownNorth)/Span;
             pv.TerrainEast=e; pv.TerrainNorth=n; pv.Terrain=texture;
+            pv.TerrainRelief=relief;
+        }
+
+        // Only the atmospheric pass needs the shelter channel. Supply a
+        // second 2.25 KiB map on demand and use the existing terrain sampler.
+        // The cloud pass always reads its independent lee-side moisture deficit.
+        public void BindFog(PlanetView pv)
+        {
+            if(pv.Terrain==null || relief.z<=0) return;
+            if(fogTexture==null)
+            {
+                fogTexture=new Texture2D(N,N,TextureFormat.RGBA32,false,true)
+                    {filterMode=FilterMode.Bilinear,wrapMode=TextureWrapMode.Clamp};
+                fogDirty=true;
+            }
+            if(fogDirty)
+            {
+                for(int k=0;k<N*N;k++) mask[k].b=(byte)Mathf.RoundToInt(128-127*shelter[k]);
+                fogTexture.SetPixels32(mask); fogTexture.Apply(false,false);
+                fogDirty=false;
+            }
+            pv.FogTerrain=fogTexture;
+            pv.TerrainRelief.w=1;
+        }
+
+        void PrepareRelief()
+        {
+            float low=heights[0],high=low,ceiling=0;
+            for(int k=0;k<N*N;k++)
+            {
+                float h=heights[k];
+                low=Mathf.Min(low,h); high=Mathf.Max(high,h);
+                int x=k%N,y=k/N;
+                // Require raised terrain on opposite sides. A single mountain
+                // flank, the open sea and a flat plateau cannot trap cold air.
+                float sill=0;
+                if(x>=3 && x<N-3) sill=Mathf.Min(heights[k-3],heights[k+3]);
+                if(y>=3 && y<N-3) sill=Mathf.Max(sill,Mathf.Min(heights[k-3*N],heights[k+3*N]));
+                if(x>=6 && x<N-6) sill=Mathf.Max(sill,Mathf.Min(heights[k-6],heights[k+6]));
+                if(y>=6 && y<N-6) sill=Mathf.Max(sill,Mathf.Min(heights[k-6*N],heights[k+6*N]));
+                shelter[k]=h>0 && depths[k]==0 ? Mathf.InverseLerp(0.055f,0.48f,sill-h) : 0;
+                if(shelter[k]>0) ceiling=Mathf.Max(ceiling,h);
+            }
+            // Local encoding retains metre-scale relief on a high plateau.
+            relief=new Vector4(Mathf.Max(0.25f,high-low),low,ceiling,0);
         }
 
         float Ridge(int k,Vector2 dir,float drop,float curvature=0)

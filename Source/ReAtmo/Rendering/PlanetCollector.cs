@@ -68,7 +68,7 @@ namespace ReAtmo.Rendering
             PlanetView pv;
             if (!e.Pool.TryGetValue(a.Body, out pv)) e.Pool[a.Body] = pv = new PlanetView { Name = a.Body };
             pv.ForegroundCount=0;
-            pv.Terrain = pv.Ripples = pv.WaterTrail = null;
+            pv.Terrain = pv.FogTerrain = pv.Ripples = pv.WaterTrail = null;
             if (pv.WashCount>0) System.Array.Clear(pv.SprayVelocity,0,pv.SprayVelocity.Length);
             pv.WakeCount=pv.JetCount=pv.WashCount=0;
             pv.Weather = pv.Surface = pv.WaterOrigin = pv.OceanOrigin = Vector4.zero;

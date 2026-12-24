@@ -226,6 +226,54 @@ float3 FogBowLight(FullscreenVaryings i,PlanetRay ray,float distance,float altit
     return tint*beam*air*(0.075*_RE_FogBow*single*rim*visibility*sunlit);
 }
 
+// The inversion follows the basin floor, not every mountain slope. Use
+// four quadrature nodes only on cold, calm nights inside a live terrain map.
+float BasinPath(float3 dir,float distance,float altitude,float elevation)
+{
+    float span=min(distance,18.0);
+    float curvature=(1-elevation*elevation)/(2*_RA_Radii.x);
+    // Clip the integration interval before allocating the quadrature
+    // nodes. From 10 km up, a full-ray four-point rule misses a 100 m layer.
+    float begin=0;
+    UNITY_BRANCH if (elevation < -0.035)
+    {
+        float descent=rcp(-elevation);
+        begin=max(0,(altitude-_RV_Relief.z-0.34)*descent);
+        span=min(span,(altitude-_RV_Relief.y+0.055+curvature*span*span)*descent);
+        if(span<=begin) return 0;
+        // Steep views can span several kilometres of relief. Centre the
+        // samples on the actual column, using the visible endpoint as a seed.
+        if(elevation < -0.55)
+        {
+            float2 proj=TerrainUV(dir*span);
+            float floorKm=GroundHeight(tex2Dlod(_RV_Terrain,float4(proj,0,0)).r);
+            float crossing=(altitude-floorKm+curvature*span*span)*descent;
+            begin=max(begin,crossing-0.52*descent);
+            span=min(span,crossing+0.13*descent);
+            if(span<=begin) return 0;
+        }
+    }
+    span-=begin;
+    float4 t=begin+span*float4(0.06943,0.33001,0.66999,0.93057);
+    float4 h=altitude+t*(elevation+curvature*t);
+    float4 fog=0;
+    UNITY_UNROLL for(int j=0;j<4;j++)
+    {
+        float2 uv=TerrainUV(dir*t[j]);
+        float4 sampleMap=tex2Dlod(_RV_Terrain,float4(uv,0,0));
+        float pool=saturate((128-sampleMap.b*255)/127);
+        float above=h[j]-GroundHeight(sampleMap.r);
+        float edge=1-smoothstep(0.36,0.49,TerrainEdge(uv));
+        // Avoid a subsurface sheet behind a ridge or a uniform wall above it.
+        float depth=0.045+pool*0.105;
+        // Bilinear samples from a steep ridge can retain a fraction of the
+        // valley mask. Limit the inversion to the highest sheltered floor.
+        float lid=1-smoothstep(0.06,0.34,h[j]-_RV_Relief.z);
+        fog[j]=pool*pool*edge*lid*smoothstep(-0.055,0,above)*exp(-max(0,above)/depth);
+    }
+    return span*dot(fog,float4(0.17393,0.32607,0.32607,0.17393));
+}
+
 void ApplyAirOptics(FullscreenVaryings i,PlanetRay ray,float3 up,float daylight,float altitude,
     float2 rainDepth,inout float3 scene,inout float3 lum,inout float3 trans)
 {
@@ -253,6 +301,12 @@ void ApplyAirOptics(FullscreenVaryings i,PlanetRay ray,float3 up,float daylight,
         float groundDepth=0;
         UNITY_BRANCH if(ground>0)
             groundDepth=ground*LowLayerPath(distance,altitude,elevation,_RA_Radii.x,0.079);
+        UNITY_BRANCH if(_RV_Relief.w>0 && _RE_RadiationFog>0 &&
+            altitude+min(0,elevation)*min(distance,18.0)<_RV_Relief.z+1.2)
+        {
+            float pool=BasinPath(ray.dir,distance,altitude,elevation);
+            groundDepth+=pool*_RE_RadiationFog*0.92;
+        }
         depth+=groundDepth;
         float3 filter=exp(-depth*float3(0.93,1.0,1.07));
         float solar=dot(up,_RA_SunDir.xyz);
