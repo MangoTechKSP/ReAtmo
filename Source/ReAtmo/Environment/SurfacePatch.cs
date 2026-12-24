@@ -110,6 +110,8 @@ namespace ReAtmo
             var shift=travel+velocity*(float)(pv.Time-lastStep);
             pv.WaterOrigin=offset-(x*shift.x+y*shift.y)*0.001f; pv.WaterOrigin.w=1000f/fluid.Span;
             pv.WaterEast=x; pv.Ripples=map;
+            pv.PatchSamples=colors;
+            pv.PatchAtEye=WindSwell.LocalHeight(colors,fluid.Size,pv.WaterOrigin,x,y,false);
         }
     }
 }

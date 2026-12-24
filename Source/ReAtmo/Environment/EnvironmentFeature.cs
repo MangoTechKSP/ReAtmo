@@ -840,7 +840,6 @@ namespace ReAtmo
             else pv.SurfaceFlow=Vector4.zero;
             pv.Surface=new Vector4(eyeMetres>=0 || replaceOcean ? oceanWeight : 0,
                 rainy ? column.y : 0,rainy ? column.z : 0,clock);
-            UpdateLens(pv,renderCamera,pv.Weather.x,pv.Weather.y,eyeMetres<0 && replaceOcean);
             pv.WaterAxis=air;
             if(jets && rainy) engines.Precipitation(pv,offset);
             Vector4 pressure=Vector4.zero;
@@ -863,9 +862,7 @@ namespace ReAtmo
                 if(interaction.Value && craft!=null && pressure.w>0.14f && offset.sqrMagnitude<0.04f)
                 {
                     Vector2 at=craftOffset+new Vector2(pressure.x,pressure.y);
-                    float crest=0;
-                    foreach(var wave in swellWave)
-                        crest+=wave.w*Mathf.Sin(wave.z+wave.x*at.x+wave.y*at.y);
+                    float crest=WindSwell.Height(swellWave,at);
                     Vector3 centre=waveEast*at.x+waveNorth*at.y+up*(crest-eyeMetres);
                     Vector3 heading=Vector3.ProjectOnPlane((Vector3)craft.srf_velocity,up).normalized;
                     pv.AddSpray(centre,heading,up,pressure.z,pressure.w,craft.Splashed,gravity);
@@ -878,6 +875,8 @@ namespace ReAtmo
                 surface.Update(pv,craft,offset,up,jets ? engines : null,pressure,
                     waterQuality.Value,waterRange.Value,waterResponse.Value);
             else surface.Clear();
+            if (pv.Surface.x > 0 && pv.OceanOrigin.w > 0) pv.CacheClearance();
+            UpdateLens(pv,renderCamera,pv.Weather.x,pv.Weather.y,pv.BelowWater);
         }
     }
 }

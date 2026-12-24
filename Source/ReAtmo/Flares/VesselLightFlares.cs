@@ -110,7 +110,7 @@ namespace ReAtmo.Flares
             else if (source.Score > sources[weakest].Score) sources[weakest] = source;
         }
 
-        internal int Collect(FrameContext frame, float budget)
+        internal int Collect(FrameContext frame, float budget, PlanetView sea = null)
         {
             count = 0;
             var camera = frame.Camera;
@@ -126,7 +126,7 @@ namespace ReAtmo.Flares
                 manager.currentCameraMode == CameraManager.CameraMode.Internal ||
                 manager.currentCameraMode == CameraManager.CameraMode.Map)) return 0;
             bool ocean = craft.mainBody.ocean;
-            if (ocean && frame.MainBody == craft.mainBody && frame.CameraAltitude < 0) return 0;
+            if (ocean && frame.MainBody == craft.mainBody && (sea == null ? frame.CameraAltitude < 0 : sea.BelowWater)) return 0;
             Refresh(craft);
             if (lamps.Count == 0) return 0;
             float near = Mathf.Max(camera.nearClipPlane, 0.16f);
@@ -167,8 +167,12 @@ namespace ReAtmo.Flares
                 if (!SunFlarePass.Project(frame.View, frame.Projection, direction, out Vector2 screen)) continue;
                 // Off-frame sources have no reliable camera depth for occlusion.
                 float edge = 1 - Mathf.SmoothStep(0, 1, Mathf.InverseLerp(.93f, 1, Mathf.Max(Mathf.Abs(screen.x), Mathf.Abs(screen.y))));
-                if (edge <= 0 || (ocean && frame.CameraAltitude <= distance &&
-                    craft.mainBody.GetAltitude(position) < 0)) continue;
+                if (edge <= 0) continue;
+                if (ocean && frame.CameraAltitude <= distance + 12)
+                {
+                    double altitude = craft.mainBody.GetAltitude(position);
+                    if (sea == null ? altitude < 0 : sea.SubmergedSource(offset, altitude)) continue;
+                }
                 Color tint = light.color;
                 float peak = tint.maxColorComponent;
                 if (!(peak > 0.001f && peak < 65536)) continue;

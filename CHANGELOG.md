@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.3.70
+
+- Respect wave troughs when opaque geometry ends the water search. Preserve shallow-water depth codes and the visibility of objects just under the surface.
+- Share the local swell, interaction ripples and wake height between camera immersion, spray and nearby lamp and nozzle visibility. Reuse CPU samples without a GPU readback.
+
 ## 1.3.69
 
 - Scale the width of cloud and atmospheric penumbrae by the star's apparent size and local horizon dip. Keep distant-body shadows independent of the corona setting.

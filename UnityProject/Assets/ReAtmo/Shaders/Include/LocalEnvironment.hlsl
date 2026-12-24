@@ -6,7 +6,7 @@ float4x4 _RE_Body;
 sampler2D _RE_Waves, _RE_Mirror;
 Texture2D _RE_Ripples, _RE_Sky, _RE_WaterTrail;
 UNITY_DECLARE_TEX2DARRAY(_RE_OceanSpectrum);
-float _RE_SpectralOcean, _RE_SceneReflection;
+float _RE_SpectralOcean, _RE_SceneReflection, _RE_WaterClearance;
 
 float2 SpectrumWarp(float2 metres)
 {
@@ -306,7 +306,10 @@ float WaterDistance(float3 p,float3 up,float3 east,float3 north,float eye)
     float h=SeaHeight(at,0,0,slope,compression);
     if (_RE_SpectralOcean > 0.5)
     {
-        float resolved=1.0-smoothstep(16.0,48.0,length(p)*1000.0);
+        // Keep the eye on the same interface as CPU effects without reading
+        // back the FFT. Restore all short-wave displacement within 40 cm.
+        float metresAway=length(p)*1000.0;
+        float resolved=smoothstep(0,0.4,metresAway)*(1.0-smoothstep(16.0,48.0,metresAway));
         if (resolved > 0)
         {
             float2 metres = _RE_Origin.xy + at;
@@ -327,9 +330,7 @@ float IntersectSea(PlanetRay ray,float3 up,float3 east,float3 north,float eye,fl
     if(_RE_Patch.w>0) envelope+=0.55;
     if(_RE_TrailOrigin.w>0) envelope+=0.46;
     float vertical=dot(ray.dir,up);
-    submerged=eye<0;
-    if(abs(eye)*1000<envelope)
-        submerged=WaterDistance(0,up,east,north,eye)<0;
+    submerged=_RE_WaterClearance<0;
     float signSide=submerged ? -1 : 1;
     float toward=-signSide*vertical;
     float gap=eye*signSide-envelope*0.001;
@@ -340,7 +341,7 @@ float IntersectSea(PlanetRay ray,float3 up,float3 east,float3 north,float eye,fl
     float endT=toward>0 ? (eye*signSide+envelope*0.001+0.00004)/toward : 0.12;
     endT=min(min(endT,0.22),ray.sceneT);
     float last=first;
-    float residual=signSide*WaterDistance(ray.dir*first,up,east,north,eye);
+    float residual=first>0 ? signSide*WaterDistance(ray.dir*first,up,east,north,eye) : abs(_RE_WaterClearance);
     if(residual<=0) return first;
     float delta=(endT-first)/8.0;
     if(delta<=0) return 1e20;
@@ -360,11 +361,14 @@ float IntersectSea(PlanetRay ray,float3 up,float3 east,float3 north,float eye,fl
                 if(gapMid>0) { last=mid; residual=gapMid; } else { t=mid;next=gapMid; }
             }
             float hit=lerp(last,t,residual/max(1e-6,residual-next));
-            return meanT<0.25 ? lerp(hit,meanT,smoothstep(0.14,0.19,first)) : hit;
+            return meanT<min(0.25,ray.sceneT) ? lerp(hit,meanT,smoothstep(0.14,0.19,first)) : hit;
         }
         if(t>=endT) break;
         last=t; residual=next;
     }
+    // A dry hull can lie below mean sea level in a trough. If geometry
+    // terminated the search before a crossing, do not paint the mean plane.
+    if(ray.geometry && endT>=ray.sceneT) return 1e20;
     // At the limit of the short surface search, a missed crest must not
     // punch a hole in a pixel that still intersects the mean ocean.
     return endT < 0.19 && meanT < 0.11 ? 1e20 : meanT;
@@ -399,7 +403,7 @@ void ApplyEnvironment(FullscreenVaryings i,inout float3 scene,inout float3 lum,i
         waterT=IntersectSea(ray,up,east,north,eye,waterT,submerged);
     UNITY_BRANCH if(submerged)
     {
-        scene=SubmergedView(ray,up,east,north,eye,waterT,sun,scene);
+        scene=SubmergedView(ray,up,east,north,_RE_WaterClearance,waterT,sun,scene);
         trans=1;lum=0;shadow=1;
         return;
     }
@@ -577,7 +581,8 @@ void ApplyEnvironment(FullscreenVaryings i,inout float3 scene,inout float3 lum,i
                 if(mapEdge<0.48)
                 {
                     float encoded=tex2Dlod(_RV_Terrain,float4(uv,0,0)).a;
-                    if(encoded>0.025)
+                    // Only zero denotes absent bathymetry. Codes 1..6 are shallow water.
+                    if(encoded>0)
                         bottom=lerp(encoded*encoded*310.0,150.0,smoothstep(0.36,0.48,mapEdge));
                 }
             }

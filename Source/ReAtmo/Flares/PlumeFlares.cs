@@ -33,7 +33,7 @@ namespace ReAtmo.Flares
             }
         }
 
-        internal int Collect(EngineWind engines, FrameContext frame, float budget)
+        internal int Collect(EngineWind engines, FrameContext frame, float budget, PlanetView sea = null)
         {
             if (engines == null || engines.Count == 0 || !(engines.Thrust >= 2) ||
                 !HighLogic.LoadedSceneIsFlight || !FlightGlobals.ready) return 0;
@@ -45,7 +45,7 @@ namespace ReAtmo.Flares
                 manager.currentCameraMode == CameraManager.CameraMode.Internal ||
                 manager.currentCameraMode == CameraManager.CameraMode.Map)) return 0;
             bool ocean = owner.mainBody.ocean;
-            if (ocean && frame.MainBody == owner.mainBody && frame.CameraAltitude < 0) return 0;
+            if (ocean && frame.MainBody == owner.mainBody && (sea == null ? frame.CameraAltitude < 0 : sea.BelowWater)) return 0;
             float near = frame.Camera.nearClipPlane, far = frame.Camera.farClipPlane;
             if (ReAtmoScene.FarCamera != null) far = Mathf.Min(far, ReAtmoScene.FarCamera.nearClipPlane);
             int count = 0;
@@ -74,8 +74,14 @@ namespace ReAtmo.Flares
                 float edge = 1 - Mathf.SmoothStep(0, 1, Mathf.InverseLerp(.94f, 1,
                     Mathf.Max(Mathf.Abs(screen.x), Mathf.Abs(screen.y))));
                 if (edge <= 0) continue;
-                if (ocean && frame.CameraAltitude <= distance + 2.2f &&
-                    (owner.mainBody.GetAltitude(nozzle) < 0 || owner.mainBody.GetAltitude(point) < 0)) continue;
+                if (ocean && frame.CameraAltitude <= distance + 14.2f)
+                {
+                    double portHeight = owner.mainBody.GetAltitude(nozzle);
+                    double plumeHeight = owner.mainBody.GetAltitude(point);
+                    if (sea == null ? portHeight < 0 || plumeHeight < 0 :
+                        sea.SubmergedSource(nozzle-frame.WorldPosition, portHeight) ||
+                        sea.SubmergedSource(offset, plumeHeight)) continue;
+                }
                 Color tint = Spectrum(port.Fuel, out float gain);
                 float visibility = Mathf.SmoothStep(0, 1, Mathf.InverseLerp(-.62f, .72f, facing));
                 float power = .72f * gain * visibility * port.Thrust / (port.Thrust + d2 * .06f);

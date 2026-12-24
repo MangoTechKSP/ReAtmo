@@ -138,6 +138,7 @@ namespace ReAtmo.EditorTools
                 else if (only == "ocean-spectrum") TestOceanSpectrum(ocean, true);
                 else if (only == "blast") TestBlast();
                 else if (only == "water-samples") TestWaterSamples();
+                else if (only == "water-crossing") TestWaterCrossing();
                 else if (only == "water-probes")
                 {
                     ReferenceViews(true);
@@ -2365,6 +2366,148 @@ namespace ReAtmo.EditorTools
                 camera.targetTexture = null;
                 rt.Release();
                 UnityEngine.Object.DestroyImmediate(rt);
+            }
+        }
+
+        // Keep the mean-sphere crossing behind a dry marker in a trough, then
+        // flatten the water. A change of range must not flip these two cases.
+        private static void TestWaterCrossing()
+        {
+            CaptureWaterCrossing();
+            luts.Release();
+            medium=new AtmosphereMedium
+            {
+                GroundRadius=6371,Height=125,RayleighScaleHeight=8,MieScaleHeight=1.2f,
+                RayleighScattering=new Vector3(.0464f,.1085f,.2648f)/8f,
+                MieScattering=Vector3.one*.013f/1.2f,MieExtinction=Vector3.one*.015f/1.2f,
+                Absorption=new Vector3(.00975f,.0282f,.0013f)/15,AbsorptionCenter=25,AbsorptionHalfWidth=15
+            };
+            luts=new AtmosphereLuts();
+            luts.Build(lutMaterial,medium);
+            CaptureWaterCrossing();
+        }
+
+        private static void CaptureWaterCrossing()
+        {
+            const int w=321,h=181;
+            bool earth=medium.GroundRadius>6000;
+            Debug.Log("[ReAtmoTest] water crossing radius km="+medium.GroundRadius);
+            var cam=NewCamera(.09f,250000);
+            cam.depthTextureMode=DepthTextureMode.Depth;
+            cam.cullingMask=1<<28;
+            var view=new PlanetView { Name=earth?"Earth":"Kerbin", RadiusKm=medium.GroundRadius, Medium=medium, Luts=luts,
+                UseDepth=true, Surface=new Vector4(1,0,0,0), WaterEast=Vector3.right, Time=1,
+                SunDir=new Vector3(-.62f,.57f,-.53f).normalized };
+            var wing=GameObject.CreatePrimitive(PrimitiveType.Cube);
+            garbage.Add(wing);
+            wing.layer=28;
+            wing.transform.localScale=new Vector3(12,.9f,.01f);
+            var paint=Mat("Standard");
+            paint.color=Color.black;
+            paint.EnableKeyword("_EMISSION");
+            paint.SetColor("_EmissionColor",new Color(.96f,.08f,.018f));
+            wing.GetComponent<Renderer>().sharedMaterial=paint;
+            var target=new RenderTexture(w,h,24,RenderTextureFormat.ARGB32);
+            cam.targetTexture=target;
+            Color32 Center(string label,float altitude,bool fft=false)
+            {
+                cam.transform.position=Vector3.up*altitude;
+                view.CameraPosKm=Vector3.up*(view.RadiusKm+altitude*.001f);
+                view.OceanOrigin=new Vector4(0,0,altitude,1);
+                view.CacheClearance();
+                var settings=Settings();
+                settings.DisableOceanSpectrum=!fft;
+                settings.DisableSeaReflections=true;
+                var cb=new CommandBuffer { name="Water crossing "+label };
+                try
+                {
+                    PlanetPasses.SetCamera(cb,cam,settings);
+                    PlanetPasses.DrawAtmosphere(cb,atmoMaterial,view,cam,settings);
+                    cam.AddCommandBuffer(CameraEvent.BeforeForwardAlpha,cb);
+                    cam.Render();
+                    Color32 sample=default;
+                    SaveRT(target,"crossing-"+view.Name+"-"+label+".png",1,capture:p=>sample=p[p.Length/2]);
+                    return sample;
+                }
+                finally
+                {
+                    cam.RemoveCommandBuffer(CameraEvent.BeforeForwardAlpha,cb);
+                    cb.Release();
+                }
+            }
+            int Delta(Color32 a,Color32 b) => Math.Abs(a.r-b.r)+Math.Abs(a.g-b.g)+Math.Abs(a.b-b.b);
+            try
+            {
+                var ray=new Vector3(Mathf.Sqrt(1-.22f*.22f),-.22f,0);
+                cam.transform.rotation=wing.transform.rotation=Quaternion.LookRotation(ray);
+                cam.fieldOfView=6;
+                foreach(int range in new[]{109,111})
+                {
+                    double radius=view.RadiusKm*1000.0;
+                    float altitude=(float)(Math.Sqrt(radius*radius-(1-.22*.22)*range*range)-radius+.22*range);
+                    wing.transform.position=Vector3.up*altitude+ray*(range+.5f);
+                    view.Surface.x=0;
+                    var air=Center(range+"-air",altitude);
+                    view.Surface.x=1;
+                    Array.Clear(view.Swell,0,view.Swell.Length);
+                    var wet=Center(range+"-wet",altitude);
+                    WindSwell.Advance(view.Swell,new Vector2(8,0),9.81f,Vector2.zero,1);
+                    var dry=Center(range+"-trough",altitude);
+                    Debug.Log($"[ReAtmoTest] hull {range}m dry={Delta(air,dry)} wet={Delta(air,wet)}");
+                    if(Delta(air,dry)>3 || Delta(air,wet)<8) throw new Exception("Hull waterline at "+range);
+                }
+                wing.SetActive(false);
+                cam.fieldOfView=52;
+                cam.transform.rotation=Quaternion.Euler(64,0,0);
+                Array.Clear(view.Swell,0,view.Swell.Length);
+                var shore=new Texture2D(2,2,TextureFormat.RGBA32,false,true);
+                garbage.Add(shore);
+                view.Terrain=shore;
+                view.TerrainEast=new Vector4(1,0,0,.5f);
+                view.TerrainNorth=new Vector4(0,0,1,.5f);
+                Color32 Shelf(byte code)
+                {
+                    var pixel=new Color32(0,0,128,code);
+                    shore.SetPixels32(new[]{pixel,pixel,pixel,pixel});
+                    shore.Apply();
+                    return Center("shore-"+code,3);
+                }
+                var unknown=Shelf(0);
+                var ankle=Shelf(6);
+                var shallow=Shelf(7);
+                Debug.Log($"[ReAtmoTest] shore 0/6={Delta(unknown,ankle)} 6/7={Delta(ankle,shallow)}");
+                if(Delta(unknown,ankle)<24 || Delta(ankle,shallow)>12) throw new Exception("Shore depth discontinuity");
+                view.Terrain=null;
+                cam.transform.rotation=Quaternion.Euler(-6,0,0);
+                view.SeaState=new Vector4(9,0,9,0);
+                foreach(bool crest in new[]{false,true})
+                {
+                    Array.Clear(view.Swell,0,view.Swell.Length);
+                    WindSwell.Advance(view.Swell,new Vector2(9,0),9.81f,Vector2.zero,crest ? 3.5f : .1f);
+                    float surface=WindSwell.Height(view.Swell,Vector2.zero);
+                    var above=Center(crest?"crest-air":"trough-air",surface+.03f,true);
+                    if(view.BelowWater) throw new Exception("Dry camera marked submerged");
+                    var below=Center(crest?"crest-water":"trough-water",surface-.03f,true);
+                    Debug.Log($"[ReAtmoTest] surface {surface} crossing delta={Delta(above,below)}");
+                    if(!view.BelowWater || Delta(above,below)<8) throw new Exception("Wave eye transition");
+                    if(Mathf.Abs(view.WaterClearance+.03f)>.0001f)
+                        throw new Exception("Stale wave clearance");
+                    for(int j=-12;j<=12;j++)
+                    {
+                        Vector3 offset=new Vector3(j*.57f,0,1.2f);
+                        float level=WindSwell.Height(view.Swell,new Vector2(offset.x,-offset.z));
+                        if(view.SubmergedSource(offset,level+.02) || !view.SubmergedSource(offset,level-.02))
+                            throw new Exception("Wrong local flare waterline");
+                    }
+                    if(view.SubmergedSource(Vector3.right*220,.01) ||
+                        !view.SubmergedSource(Vector3.right*220,-.01)) throw new Exception("Distant water plane");
+                }
+            }
+            finally
+            {
+                cam.targetTexture=null;
+                target.Release();
+                UnityEngine.Object.DestroyImmediate(target);
             }
         }
 
