@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.3.59
+
+- Reuse overlapping terrain samples on the same tangent grid and keep the last valid height, shadow and bathymetry map bound during incremental refreshes. Rebase for curvature, reject distant maps and never reuse them across bodies.
+
 ## 1.3.58
 
 - Keep wake positions and camera displacement in double precision through the final local subtraction, including rescaled oceans.

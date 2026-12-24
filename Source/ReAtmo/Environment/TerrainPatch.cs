@@ -9,20 +9,64 @@ namespace ReAtmo
     {
         const int N=24;
         const float Cell=1.25f, Span=Cell*N;
-        readonly float[] heights=new float[N*N];
-        readonly byte[] depths=new byte[N*N];
+        float[] heights=new float[N*N], spareHeights=new float[N*N];
+        byte[] depths=new byte[N*N], spareDepths=new byte[N*N];
+        readonly int[] missing=new int[N*N];
+        int remaining;
+        bool published;
+        Vector3 shownCenter,shownEast,shownNorth,groundCenter,shownGround;
         readonly Color32[] mask=new Color32[N*N];
         CelestialBody owner;
         Texture2D texture;
         Vector3 center, east, north;
-        int cursor, frame=-1;
+        int frame=-1;
         float refresh;
         Vector3 oldSun,oldWind;
 
         public void Clear()
         {
             if(texture!=null) Object.Destroy(texture);
-            texture=null; owner=null; cursor=0;
+            texture=null; owner=null; remaining=0; published=false;
+        }
+
+        // Keep the same tangent lattice across small moves. A five-column shift
+        // needs 120 new PQS queries instead of all 576. Rebase periodically so
+        // the plane remains close to the sphere, especially on smaller bodies.
+        void Begin(Vector3 anchor,float radius,bool canReuse)
+        {
+            int dx=0,dy=0;
+            if(canReuse)
+            {
+                Vector3 d=anchor-center;
+                dx=Mathf.RoundToInt(Vector3.Dot(d,east)/Cell);
+                dy=Mathf.RoundToInt(Vector3.Dot(d,north)/Cell);
+                canReuse=Mathf.Abs(dx)<N && Mathf.Abs(dy)<N &&
+                    Vector3.Dot(anchor,Vector3.Cross(east,north))>0.9992f*radius;
+            }
+            if(canReuse)
+            {
+                center+=Cell*(dx*east+dy*north);
+                var h=spareHeights; spareHeights=heights; heights=h;
+                var b=spareDepths; spareDepths=depths; depths=b;
+            }
+            else
+            {
+                center=anchor;
+                east=Vector3.Cross(Mathf.Abs(center.y)<0.98f*radius?Vector3.up:Vector3.right,center).normalized;
+                north=Vector3.Cross(center,east).normalized;
+            }
+            groundCenter=center.normalized*radius;
+            remaining=0; refresh=0;
+            for(int i=0;i<N*N;i++)
+            {
+                int x=i%N+dx,y=i/N+dy;
+                if(canReuse && (uint)x<N && (uint)y<N)
+                {
+                    heights[i]=spareHeights[x+y*N];
+                    depths[i]=spareDepths[x+y*N];
+                }
+                else missing[remaining++]=i;
+            }
         }
 
         public void Sample(PlanetView pv,CelestialBody body,Vector3 wind)
@@ -31,28 +75,34 @@ namespace ReAtmo
             var local=pv.WorldToBody;
             Vector3 pos=local.MultiplyVector(pv.CameraPosKm);
             Vector3 anchor=pos.normalized*pv.RadiusKm;
-            if(owner!=body || (anchor-center).sqrMagnitude>36)
+            float moved=(anchor-groundCenter).sqrMagnitude;
+            if(owner!=body || moved>(remaining==0 ? 36 : 225))
             {
-                owner=body; center=anchor; cursor=0; refresh=0;
-                east=Vector3.Cross(Mathf.Abs(center.y)<0.98f*pv.RadiusKm?Vector3.up:Vector3.right,center).normalized;
-                north=Vector3.Cross(center,east).normalized;
+                if(owner!=body || (anchor-shownGround).sqrMagnitude>225) published=false;
+                Begin(anchor,pv.RadiusKm,owner==body && remaining==0);
+                owner=body;
             }
             var inv=local.transpose;
-            if(cursor<N*N && frame!=Time.frameCount)
+            if(remaining>0 && frame!=Time.frameCount)
             {
                 frame=Time.frameCount;
                 long end=Stopwatch.GetTimestamp()+Stopwatch.Frequency/4000;
-                for(int i=0;i<8 && cursor<N*N;i++)
+                for(int i=0;i<8 && remaining>0;i++)
                 {
+                    int cursor=missing[--remaining];
                     Vector3 p=center+Cell*((cursor%N-11.5f)*east+(cursor/N-11.5f)*north);
                     Vector3d world=body.position+(Vector3d)inv.MultiplyVector(p)*1000;
                     double h=body.TerrainAltitude(body.GetLatitude(world),body.GetLongitude(world),true);
                     depths[cursor]=(byte)Mathf.RoundToInt(255*Mathf.Sqrt(Mathf.Clamp01(-(float)h/310f)));
-                    heights[cursor++]=Mathf.Clamp((float)h*0.001f,0,16);
+                    heights[cursor]=Mathf.Clamp((float)h*0.001f,0,16);
                     if(Stopwatch.GetTimestamp()>=end) break;
                 }
             }
-            if(cursor<N*N) return;
+            if(remaining>0)
+            {
+                Bind(pv,pos,inv,anchor);
+                return;
+            }
             if(texture==null) texture=new Texture2D(N,N,TextureFormat.RGBA32,false,true)
                 {filterMode=FilterMode.Bilinear,wrapMode=TextureWrapMode.Clamp};
             if(Time.realtimeSinceStartup>=refresh)
@@ -76,12 +126,19 @@ namespace ReAtmo
                         mask[k]=value;
                     }
                     texture.SetPixels32(mask); texture.Apply(false,false);
+                    shownGround=groundCenter; shownCenter=center; shownEast=east; shownNorth=north; published=true;
                 }
                 refresh=Time.realtimeSinceStartup+1;
             }
-            Vector4 e=inv.MultiplyVector(east)/Span,n=inv.MultiplyVector(north)/Span;
-            e.w=0.5f+Vector3.Dot(pos-center,east)/Span;
-            n.w=0.5f+Vector3.Dot(pos-center,north)/Span;
+            Bind(pv,pos,inv,anchor);
+        }
+
+        void Bind(PlanetView pv,Vector3 pos,Matrix4x4 inv,Vector3 anchor)
+        {
+            if(!published || (anchor-shownGround).sqrMagnitude>225) return;
+            Vector4 e=inv.MultiplyVector(shownEast)/Span,n=inv.MultiplyVector(shownNorth)/Span;
+            e.w=0.5f+Vector3.Dot(pos-shownCenter,shownEast)/Span;
+            n.w=0.5f+Vector3.Dot(pos-shownCenter,shownNorth)/Span;
             pv.TerrainEast=e; pv.TerrainNorth=n; pv.Terrain=texture;
         }
 
