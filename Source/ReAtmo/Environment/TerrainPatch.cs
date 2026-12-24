@@ -88,14 +88,19 @@ namespace ReAtmo
         float Ridge(int k,Vector2 dir,float drop,float curvature=0)
         {
             float high=0;
+            int column=k%N, row=k/N;
             for(int j=1;j<=10;j++)
             {
-                float px=k%N+dir.x*j,py=k/N+dir.y*j;
+                float px=column+dir.x*j,py=row+dir.y*j;
                 if(px<0 || px>N-1 || py<0 || py>N-1) break;
                 int x=Mathf.Min(N-2,(int)px), y=Mathf.Min(N-2,(int)py);
                 int a=y*N+x;
-                float h=Mathf.Lerp(Mathf.Lerp(heights[a],heights[a+1],px-x),
-                    Mathf.Lerp(heights[a+N],heights[a+N+1],px-x),py-y);
+                // The in-bounds ray and the final cell clamp keep both weights in [0, 1].
+                float wx=px-x, wy=py-y;
+                float near=heights[a], far=heights[a+N];
+                near+=(heights[a+1]-near)*wx;
+                far+=(heights[a+N+1]-far)*wx;
+                float h=near+(far-near)*wy;
                 high=Mathf.Max(high,h-(drop+curvature*j)*j);
             }
             return high;

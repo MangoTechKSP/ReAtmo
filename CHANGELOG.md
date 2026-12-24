@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.3.53
+
+- Use in-bounds bilinear terrain samples directly when tracing terrain shading and wind protection.
+
 ## 1.3.52
 
 - Reuse Unity material slot lists during stock reflection scans and preserve per-slot restoration.
