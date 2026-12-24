@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.3.85
+
+- Illuminate storm clouds from orbit and below using cloud coverage, convection and optical depth. The same moving storm cells feed the volumetric layer and its distant shell, with local light diffusing from branched discharge channels.
+- Add a localized cloud-lightning switch under weather and dynamic tests for quiet sheets, electrified convection, time reversal and both cloud representations. No extra render target, pass or weather readback.
+
 ## 1.3.84
 
 - Keep full volumetric clouds through one local body radius above sea level, then blend to the matching shell by 1.5 radii. Flight and map cameras follow the same scale, including rescaled systems.

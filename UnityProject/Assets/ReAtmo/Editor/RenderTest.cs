@@ -147,6 +147,7 @@ namespace ReAtmo.EditorTools
                 else if (only == "precip-phase") TestPrecipitationPhase();
                 else if (only == "dynamic-trails") OpticalViews(trailsOnly: true);
                 else if (only == "orbital-clouds") OrbitalCloudViews();
+                else if (only == "orbital-lightning") OrbitalCloudViews(null,"-storm");
                 else if (only == "cloud-decks") CloudDeckViews();
                 else if (only == "cloud-density") CloudDensityViews();
                 else if (only == "cryogenic") CryogenicViews();
@@ -3313,6 +3314,8 @@ namespace ReAtmo.EditorTools
             sphere.GetComponent<Renderer>().sharedMaterial = surface;
             var light = NewLight();
             var sun = new Vector3(.93f,.31f,-.23f).normalized;
+            bool storm = suffix=="-storm";
+            if(storm) sun = new Vector3(.79f,-.61f,.12f).normalized;
             light.transform.rotation = Quaternion.LookRotation(-sun);
             try
             {
@@ -3365,6 +3368,68 @@ namespace ReAtmo.EditorTools
                             if (weight < 1) pv.Clouds.Add(layer.Flat);
                             pv.SunOccluders.Add(layer.Flat);
                             configure?.Invoke(pv, layer, percent * .01f);
+                            if(storm)
+                            {
+                                layer.Flat.Coverage=.77f;
+                                pv.Time=TyphoonTime+.38;
+                                pv.CloudLightning=false;
+                                pv.ReflectedLight=new Vector4(.015f,.018f,.03f,1);
+                                pv.ReflectorDirection=new Vector4(.8f,.6f,0,.0046f);
+                                Color32[] dark=null;
+                                Render(prefix+percent+"-dark",cam,pv,capture:image=>dark=image);
+                                pv.CloudLightning=true;
+                                Color32[] flash=null;
+                                Render(prefix+percent+suffix,cam,pv,capture:image=>flash=image);
+                                int lit=0,peak=0,leak=0;
+                                for(int i=0;i<flash.Length;i++)
+                                {
+                                    int gain=flash[i].b-dark[i].b;
+                                    if(gain>5) lit++;
+                                    peak=Math.Max(peak,gain);
+                                    if(gain>5 && (i<SequenceWidth || i>=flash.Length-SequenceWidth)) leak++;
+                                }
+                                Debug.Log($"[ReAtmoTest] lightning {pv.Name} {percent} pixels={lit} peak={peak} edge={leak}");
+                                if(leak!=0 || lit<3 || peak<8) throw new Exception("Missing or unbounded cloud lightning");
+                                if(percent==100)
+                                {
+                                    pv.Time+=.32;
+                                    Color32[] later=null;
+                                    Render(prefix+"later",cam,pv,capture:image=>later=image);
+                                    int moved=0;
+                                    for(int i=0;i<flash.Length;i++)
+                                        if(Math.Abs(later[i].b-flash[i].b)>5) moved++;
+                                    if(moved<5) throw new Exception("Frozen lightning");
+                                    pv.Time=TyphoonTime+.38;
+                                    Color32[] again=null;
+                                    Render(prefix+"repeated",cam,pv,capture:image=>again=image);
+                                    for(int i=0;i<flash.Length;i++)
+                                        if(Math.Abs(again[i].b-flash[i].b)>1) throw new Exception("Lightning moved across identical UT");
+                                    // Approach a deep cloud directly above a known local bolt.
+                                    // A layer of equal coverage but no convection must stay dark.
+                                    pv.CameraPosKm=Vector3.up*(pv.RadiusKm+32);
+                                    cam.transform.position=pv.CameraPosKm/pv.UnitsToKm;
+                                    pv.CloudStroke=new Vector4(0,1,0,1);
+                                    foreach(bool convective in new[]{true,false})
+                                    {
+                                        layer.Regime=new Vector4(convective ? .92f : .06f,0,.16f,1);
+                                        string deck=prefix+(convective?"cell":"sheet");
+                                        pv.CloudLightning=false;
+                                        Color32[] unlit=null;
+                                        Render(deck+"-off",cam,pv,capture:image=>unlit=image);
+                                        pv.CloudLightning=true;
+                                        Color32[] illuminated=null;
+                                        Render(deck+"-on",cam,pv,capture:image=>illuminated=image);
+                                        int count=0;
+                                        for(int i=0;i<unlit.Length;i++)
+                                            if(illuminated[i].b-unlit[i].b>5) count++;
+                                        Debug.Log($"[ReAtmoTest] {deck} lit={count}");
+                                        if(convective?count<40:count!=0) throw new Exception("Cloud type did not gate local illumination");
+                                    }
+                                    pv.CloudStroke=Vector4.zero;
+                                    layer.Regime=Vector4.zero;
+                                }
+                                continue;
+                            }
                             Color32[] frame = null;
                             Render(prefix + percent + suffix, cam, pv, capture: image => frame = image);
                             if (weight > 0 && (pv.ShadowLayer != layer || pv.ShaftStrength != 0 || layer.LocalTile != null))

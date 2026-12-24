@@ -25,7 +25,7 @@ namespace ReAtmo
         internal readonly BlastHistory Blasts = new BlastHistory();
         readonly StormField stormField=new StormField();
         CelestialBody stormOwner;
-        BoolSetting glStormFeedback;
+        BoolSetting glStormFeedback,cloudLightning;
         readonly WheelWeather wheels=new WheelWeather();
         readonly WaterTrail waterTrail=new WaterTrail();
         BoolSetting jetWind,optics,haze,basinFog,rainbow,moonBow,fogBow,evaporation,wetGrip,airWash,shipFoam,lens,tornadoes,reentryPlasma,bowShock;
@@ -105,6 +105,7 @@ namespace ReAtmo
             cloudClearance=b.Bool("cloudClearance",true);
             interaction=b.Bool("interaction",true);
             weather=b.Bool("weather",false);
+            cloudLightning=b.Bool("cloudLightning",true);
             tornadoes=b.Bool("tornadoes",true);
             explosions=b.Bool("explosions",true);
             cloudShocks=b.Bool("cloudShocks",true);
@@ -413,6 +414,11 @@ namespace ReAtmo
                 ? Mathf.Exp(-age*10f)+0.48f*Mathf.Exp(-Mathf.Abs(age-0.19f)*31f) : 0;
             view.Strike=new Vector4(plane.x/range,plane.y/range,range,seed);
             view.Weather=new Vector4(falling*(1-snow),falling*snow,flash,clock);
+            if(view.CloudLightning && flash>0)
+            {
+                Vector3 n=strikePosition.normalized;
+                view.CloudStroke=new Vector4(n.x,n.y,n.z,flash*strikeStrength);
+            }
             if(sound.Value) audio.Tick(view.Weather.x,cycle,age,range,strikeStrength);
         }
 
@@ -757,6 +763,7 @@ namespace ReAtmo
                 a.LastVolumeRequest=Time.frameCount;
                 pv.Storm=stormField;
                 pv.StormLayer=a.VolumeLayers[0];
+                pv.CloudLightning=cloudLightning.Value;
                 Vector3 sunBody=pv.WorldToBody.MultiplyVector(pv.SunDir.normalized);
                 pv.Season=new Vector4(sunBody.y,1,alt,0);
             }

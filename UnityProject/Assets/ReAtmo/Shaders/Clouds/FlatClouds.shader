@@ -21,6 +21,7 @@ Shader "ReAtmo/Clouds/Flat"
             #include "../Include/Noise.hlsl"
             #include "../Include/CloudCoverage.hlsl"
             #include "../Include/CloudOptics.hlsl"
+            #include "../Include/CloudLightning.hlsl"
 
             float _RC_Weight;
             float _RC_WeatherSize;
@@ -221,6 +222,12 @@ Shader "ReAtmo/Clouds/Flat"
                                 UNITY_BRANCH if (corona && !sunCorona && dot(ray.dir,_RA_Reflector.xyz) > 0.99)
                                     radiance += moonLight * (0.42 * thin) *
                                         CloudCorona(dot(ray.dir,_RA_Reflector.xyz), _RA_Reflector.w, _RA_March.z);
+                            }
+                            UNITY_BRANCH if (_RL_Cells.x>0)
+                            {
+                                float pulse=LightningPulse(dir,footprint);
+                                float cover=smoothstep(0.78-_RC_Shell.z,1.55-_RC_Shell.z,weather.x);
+                                radiance+=LightningRadiance(pulse,float2(cover,weather.y),muSun);
                             }
                             if (_RC_Jets>0.5)
                             {

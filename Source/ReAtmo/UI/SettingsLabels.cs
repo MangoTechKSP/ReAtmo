@@ -306,6 +306,8 @@ namespace ReAtmo.UI
                 "Details der Sternscheibe", "Détails du disque stellaire", "Detalle del disco estelar", "Detalhes do disco estelar", "Dettagli del disco stellare"),
             ["set_environment_cloudClearance"] = Text("Keep clouds above local terrain", "云层避让地形", "雲層避讓地形", "Учитывать рельеф у основания облаков", "雲底を地形に合わせる",
                 "Wolken über dem Gelände halten", "Maintenir les nuages au-dessus du relief", "Mantener las nubes sobre el terreno", "Manter as nuvens acima do relevo", "Mantieni le nuvole sopra il terreno"),
+            ["set_environment_cloudLightning"] = Text("Cloud illumination by lightning", "闪电照亮云层", "閃電照亮雲層", "Подсветка облаков молниями", "稲妻による雲の発光",
+                "Wolken durch Blitze beleuchten", "Éclairage des nuages par les éclairs", "Iluminar las nubes con relámpagos", "Iluminar nuvens com relâmpagos", "Illuminazione delle nubi con i lampi"),
             ["set_environment_fogBow"] = Text("Fog bows", "雾虹", "霧虹", "Туманные радуги", "白虹",
                 "Nebelbögen", "Arcs de brouillard", "Arcos de niebla", "Arcos de neblina", "Archi di nebbia"),
             ["set_environment_explosions"] = Text("Volumetric explosions", "体积爆炸效果", "體積爆炸效果", "Объёмные взрывы", "立体的な爆発エフェクト",

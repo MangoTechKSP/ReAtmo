@@ -31,6 +31,7 @@ Shader "ReAtmo/Clouds/Volume"
         #include "../Include/Noise.hlsl"
         #include "../Include/CloudCoverage.hlsl"
         #include "../Include/CloudOptics.hlsl"
+        #include "../Include/CloudLightning.hlsl"
         #include "../Include/VolumeCloudCommon.hlsl"
 
         float4 _CameraDepthTexture_TexelSize;
@@ -688,6 +689,29 @@ Shader "ReAtmo/Clouds/Volume"
                         trust*=wakeEnd>0 ? 0.18 : lerp(1,0.18,saturate(pressureChange*8));
                         float4 range = 0.28 * o.light + float4(0.005,0.005,0.005,0.1);
                         o.light = lerp(o.light,clamp(old,o.light-range,o.light+range),_RV_Temporal.y*trust);
+                    }
+                }
+                // Evaluate after history blending so the first stroke is
+                // not suppressed. Use the visible optical centroid, not a
+                // ground projection which could light a foreground ridge.
+                UNITY_BRANCH if (_RL_Cells.x>0)
+                {
+                    float depth=distSum/distWeight;
+                    float3 n=normalize(originL+dirL*depth);
+                    float footprint=depth*_RA_March.z/(_RV_Shell.x*max(0.08,abs(dot(n,dirL))));
+                    float pulse=LightningPulse(n,footprint);
+                    UNITY_BRANCH if (pulse>0.0002)
+                    {
+                        float2 sky=LayerWeather(n,footprint);
+                        float3 flashPoint=originL+dirL*depth;
+                        float height=saturate((length(flashPoint)-_RV_Shell.x)/(_RV_Shell.y-_RV_Shell.x));
+                        float shielding=1;
+                        UNITY_BRANCH if (_RL_Stroke.w>0)
+                        {
+                            float billow=tex3Dlod(_RV_ShapeTex,float4(flashPoint*_RV_Noise.x*.62+_RV_Offset.xyz,1)).r;
+                            shielding=exp2(-2.2*abs(height-0.54))*lerp(.19,1.3,smoothstep(.13,.79,billow));
+                        }
+                        o.light.rgb+=distWeight*shielding*LightningRadiance(pulse,sky,dot(n,sunL));
                     }
                 }
                 o.distance = float4(distSum, distWeight, 0.0, through);
