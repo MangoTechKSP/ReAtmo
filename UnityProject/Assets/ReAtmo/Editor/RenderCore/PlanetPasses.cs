@@ -445,7 +445,8 @@ namespace ReAtmo.RenderCore
             if(p.m00<=0 || p.m11<=0 || p.m32!=-1 || p.m33!=0 || p.m01!=0 || p.m10!=0 ||
                 p.m03!=0 || p.m13!=0 || p.m30!=0 || p.m31!=0) return false;
             Matrix4x4 v=camera.worldToCameraMatrix;
-            float left=w,right=0,half=0;
+            float left=float.PositiveInfinity,right=float.NegativeInfinity,half=0;
+            float low=float.PositiveInfinity,high=float.NegativeInfinity;
             for(int i=0;i<2;i++)
             {
                 Vector3 c=v.MultiplyVector(i==0 ? head : tail);
@@ -453,13 +454,20 @@ namespace ReAtmo.RenderCore
                 if(z<=radius) return false;
                 float mid=(1-p.m02+p.m00*c.x/z)*w*0.5f;
                 float dx=0.5f*w*p.m00*radius*(1+Mathf.Abs(c.x/z))/(z-radius);
+                float midY=(1-p.m12+p.m11*c.y/z)*h*0.5f;
+                float dy=0.5f*h*p.m11*radius*(1+Mathf.Abs(c.y/z))/(z-radius);
+                low=Mathf.Min(low,midY-dy);
+                high=Mathf.Max(high,midY+dy);
                 left=Mathf.Min(left,mid-dx);
                 right=Mathf.Max(right,mid+dx);
                 half=Mathf.Max(half,h*0.5f*(Mathf.Abs(p.m12)+p.m11*(Mathf.Abs(c.y)+radius)/(z-radius)));
             }
             int x=Mathf.Max(0,Mathf.FloorToInt(left-4)),y=Mathf.Max(0,Mathf.FloorToInt(h*0.5f-half-4));
             int width=Mathf.Min(w,Mathf.CeilToInt(right+4))-x,height=h-2*y;
-            if(width<=0 || height<=0 || width*(float)height>w*(float)h*0.86f) return false;
+            // An empty projected region is a successful rejection, not
+            // a request to run the full-screen fallback.
+            if(width<=0 || height<=0 || low>h+4 || high< -4) return true;
+            if(width*(float)height>w*(float)h*0.86f) return false;
             rect=new Rect(x,y,width,height);
             return true;
         }
@@ -470,11 +478,6 @@ namespace ReAtmo.RenderCore
         internal static void DrawPlasma(CommandBuffer cb, Material material, PlanetView view, Camera camera, PassSettings settings,bool clip)
         {
             if (material == null || view.PlasmaCenter.w <= 0 || view.BelowWater) return;
-            FillCommon(view, camera, settings);
-            block.SetVector("_RP_Centre", view.PlasmaCenter);
-            block.SetVector("_RP_Wind", view.PlasmaWind);
-            block.SetVector("_RP_Radii", view.PlasmaBounds);
-            block.SetMatrix("_RP_Frame", view.PlasmaFrame);
             // Evaluate the camera-independent shape once, not per fragment.
             Vector3 half=Vector3.Max(view.PlasmaBounds,Vector3.one*0.0005f);
             Vector3 wind=((Vector3)view.PlasmaWind).normalized;
@@ -488,11 +491,26 @@ namespace ReAtmo.RenderCore
             float persistence=Mathf.Sqrt(Mathf.Clamp01(view.PlasmaCenter.w))*(0.48f+0.52f*speed);
             float length=(2.4f+3*persistence)*support+(9+39*persistence)*width;
             flow/=invChord;
-            block.SetVector("_RP_Flow",new Vector4(flow.x,flow.y,flow.z,length*invChord));
-            block.SetVector("_RP_Time", new Vector4((float)(view.Time % 1024.0), settings.WorkScale, 0, 0));
-            Vector3 head=view.PlasmaCenter;
+            Vector3 head=view.PlasmaCenter, tail=head-wind*length;
+            float radius=2.78f*Mathf.Max(half.x,Mathf.Max(half.y,half.z));
+            if (!camera.stereoEnabled)
+            {
+                Matrix4x4 v=camera.worldToCameraMatrix;
+                float a=-v.MultiplyVector(head).z,b=-v.MultiplyVector(tail).z;
+                if (Mathf.Max(a,b)+radius<=view.TrailNearClipKm ||
+                    (view.TrailFarClipKm>0 && Mathf.Min(a,b)-radius>=view.TrailFarClipKm)) return;
+            }
             Rect region=default(Rect);
-            bool bounded=clip && PlasmaRect(camera,head,head-wind*length,2.78f*Mathf.Max(half.x,Mathf.Max(half.y,half.z)),out region);
+            bool bounded=clip && PlasmaRect(camera,head,tail,radius,out region);
+            if(bounded && region.width<=0) return;
+            FillCommon(view, camera, settings);
+            block.SetVector("_RP_Centre", view.PlasmaCenter);
+            block.SetVector("_RP_Wind", view.PlasmaWind);
+            block.SetVector("_RP_Radii", view.PlasmaBounds);
+            block.SetMatrix("_RP_Frame", view.PlasmaFrame);
+            block.SetVector("_RP_Flow",new Vector4(flow.x,flow.y,flow.z,length*invChord));
+            block.SetVector("_RP_Time", new Vector4((float)(view.Time % 1024.0), settings.WorkScale,
+                view.TrailNearClipKm,view.TrailFarClipKm));
             if(bounded) cb.EnableScissorRect(region);
             cb.DrawProcedural(Matrix4x4.identity, material, 0, MeshTopology.Triangles, 3, 1, block);
             if(bounded) cb.DisableScissorRect();

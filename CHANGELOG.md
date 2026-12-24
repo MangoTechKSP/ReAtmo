@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.3.83
+
+- Clip the detached plasma sheath and expanding wake against both flight cameras. Terrain, cockpit geometry and far vessels now occlude the correct segment, with split-column brightness compensation.
+- Reject invisible plasma sweeps before preparing any draw commands. Extend the moving flight test with ten entry views and four culling checks.
+
 ## 1.3.82
 
 - Keep far terrain and parts in the lens visibility test when the game splits local rendering across two cameras. Combine both depth layers per ray for stars, exhaust and exterior lamps.

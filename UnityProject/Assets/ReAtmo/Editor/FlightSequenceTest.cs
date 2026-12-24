@@ -234,11 +234,12 @@ namespace ReAtmo.EditorTools
                 if (i == 8) Body(true);
                 Shot(i);
             }
+            PlasmaDepth();
             sheet.Apply(false,false);
             File.WriteAllBytes(Path.Combine(output,"flight-contact.png"),sheet.EncodeToPNG());
             File.WriteAllText(Path.Combine(output,"flight-metrics.csv"),metrics.ToString());
             if (failures.Count != 0) throw new Exception(string.Join("\n",failures));
-            Debug.Log("[FlightSequence] 12 frames and 8 controls passed in " + output);
+            Debug.Log("[FlightSequence] 12 frames, 8 controls and 10 entry views passed in " + output);
         }
 
         void Shot(int index)
@@ -372,6 +373,99 @@ namespace ReAtmo.EditorTools
                 RenderTexture.active = previous;
                 cam.RemoveCommandBuffer(CameraEvent.BeforeForwardAlpha,commands);
                 commands.Release();
+            }
+        }
+
+        void PlasmaDepth()
+        {
+            var far=Node("Distant entry camera").AddComponent<Camera>();
+            far.CopyFrom(cam);
+            far.enabled=false;
+            far.targetTexture=target;
+            far.farClipPlane=8000;
+            far.RemoveAllCommandBuffers();
+            cam.transform.position=far.transform.position=new Vector3(0,78000,0);
+            cam.transform.rotation=far.transform.rotation=Quaternion.identity;
+            cam.fieldOfView=far.fieldOfView=47;
+            craft.position=new Vector3(62,78000,280);
+            craft.rotation=Quaternion.Euler(-12,90,-8);
+            view.CameraPosKm=Vector3.up*(view.RadiusKm+78);
+            view.PlasmaCenter=new Vector4(.062f,0,.28f,.88f);
+            view.PlasmaFrame=Matrix4x4.Rotate(Quaternion.Inverse(craft.rotation));
+            view.PlasmaWind=new Vector4(1,0,0,22);
+            pillar.transform.rotation=Quaternion.identity;
+            pillar.transform.localScale=new Vector3(820,720,1);
+            var settings=new PassSettings { GammaTarget=QualitySettings.activeColorSpace==ColorSpace.Gamma };
+            var cb=new CommandBuffer { name="Entry depth check" };
+            RenderTexture previous=RenderTexture.active;
+            void Layer(Camera camera, float start, float end, bool enabled)
+            {
+                view.TrailNearClipKm=start*.001f;
+                view.TrailFarClipKm=end*.001f;
+                cb.Clear();
+                PlanetPasses.SetCamera(cb,camera,settings);
+                if (enabled) PlanetPasses.DrawPlasma(cb,plasma,view,camera,settings);
+                camera.AddCommandBuffer(CameraEvent.BeforeForwardAlpha,cb);
+                try { camera.Render(); }
+                finally { camera.RemoveCommandBuffer(CameraEvent.BeforeForwardAlpha,cb); }
+            }
+            Color32[] Pair(string name,float split,float wall,bool enabled=true,bool nearOnly=false)
+            {
+                pillar.SetActive(wall>0);
+                pillar.transform.position=cam.transform.position+Vector3.forward*wall;
+                if (split>0)
+                {
+                    far.nearClipPlane=split;
+                    Layer(far,split,0,enabled && !nearOnly);
+                }
+                cam.clearFlags=split>0 ? CameraClearFlags.Depth : CameraClearFlags.SolidColor;
+                cam.farClipPlane=split>0 ? split : 8000;
+                Layer(cam,0,nearOnly?0:split,enabled);
+                RenderTexture.active=target;
+                read.ReadPixels(new Rect(0,0,W,H),0,0,false);
+                read.Apply(false,false);
+                File.WriteAllBytes(Path.Combine(output,"entry-"+name+".png"),read.EncodeToPNG());
+                return read.GetPixels32();
+            }
+            try
+            {
+                Vector4 startCenter=view.PlasmaCenter;
+                void CheckRejected(float x,float y,float z,float near,float end)
+                {
+                    cb.Clear();
+                    view.PlasmaCenter=new Vector4(x,y,z,.88f);
+                    view.TrailNearClipKm=near;
+                    view.TrailFarClipKm=end;
+                    int before=cb.sizeInBytes;
+                    PlanetPasses.DrawPlasma(cb,plasma,view,cam,settings);
+                    if (cb.sizeInBytes!=before) failures.Add($"Unnecessary plasma draw {view.PlasmaCenter} {near} {end}");
+                }
+                CheckRejected(-5,0,.28f,0,0);
+                CheckRejected(0,5,.28f,0,0);
+                CheckRejected(0,0,.28f,0,.1f);
+                CheckRejected(0,0,.28f,.55f,0);
+                view.PlasmaCenter=startCenter;
+                var single=Pair("single",0,0);
+                var empty=Pair("cold",0,0,false);
+                var open=Pair("far",100,0);
+                var blocked=Pair("ridge",100,170);
+                var bare=Pair("ridge-control",100,170,false);
+                var legacy=Pair("near-only",100,170,true,true);
+                var low=Pair("near",460,0);
+                var cabin=Pair("cockpit",100,13);
+                var cabinControl=Pair("cockpit-control",100,13,false);
+                var cross=Pair("through",280,0);
+                double miss=Difference(blocked,bare), visible=Difference(single,empty), old=Difference(legacy,bare);
+                double err=Difference(single,open), err2=Difference(single,low), joint=Difference(single,cross);
+                Debug.Log($"[FlightSequence] entry signal={visible} oldLeak={old} leak={miss} far={err} near={err2} crossing={joint}");
+                if (miss!=0 || Difference(cabin,cabinControl)!=0 || visible<.001 || old<.001 ||
+                    err>.0004 || err2>.0004 || joint>.00075) failures.Add("Split plasma depth mismatch");
+            }
+            finally
+            {
+                RenderTexture.active=previous;
+                cb.Release();
+                far.targetTexture=null;
             }
         }
 
