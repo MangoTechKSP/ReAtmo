@@ -95,6 +95,58 @@ namespace ReAtmo.EditorTools
                 }
 
                 void Check(bool valid, string reason) { if (!valid) throw new Exception(reason); }
+                // A scaled gas giant is wider at the equator. The ray grazes
+                // real air even though it misses a sphere in camera space.
+                var gas = new PlanetView { RadiusKm=600, AtmosphereFrame=Matrix4x4.Scale(new Vector3(.8f,1,.8f)),
+                    CameraPosKm=new Vector3(605/.8f,0,-1200), Luts=new AtmosphereLuts(),
+                    Medium=new AtmosphereMedium { GroundRadius=600, Height=55, RayleighScaleHeight=10,
+                        RayleighScattering=new Vector3(.0058f,.0135f,.0331f) } };
+                var scene = new List<PlanetView> {gas};
+                Aim(.5f,.5f,0);
+                double vacuum = Frame("spheroid-clear");
+                try
+                {
+                    gas.Luts.Build(Mat(AtmosphereLuts.ShaderName),gas.Medium);
+                    Check(SunFlarePass.FindAir(scene,Vector3.forward,500000)==null,"Air beyond emitter");
+                    source.Air=SunFlarePass.FindAir(scene,source.Direction);
+                    Check(source.Air==gas,"Lost oblate atmosphere");
+                    double edge = Frame("spheroid-grazing");
+                    Check(edge>0 && edge<vacuum*.92,"Missing equatorial extinction");
+                    var nearer = new PlanetView { CameraPosKm=new Vector3(0,0,-1500), RadiusKm=600,
+                        Medium=gas.Medium, Luts=gas.Luts };
+                    scene.Add(nearer);
+                    Check(SunFlarePass.FindAir(scene,Vector3.forward)==nearer,"Wrong world-space entry order");
+                    scene.Reverse();
+                    Check(SunFlarePass.FindAir(scene,Vector3.forward)==nearer,"Order-dependent atmosphere");
+                    source.Air=null;
+                }
+                finally { gas.Luts.Release(); }
+                gas.SunOccluders.Add(new FlatCloudLayer { AltitudeKm=6 });
+                Check(SunFlarePass.CloudsInRange(gas,Vector3.forward,0,.00465f),"Lost equatorial cloud");
+                gas.CameraPosKm=new Vector3(605/.8f,0,0);
+                Check(SunFlarePass.CloudsInRange(gas,Vector3.right,1300,.01f) &&
+                    !SunFlarePass.CloudsInRange(gas,Vector3.right,1100,.01f),"Oblate finite cloud path");
+                int hits=0, skipped=0;
+                foreach(float stretch in new[] { 1f,.9f,.75f })
+                foreach(float angular in new[] { .0001f,.00465f,.0192f,.08f })
+                for(int j=0;j<720;j++)
+                {
+                    float phi=j*Mathf.PI/360;
+                    gas.AtmosphereFrame=Matrix4x4.Scale(new Vector3(stretch,1,stretch));
+                    gas.CameraPosKm=new Vector3(1200*Mathf.Sin(phi),0,-1200*Mathf.Cos(phi));
+                    Vector3 eye=gas.AtmosphereFrame.MultiplyVector(gas.CameraPosKm);
+                    bool keep=SunFlarePass.CloudsInRange(gas,Vector3.forward,0,angular);
+                    if (!keep) skipped++;
+                    for (int sign=-1;sign<=1;sign+=2)
+                    {
+                        Vector3 ray=new Vector3(.6f*angular*sign,.6f*angular,1).normalized;
+                        if (Vector3.Dot(ray,eye)>=0 || Vector3.Cross(ray,eye).sqrMagnitude>=606*606) continue;
+                        hits++;
+                        Check(keep,"Discarded an intersecting cloud mask ray");
+                    }
+                }
+                Check(skipped>5500 && hits>2000,"Missing cloud prefilter control");
+                Debug.Log("[LensTest] 8640 cloud paths, skipped="+skipped+" positive rays="+hits);
                 Aim(.71f,.67f,0);
                 double star = Frame("sun");
                 controls.GhostCount = 0;

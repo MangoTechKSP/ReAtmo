@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.3.80
+
+- Trace lens transmission from the transformed eye on oblate worlds and compare atmospheric entries in world kilometres. Stop at nearby lamps and exhaust sources.
+- Reject cloud masks that cannot touch the stellar disc before recording any shadow draws, including conservative coverage for the edge of the source.
+
 ## 1.3.79
 
 - Respect an explicit zero base altitude on volumetric cloud layers. Continue to use default heights for missing or invalid values and for ground-coincident flat-only layers.
