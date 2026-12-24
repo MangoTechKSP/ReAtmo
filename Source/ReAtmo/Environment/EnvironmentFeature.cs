@@ -8,7 +8,7 @@ namespace ReAtmo
     internal sealed class EnvironmentFeature : RenderFeature
     {
         public override string Id => "environment";
-        BoolSetting wind, affectVessel,terrain,cloudClearance,terrainLift,interaction,weather,snowCover,ripples,sound,waveForce;
+        BoolSetting wind, affectVessel,terrain,cloudClearance,terrainLift,mountainClouds,interaction,weather,snowCover,ripples,sound,waveForce;
         internal bool TerrainClearanceEnabled => cloudClearance.Value;
         readonly WeatherAudio audio=new WeatherAudio();
         ChoiceSetting mode,airflowPrecision,waterQuality,waterRange,waterResponse;
@@ -109,6 +109,7 @@ namespace ReAtmo
             terrain=b.Bool("terrain",true);
             cloudClearance=b.Bool("cloudClearance",true);
             terrainLift=b.Bool("terrainLift",true);
+            mountainClouds=b.Bool("mountainClouds",true);
             interaction=b.Bool("interaction",true);
             weather=b.Bool("weather",false);
             cloudLightning=b.Bool("cloudLightning",true);
@@ -795,6 +796,7 @@ namespace ReAtmo
             pv.TerrainShadows=terrain.Value && alt<=32;
             pv.CloudClearance=cloudClearance.Value && alt<=32 && pv.UnitsToKm<=0.001f &&
                 a.VolumeLayers.Count>0 && FeatureRegistry.Get<Clouds.VolumeCloudFeature>()?.CanDraw==true;
+            pv.MountainClouds=pv.CloudClearance && mountainClouds.Value;
             pv.TerrainLift=pv.CloudClearance && terrainLift.Value && wind.Value && air.sqrMagnitude>1;
             if(alt<=32 && (fogPatch || pv.TerrainShadows || pv.CloudClearance || (localEffects && (drawOcean || (rainy && snowCover.Value)))))
             {

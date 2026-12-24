@@ -367,6 +367,10 @@ namespace ReAtmo.RenderCore
             if (!view.CloudClearance || view.Terrain == null || view.TerrainEast.w <= 0) return 0;
             Vector4 relief = view.TerrainRelief;
             float top = relief.x > 0 ? relief.x + relief.y : 16f;
+            // A lifted column stays inside its own shell. Skip even the
+            // terrain lookup if the entire layer already clears the survey.
+            if(view.MountainClouds)
+                return top>layer.BottomKm ? view.RadiusKm+layer.BottomKm+Mathf.Max(.05f,layer.ThicknessKm)+.001f : 0;
             top += view.TerrainLift && !layer.Flat.Cirrus && relief.x>.25f ? 2.0f : 0.216f + relief.x * (0.5f / 255f);
             return top > layer.BottomKm ? view.RadiusKm + top : 0;
         }
@@ -386,6 +390,7 @@ namespace ReAtmo.RenderCore
             float drift = (float)System.Math.Sin(phase);
             float cross = (float)(1.0 - System.Math.Cos(phase));
 
+            block.SetFloat("_RV_MountainClouds",pv.CloudClearance && pv.MountainClouds ? 1 : 0);
             block.SetFloat("_RV_TerrainLift",pv.TerrainLift && pv.TerrainRelief.x>.25f && !flat.Cirrus && flat.Jets<.5f ? 1 : 0);
             block.SetFloat("_RV_TileActive",layer.LocalTile!=null?1:0);
             block.SetFloat("_RV_Morphology", flat.Cirrus ? 2 : flat.WeatherTypes ? 1 : 0);
@@ -493,6 +498,7 @@ namespace ReAtmo.RenderCore
                     (pv.UseScaledTerrainDepth ? CloudHistoryOptics.ScaledRelief : CloudHistoryOptics.None) |
                     (pv.CloudShocks ? CloudHistoryOptics.Pressure : CloudHistoryOptics.None) |
                     (pv.CloudLightning ? CloudHistoryOptics.Lightning : CloudHistoryOptics.None) |
+                    (pv.MountainClouds ? CloudHistoryOptics.MountainClouds : CloudHistoryOptics.None) |
                     (pv.TerrainLift ? CloudHistoryOptics.TerrainLift : CloudHistoryOptics.None) |
                     (ClearanceCeiling(pv, scratch[0]) > 0 ? CloudHistoryOptics.Clearance : CloudHistoryOptics.None) |
                     (pv.Terrain != null && pv.TerrainShadows ? CloudHistoryOptics.TerrainShadows : CloudHistoryOptics.None));

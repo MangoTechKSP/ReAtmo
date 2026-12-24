@@ -314,6 +314,7 @@ namespace ReAtmo.UI
                 "Wolken durch Blitze beleuchten", "Éclairage des nuages par les éclairs", "Iluminar las nubes con relámpagos", "Iluminar nuvens com relâmpagos", "Illuminazione delle nubi con i lampi"),
             ["set_environment_terrainLift"] = Text("Windward cloud thickening", "迎风坡云层增厚", "迎風坡雲層增厚", "Уплотнение облаков на наветренном склоне", "風上斜面の雲の発達",
                 "Wolkenverdichtung an Luvhängen", "Nuages plus denses au vent du relief", "Nubes más densas a barlovento", "Nuvens mais densas a barlavento", "Nubi più dense sui versanti sopravvento"),
+            ["set_environment_mountainClouds"] = Text("Lift and thin clouds over terrain", "遇山云层抬升与稀释", "遇山雲層抬升與稀釋", "Подъём и разрежение облаков над горами", "山にかかる雲を持ち上げて薄くする", "Wolken am Hang anheben und ausdünnen", "Nuages soulevés et allégés sur les reliefs", "Nubes más altas y tenues sobre montañas", "Elevar e rarefazer nuvens nas encostas", "Sollevamento e diradamento delle nubi sui rilievi"),
             ["set_environment_fogBow"] = Text("Fog bows", "雾虹", "霧虹", "Туманные радуги", "白虹",
                 "Nebelbögen", "Arcs de brouillard", "Arcos de niebla", "Arcos de neblina", "Archi di nebbia"),
             ["set_environment_explosions"] = Text("Volumetric explosions", "体积爆炸效果", "體積爆炸效果", "Объёмные взрывы", "立体的な爆発エフェクト",

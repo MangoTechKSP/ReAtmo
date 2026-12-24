@@ -4533,6 +4533,78 @@ namespace ReAtmo.EditorTools
                     Debug.Log($"[ReAtmoTest] {view.Name} windward samples={lifted}");
                     if(lifted<150) throw new Exception("No windward response");
 
+                    // A 2.8 km ridge penetrates the 1.5-5 km deck, but
+                    // leaves the separate 5.25-6.75 km layer untouched.
+                    var moments=new RenderTexture(light.width,light.height,0,
+                        VolumeCloudPass.MomentFormat(SystemInfo.SupportsRenderTextureFormat(RenderTextureFormat.RGHalf)),
+                        RenderTextureReadWrite.Linear);
+                    var upperDeck=new VolumeCloudLayer
+                    {
+                        Name="Separated deck",BottomKm=5.25f,ThicknessKm=1.5f,Density=1.6f,
+                        Flat=new FlatCloudLayer { AltitudeKm=6,ThicknessKm=1.5f,Coverage=.94f,WeatherTypes=true,
+                            BaseFrequency=3.9f,Seed=2.6f,ShellRadiusM=(view.RadiusKm+6)*1000 }
+                    };
+                    var oldCopy=testBeforeAir;
+                    try
+                    {
+                        if(!moments.Create()) throw new Exception("Missing mountain cloud moments");
+                        testBeforeAir=cb=>
+                        {
+                            oldCopy(cb);
+                            cb.CopyTexture(new RenderTargetIdentifier(ShaderIds.VolBuffer1),new RenderTargetIdentifier(moments));
+                        };
+                        for(int j=0;j<24;j++) for(int x=0;x<24;x++)
+                            terrain.SetPixel(x,j,new Color(x>=12?1:.25f,0,0,0));
+                        terrain.Apply(false,false);
+                        view.TerrainRelief=new Vector4(2.8f,0,0,0);
+                        view.MountainClouds=true;
+                        var original=Capture("original-deck",false,false);
+                        var beforeDepth=ReadCloudDepthBytes(moments,TextureFormat.RGBAHalf);
+                        var raised=Capture("raised-deck",true,false);
+                        var afterDepth=ReadCloudDepthBytes(moments,TextureFormat.RGBAHalf);
+                        double mass=0, less=0, distance=0, shorter=0;
+                        int clearSide=0;
+                        for(int k=0;k<original.Length;k+=8)
+                        {
+                            int x=(k/8)%light.width;
+                            if(x<light.width/4 && BitConverter.ToUInt16(original,k+6)!=BitConverter.ToUInt16(raised,k+6))
+                                clearSide++;
+                            if(x<light.width*3/4) continue;
+                            mass+=Mathf.HalfToFloat(BitConverter.ToUInt16(beforeDepth,k+2));
+                            distance+=Mathf.HalfToFloat(BitConverter.ToUInt16(beforeDepth,k));
+                            less+=Mathf.HalfToFloat(BitConverter.ToUInt16(afterDepth,k+2));
+                            shorter+=Mathf.HalfToFloat(BitConverter.ToUInt16(afterDepth,k));
+                        }
+                        double rise=distance/Math.Max(1,mass)-shorter/Math.Max(1,less);
+                        Debug.Log($"[ReAtmoTest] {view.Name} ridge rise={rise:F4} km opacity={less/mass:F4} valley={clearSide}");
+                        if(mass<50 || less<5 || less>=mass*.98 || rise<.10 || clearSide!=0)
+                            throw new Exception("Low cloud did not lift and thin locally");
+                        view.Volumes.Clear();
+                        view.Volumes.Add(upperDeck);
+                        var highOff=Capture("clear-deck-off",false,false);
+                        var highOn=Capture("clear-deck-on",true,false);
+                        if(VolumeCloudPass.ClearanceCeiling(view,upperDeck)!=0)
+                            throw new Exception("Upper deck unnecessarily sampled terrain");
+                        int mismatch=0, occupied=0;
+                        for(int k=0;k<highOn.Length;k++)
+                        {
+                            if(highOn[k]!=highOff[k]) mismatch++;
+                            if(k%8==6 && BitConverter.ToUInt16(highOn,k)<0x3bf0) occupied++;
+                        }
+                        Debug.Log($"[ReAtmoTest] {view.Name} untouched upper pixels={occupied} changed bytes={mismatch}");
+                        if(occupied<200 || mismatch!=0) throw new Exception("Upper cloud field changed");
+                        view.Volumes.Add(layer);
+                        Capture("both-decks",true,false);
+                    }
+                    finally
+                    {
+                        view.Volumes.Clear();
+                        view.Volumes.Add(layer);
+                        testBeforeAir=oldCopy;
+                        moments.Release();
+                        UnityEngine.Object.DestroyImmediate(moments);
+                        upperDeck.Release();
+                    }
                     // Cross a ridge using a continuous depth mesh and a much
                     // coarser, camera-relative survey matching the runtime grid.
                     float Height(float x,float z)
@@ -4601,7 +4673,10 @@ namespace ReAtmo.EditorTools
                             view.TerrainEast.w=.5f+cam.transform.position.x/30000;
                             view.TerrainNorth.w=.5f+cam.transform.position.z/30000;
                             view.Time=740+f*2;
+                            view.MountainClouds=false;
                             Capture("flyby-"+f,true,false);
+                            view.MountainClouds=true;
+                            Capture("lifted-"+f,true,false);
                         }
                     }
                     finally
@@ -4616,7 +4691,7 @@ namespace ReAtmo.EditorTools
                         layer.DetailSizeKm=.36f;
                         layer.Erosion=.35f;
                         layer.Regime=Vector4.zero;
-                        view.UseDepth=view.TerrainLift=false;
+                        view.UseDepth=view.TerrainLift=view.MountainClouds=false;
                         view.Time=740;
                         view.CameraPosKm=Vector3.up*(view.RadiusKm+8);
                         cam.transform.rotation=Quaternion.Euler(90,0,0);

@@ -447,7 +447,11 @@ Shader "ReAtmo/Clouds/Volume"
                         p+=mul(toLayer,shift);
                         r=length(p);
                     }
-                    float density = Density(p, r, max(footprint, 0.44 * filterSpacing), fade, detailed && fade.y > 0.0, max(footprint, filterSpacing * 0.082), dt, dirL);
+                    float3 sourceP=p;
+                    float sourceR=r, terrainLight;
+                    float cover=TerrainColumn(relative,sourceP,sourceR,true,terrainLight);
+                    UNITY_BRANCH if(cover<=0) { prevDensity=0; continue; }
+                    float density = Density(sourceP, sourceR, max(footprint, 0.44 * filterSpacing), fade, detailed && fade.y > 0.0, max(footprint, filterSpacing * 0.082), dt, dirL);
                     if(wake.x+wake.y>0)
                     {
                         density *= (1-0.985*wake.x)*(1+0.81*wake.y);
@@ -459,6 +463,7 @@ Shader "ReAtmo/Clouds/Volume"
                             density+=mist*smoothstep(0.0,0.17,height)*(1-smoothstep(0.58,0.83,height));
                         }
                     }
+                    density*=cover;
                     prevDensity = density;
                     if (density <= 0.0) continue;
                     float compressedFraction=0;
@@ -475,27 +480,6 @@ Shader "ReAtmo/Clouds/Volume"
                         density*=max(0.2,1+fraction.x);
                         compressedFraction=fraction.y;
                         pressureChange=max(pressureChange,abs(fraction.x)+fraction.y);
-                    }
-                    float terrainLight=1;
-                    UNITY_BRANCH if ((_RV_East.w > 0 && _RV_TerrainShadows>0) || r < _RV_Offset.w)
-                    {
-                        float2 uv = TerrainUV(relative);
-                        float edge=TerrainEdge(uv);
-                        UNITY_BRANCH if(edge<0.5)
-                        {
-                            float4 ridge = tex2Dlod(_RV_Terrain, float4(uv,0,0));
-                            float blend = 1.0 - smoothstep(0.39,0.50,edge);
-                            float cover = r < _RV_Offset.w ? CloudClearance(r, ridge) : 1.0;
-                            if (_RV_TerrainShadows > 0)
-                            {
-                                float lee=_RV_Relief.x>0 ? saturate((ridge.b*255-128)/127)*0.63 : ridge.b;
-                                cover *= 1-lee;
-                                terrainLight=1-(1-smoothstep(0.4,0.5,edge))*
-                                    smoothstep(0.025,0.22,GroundHeight(ridge.g)-(r-_RA_Radii.x));
-                            }
-                            density *= lerp(1.0,cover,blend);
-                            if(density<=0) continue;
-                        }
                     }
                     // Towards the sun: how much cloud the light had to cross to get here.
                     float depth = 0.0;
@@ -540,8 +524,10 @@ Shader "ReAtmo/Clouds/Volume"
                         float3 q = p + sunL * (along + span*0.52);
                         float lightSpan = max(span*0.46, _RV_Morphology > 0 ? footprint * 1.7 : 0);
                         float qr = length(q);
+                        float localCover=TerrainProbe(relative+_RA_SunDir.xyz*(along+span*.52),q,qr);
                         float blocker;
-                        UNITY_BRANCH if (k > 0 && _RV_Morphology > 0.5 && _RV_Morphology < 1.5)
+                        UNITY_BRANCH if(localCover<=0) blocker=0;
+                        else if (k > 0 && _RV_Morphology > 0.5 && _RV_Morphology < 1.5)
                             blocker = BroadSolarDensity(q, qr, lightSpan);
                         else
                         {
@@ -549,10 +535,7 @@ Shader "ReAtmo/Clouds/Volume"
                             blocker = Density(q, qr, lightSpan, lightFade,
                                 detailed && k == 0 && lightFade.y > 0 && lightSpan*_RV_Noise.y < 0.085, 0.0);
                         }
-                        // Do not let cloud removed inside a ridge keep shading
-                        // neighbouring billows. The terrain shadow remains independent.
-                        UNITY_BRANCH if (blocker > 0 && qr < _RV_Offset.w)
-                            blocker *= ClearTerrainLightPath(relative + _RA_SunDir.xyz * (along + span*0.52), qr);
+                        blocker*=localCover;
                         // Estimate the sun-facing density gradient using the two
                         // nearest shadow samples, without extra normal probes.
                         float reliefWeight = _RV_Morphology > 0.5 && _RV_Morphology < 1.5
@@ -571,14 +554,13 @@ Shader "ReAtmo/Clouds/Volume"
                         float tail=min(sunExit-along,thickness*3.5);
                         float3 farPoint=p+sunL*(along+tail*0.31);
                         float farR=length(farPoint);
+                        float tailWeight=TerrainProbe(relative+_RA_SunDir.xyz*(along+tail*.31),farPoint,farR);
                         float farHeight=saturate((farR-rb)/thickness);
                         float2 field=LayerWeather(farPoint/farR,tail*0.11/r);
                         float coverage=field.x;
                         float ceiling=_RV_Morphology>0 ? 0.28+0.43*smoothstep(0.14,0.87,field.y)+0.28*coverage
                             : lerp(_RV_Noise.w,0.85,coverage);
-                        float tailCover = smoothstep(0.28,0.88,coverage);
-                        UNITY_BRANCH if (tailCover > 0 && farR < _RV_Offset.w)
-                            tailCover *= ClearTerrainLightPath(relative + _RA_SunDir.xyz * (along + tail*0.31), farR);
+                        float tailCover = tailWeight*smoothstep(.28,.88,coverage);
                         depth+=min(tail,thickness*1.8)*tailCover*
                             smoothstep(0.03,0.19,farHeight)*(1-smoothstep(ceiling*0.55,ceiling,farHeight))*
                             0.41*smoothstep(0.4,1.2,tail)*smoothstep(0.0005,0.004,remaining)*
@@ -776,9 +758,9 @@ Shader "ReAtmo/Clouds/Volume"
                 {
                     float3 q = start + sun * ((k + 0.5) * dt);
                     float radiusHere = length(q);
-                    float d = Density(q, radiusHere, SolarSpan() / 400.0, float2(1, 0), false, 0.0);
-                    UNITY_BRANCH if (d > 0 && radiusHere < _RV_Offset.w)
-                        d *= ClearTerrainLightPath(p - _RA_CamPos.xyz + _RA_SunDir.xyz * (entry + (k + 0.5) * dt), radiusHere);
+                    float weight=TerrainProbe(p-_RA_CamPos.xyz+_RA_SunDir.xyz*(entry+(k+.5)*dt),q,radiusHere);
+                    if(weight<=0) continue;
+                    float d = weight*Density(q, radiusHere, SolarSpan() / 400.0, float2(1, 0), false, 0.0);
                     depth += d * dt;
                     if (depth * _RV_Shell.w > 6.0) break;
                 }
@@ -856,9 +838,9 @@ Shader "ReAtmo/Clouds/Volume"
                     float3 q = originL + dirL * t;
                     float footprint = t * max(_RS_Dir.w, _RA_March.z);
                     float radiusHere = length(q);
-                    float d = Density(q, radiusHere, footprint, float2(1, 0), false, footprint);
-                    UNITY_BRANCH if (d > 0 && radiusHere < _RV_Offset.w)
-                        d *= ClearTerrainLightPath(dir * t, radiusHere);
+                    float weight=TerrainProbe(dir*t,q,radiusHere);
+                    if(weight<=0) continue;
+                    float d = weight*Density(q, radiusHere, footprint, float2(1, 0), false, footprint);
                     depth += d * dt;
                     if (depth * _RV_Shell.w > 6.0) break;
                 }
