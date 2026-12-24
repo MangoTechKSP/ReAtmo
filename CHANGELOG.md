@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.3.64
+
+- Integrate the pressure profile along existing cloud samples. Keep base weather and lighting locations fixed through the wave and reduce temporal reuse only where pressure changes the cloud.
+- Keep vessel wakes active on elevated cloud decks independently of ocean rendering. Add neutral, weak, clear-air, cloud-edge and 20 km wake regression controls.
+
 ## 1.3.63
 
 - Keep precipitation charts tied to their own body and cloud layer. Retire stale asynchronous and synchronous samples on time jumps, lost requests and distant camera relocation.

@@ -178,6 +178,18 @@ namespace ReAtmo.RenderCore
     /// <summary>Bakes coverage maps and appends the volumetric cloud passes to a command buffer.</summary>
     public static class VolumeCloudPass
     {
+        internal static bool WakeInRange(List<VolumeCloudLayer> layers, float altitudeKm, float distanceSquaredKm)
+        {
+            if (!(distanceSquaredKm < 225f)) return false;
+            for (int i = 0; i < layers.Count; i++)
+            {
+                var layer = layers[i];
+                if (altitudeKm >= layer.BottomKm - 0.65f &&
+                    altitudeKm <= layer.BottomKm + Mathf.Max(0.05f, layer.ThicknessKm) + 0.65f) return true;
+            }
+            return false;
+        }
+
         public const string ShaderName = "ReAtmo/Clouds/Volume";
 
         /// <summary>How far the layer's pattern may evolve before its coverage map is redrawn.</summary>
@@ -439,8 +451,7 @@ namespace ReAtmo.RenderCore
             pv.PersistentCloudBuffer = vs.History != null && scratch.Count == 1 && scale >= 2
                 && vs.History.Begin(pv,cam,scratch[0],width,height,block,
                     HistoryOptics(pv, scratch[0].Flat, s, glory) |
-                    (pv.CloudShocks && pv.BowShock.w>0 ? CloudHistoryOptics.Bow : CloudHistoryOptics.None) |
-                    (pv.CloudShocks && pv.PressureGain>0 ? CloudHistoryOptics.Pulse : CloudHistoryOptics.None));
+                    (pv.CloudShocks ? CloudHistoryOptics.Pressure : CloudHistoryOptics.None));
             if (pv.PersistentCloudBuffer)
             {
                 targets[0]=vs.History.Light;

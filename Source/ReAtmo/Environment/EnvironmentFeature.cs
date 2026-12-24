@@ -166,6 +166,7 @@ namespace ReAtmo
             if(!run || !FlightGlobals.ready)
             {
                 if (!active || !lensEngines || !FlightGlobals.ready) engines.Clear();
+                wake.Clear();
                 flightTrails.Clear();
             }
             else flightTrails.Retain(trailSmoke.Value && !externalTrails, contrails.Value);
@@ -323,16 +324,6 @@ namespace ReAtmo
             var assets = PlanetAssetCache.Get(body.bodyName, body.Radius, body.atmosphereDepth);
             return LocalWind(assets, Matrix4x4.Rotate(rotation), craft.upAxis, time,
                 (float)craft.altitude, (float)craft.radarAltitude, body.ocean && craft.terrainAltitude <= 0);
-        }
-
-        static bool WithinWakeAltitude(PlanetAssets assets,float altitude)
-        {
-            for(int i=0;i<assets.VolumeLayers.Count;i++)
-            {
-                var layer=assets.VolumeLayers[i];
-                if(altitude>=layer.BottomKm-0.65f && altitude<=layer.BottomKm+layer.ThicknessKm+0.65f) return true;
-            }
-            return false;
         }
 
         Vector4 VesselWaterWake(PlanetView view, Vessel craft, Vector3 ambientWind)
@@ -763,6 +754,17 @@ namespace ReAtmo
                 patch.Sample(pv,body,air);
                 if(fogPatch) patch.BindFog(pv);
             }
+            Vector3 offset=craft!=null ? (Vector3)(craft.GetWorldPos3D()-(Vector3d)camera)*0.001f : Vector3.zero;
+            // Cloud heights come from the active planet pack. Surface and ocean
+            // cutoffs do not bound a vessel passing through an upper cloud deck.
+            if(interaction.Value && craft!=null && pv.UnitsToKm<=0.001f &&
+                VolumeCloudPass.WakeInRange(a.VolumeLayers,(float)craft.altitude*0.001f,offset.sqrMagnitude) &&
+                FeatureRegistry.Get<Clouds.VolumeCloudFeature>()?.CanDraw==true)
+            {
+                var flow=vesselAir ?? LocalWind(a,inv,craft.upAxis,pv.Time,(float)craft.altitude,(float)craft.radarAltitude,body.ocean && craft.terrainAltitude<=0);
+                wake.Fill(pv,craft,camera,flow,engines);
+            }
+            else wake.Clear();
             if(!localEffects && !drawOcean)
             {
                 if(seaReady) PlanetPasses.ReleaseWater();
@@ -770,13 +772,6 @@ namespace ReAtmo
                 UpdateLens(pv,renderCamera,0,0,false);
                 return;
             }
-            Vector3 offset=craft!=null ? (Vector3)(craft.GetWorldPos3D()-(Vector3d)camera)*0.001f : Vector3.zero;
-            if(interaction.Value && craft!=null && offset.sqrMagnitude<225 && WithinWakeAltitude(a,(float)craft.altitude*0.001f))
-            {
-                var flow=vesselAir ?? LocalWind(a,inv,craft.upAxis,pv.Time,(float)craft.altitude,(float)craft.radarAltitude,body.ocean && craft.terrainAltitude<=0);
-                wake.Fill(pv,craft,camera,flow,engines);
-            }
-            else wake.Clear();
             bool jets=WindField.Enabled && jetWind.Value && craft!=null && engines.Owner==craft && engines.Count>0;
             if(jets && interaction.Value)
             {
