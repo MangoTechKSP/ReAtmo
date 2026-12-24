@@ -1,6 +1,5 @@
 using System;
 using System.Collections.Generic;
-using System.IO;
 using ReAtmo.Rendering;
 using UnityEngine;
 using UnityEngine.Rendering;
@@ -33,10 +32,7 @@ namespace ReAtmo.Compat
 
         public override void Create()
         {
-            string gameData = Path.Combine(KSPUtil.ApplicationRootPath, "GameData");
-            external = ConflictDetector.Has("ShineFix") ||
-                Directory.Exists(Path.Combine(gameData, "000_ShineFix")) ||
-                Directory.Exists(Path.Combine(gameData, "000_ShineFixDynamic"));
+            external = ConflictDetector.Has("ShineFix");
             shader = Shader.Find("Standard (Specular setup)");
         }
 

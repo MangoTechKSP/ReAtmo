@@ -67,6 +67,12 @@ namespace ReAtmo
                     return false;
                 }
 
+                if (ConflictDetector.Has("TUFX")) Log.Warn(Loc.T("compat_tufx"));
+                foreach (var item in ConflictDetector.Overlaps)
+                    Log.Warn(Loc.T("compat_overlap") + " " + item.Key + " / " + Loc.T(item.Value));
+                foreach (var item in ConflictDetector.Delegated)
+                    Log.Info(Loc.T(item.Value) + " -> " + item.Key);
+
                 SettingsStore.Load();
 #if DEBUG
                 DevConfig.Load();
@@ -120,16 +126,26 @@ namespace ReAtmo
             BodyRegistry.Rebind();
         }
 
-        /// <summary>Tells the player once, at the main menu, why ReAtmo is not running.</summary>
+        /// <summary>One main-menu warning per launch. Routine handoffs stay in the overview.</summary>
         public void ShowConflictDialogOnce()
         {
-            if (conflictDialogShown || ConflictDetector.Conflicts.Count == 0) return;
+            bool blocked = ConflictDetector.Conflicts.Count != 0;
+            bool tufx = ConflictDetector.Has("TUFX");
+            if (conflictDialogShown || (!blocked && (!Ready || (!tufx && ConflictDetector.Overlaps.Count == 0)))) return;
+            string message = blocked ? Loc.T("conflict_msg") + "\n\n" + DisabledReason
+                                     : (tufx ? Loc.T("compat_tufx") : "");
+            if (!blocked && ConflictDetector.Overlaps.Count != 0)
+            {
+                if (tufx) message += "\n\n";
+                message += Loc.T("compat_overlap") + "\n" +
+                    string.Join(", ", ConflictDetector.Overlaps.ConvertAll(o => o.Key).ToArray());
+            }
             conflictDialogShown = true;
             PopupDialog.SpawnPopupDialog(
                 new Vector2(0.5f, 0.5f), new Vector2(0.5f, 0.5f),
                 "ReAtmoConflict",
-                Loc.T("conflict_title"),
-                Loc.T("conflict_msg") + "\n\n" + DisabledReason,
+                blocked ? Loc.T("conflict_title") : "ReAtmo",
+                message,
                 "OK", true, HighLogic.UISkin);
         }
 

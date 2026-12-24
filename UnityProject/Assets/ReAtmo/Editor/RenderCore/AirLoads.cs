@@ -29,6 +29,16 @@ namespace ReAtmo.RenderCore
             return weight * flow.z * 0.16f;
         }
 
+        // A probe reports Cp relative to inlet dynamic pressure. ApplyTunnel
+        // already accounts for the in-plane share. Evaluate uses the corrected
+        // local speed, so change the reference of just this coefficient.
+        internal static float LocalPressureCoefficient(float coefficient, float inletSpeed, Vector3 localVelocity)
+        {
+            float localSpeed2 = localVelocity.sqrMagnitude;
+            if (localSpeed2 < 0.0001f) return 0; // Same low-speed cutoff as Evaluate.
+            return coefficient * (inletSpeed * inletSpeed / localSpeed2);
+        }
+
         public static Vector3 Evaluate(Vector3 velocity, float density, float soundSpeed,
             float area, float exposed, Vector3 normal, float wingArea, float pressure)
         {

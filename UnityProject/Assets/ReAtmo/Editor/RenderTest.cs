@@ -140,6 +140,7 @@ namespace ReAtmo.EditorTools
                 else if (only == "scaled-scissor") TestScaledScissor();
                 else if (only == "cloud-depth") TestCloudDepth();
                 else if (only == "cloud-horizon") TestCloudHorizon();
+                else if (only == "cloud-bands") TestCloudBands();
                 else if (only == "cloud-uniforms") CloudUniformTest.Run(outDir, cloudMaterial, volumeMaterial);
                 else if (only == "earth-weather")
                 {
@@ -2747,7 +2748,7 @@ namespace ReAtmo.EditorTools
             var floor = Receiver(new Vector3(0,-5,24), new Vector3(26,1,17), new Color(0.85f,0.55f,0.25f));
 
             byte[] Capture(string name, float altitude, float down, float solarY, bool fft,
-                bool calm = false, bool targets = true, bool hdr = true, bool composite = true)
+                bool calm = false, bool targets = true, bool hdr = true, bool composite = true, bool? gamma = null)
             {
                 near.SetActive(targets && altitude < 0);
                 far.SetActive(targets && altitude < 0);
@@ -2771,6 +2772,7 @@ namespace ReAtmo.EditorTools
                     var settings = Settings();
                     settings.DisableOceanSpectrum = !fft;
                     settings.HdrTarget = hdr;
+                    if (gamma.HasValue) settings.GammaTarget = gamma.Value;
                     PlanetPasses.SetCamera(cb, cam, settings);
                     if (composite) PlanetPasses.DrawAtmosphere(cb, atmoMaterial, view, cam, settings);
                     cam.AddCommandBuffer(CameraEvent.BeforeForwardAlpha, cb);
@@ -2781,6 +2783,7 @@ namespace ReAtmo.EditorTools
                             if ((BitConverter.ToUInt16(raw, i) & 0x7c00) == 0x7c00)
                                 throw new Exception("Non-finite water sample in " + name);
                     File.WriteAllBytes(Path.Combine(outDir, "water-samples-" + name + (hdr ? ".rgba16f" : ".rgba8")), raw);
+                    if (name.StartsWith("glint-")) SaveRT(rt,"water-"+name+".png",1f);
                     return raw;
                 }
                 finally
@@ -2814,6 +2817,30 @@ namespace ReAtmo.EditorTools
             CheckBoth("shallow receiver", night, Capture("surface-empty", 16, 40, dark, true, targets: false));
             Capture("grazing", 115, 7, 0.156f, true);
             Capture("high", 30000, 22, 0.375f, false);
+            // At 8.5 km over Kerbin, a sun 18 degrees up reflects about
+            // 22 degrees below level. Both strips stay below the sea limb.
+            foreach (bool gamma in new[] { true,false })
+            {
+                string id = gamma ? "glint-gamma" : "glint-linear";
+                var pixels = Capture(id,8500,22,.31f,false,hdr:false,gamma:gamma);
+                int clipped = 0;
+                double centre = 0, sides = 0;
+                for (int y=height/2-8; y<height/2+8; y++)
+                {
+                    for (int x=-32; x<32; x++)
+                    {
+                        int k = (y*width+width/2+x)*4;
+                        if (pixels[k]>=250 && pixels[k+1]>=250 && pixels[k+2]>=250) clipped++;
+                        double luma = .213*pixels[k]+.715*pixels[k+1]+.072*pixels[k+2];
+                        if (x>=-4 && x<4) centre += luma/128;
+                        if (x<-28 || x>=28) sides += luma/128;
+                    }
+                }
+                Debug.Log($"[ReAtmoTest] water {id} centre={centre:F2} flanks={sides:F2} clipped={clipped}/1024");
+                if (clipped>10 || centre<sides+4)
+                    throw new Exception("Clipped or missing distant sun path: "+id);
+            }
+            Capture("glint-hdr",8500,22,.31f,false,gamma:false);
             var lit = Capture("below-lit", -4, 5, day, true);
             var darkWater = Capture("below-dark", -4, 5, dark, true);
             CheckBoth("submerged depth", darkWater, Capture("below-empty", -4, 5, dark, true, targets: false));
@@ -3225,6 +3252,105 @@ namespace ReAtmo.EditorTools
                     target.Release();
                     UnityEngine.Object.DestroyImmediate(target);
                 }
+            }
+        }
+
+        // A saturated, stationary sheet removes weather fronts from the
+        // measurement. Move through the former reconstruction cutoff with
+        // identical projection. The real limb and both shell legs remain in view.
+        private static void TestCloudBands()
+        {
+            const int width = 320, height = 180;
+            var cam = NewCamera(.21f, 750000);
+            cam.fieldOfView = 18;
+            cam.cullingMask = 0;
+            cam.transform.rotation = Quaternion.Euler(Mathf.Acos(1f / 1.12f) * Mathf.Rad2Deg + 6, 0, 0);
+            var view = new PlanetView
+            {
+                Name = "Kerbin", RadiusKm = medium.GroundRadius, UnitsToKm = .001f,
+                Medium = medium, Luts = luts, ApplyBackground = true, UseDepth = false,
+                SunDir = new Vector3(.53f, .64f, -.56f).normalized, Time = 730
+            };
+            var deck = new VolumeCloudLayer
+            {
+                Name = "Upper air", BottomKm = 1.52f, ThicknessKm = 3.96f,
+                ShapeSizeKm = 12.2f, DetailSizeKm = 1.06f, Density = 2.8f,
+                Regime = new Vector4(.65f, 0, 1, 1),
+                Flat = new FlatCloudLayer { AltitudeKm = 3.5f, ThicknessKm = 3.96f,
+                    ShellRadiusM = (view.RadiusKm + 3.5f) * 1000, WeatherTypes = true,
+                    Coverage = 1, CoverageMap = Texture2D.whiteTexture }
+            };
+            view.Volumes.Add(deck);
+            var target = new RenderTexture(width, height, 24, RenderTextureFormat.ARGB32, RenderTextureReadWrite.Linear);
+            var cb = new CommandBuffer { name = "ReAtmo upper air cloud bands" };
+            var previous = RenderTexture.active;
+            try
+            {
+                if (!target.Create()) throw new Exception("Cloud band target unavailable");
+                cam.targetTexture = target;
+                cam.AddCommandBuffer(CameraEvent.BeforeForwardAlpha, cb);
+                VolumeCloudPass.EnsureCoverage(volumeMaterial, deck, view.Time, 256);
+                foreach (int scale in new[] { 2, 4 })
+                foreach (bool lit in new[] { false, true })
+                {
+                    // White background with zero exposure isolates the actual
+                    // reconstructed transmittance. Black isolates scattered light.
+                    cam.backgroundColor = lit ? Color.black : Color.white;
+                    var settings = Settings();
+                    settings.GammaTarget = false;
+                    if (!lit) settings.Exposure = 0;
+                    var clouds = new VolumeSettings { Steps = 64, Downscale = scale,
+                        StepLength = 12, LightSteps = 6, Detail = true, DisableShafts = true };
+                    string label = "cloud-bands-" + scale + (lit ? "-light" : "-through");
+                    Color32[] last = null;
+                    for (int frame = 0; frame < 4; frame++)
+                    {
+                        float altitude = view.RadiusKm * .12f + (frame - 1.5f) * .02f;
+                        view.CameraPosKm = Vector3.up * (view.RadiusKm + altitude);
+                        cam.transform.position = Vector3.up * (altitude * 1000);
+                        cb.Clear();
+                        PlanetPasses.SetCamera(cb, cam, settings);
+                        if (!VolumeCloudPass.Draw(cb, volumeMaterial, view, cam, settings, clouds))
+                            throw new Exception("Upper-air cloud pass unavailable");
+                        VolumeCloudPass.Composite(cb, volumeMaterial, view, cam, settings);
+                        cam.Render();
+                        Color32[] pixels = null;
+                        SaveRT(target, label + "-" + frame + ".png", 1, capture: p => pixels = p);
+                        // Stay below the limb for the stripe metric. The visible
+                        // sky/cloud edge is a real discontinuity, not a defect.
+                        float maxJump = 0, motion = 0, signal = 0;
+                        int rows = 0;
+                        for (int y = height / 3; y < 2 * height / 3; y++)
+                        {
+                            float row = 0, change = 0;
+                            for (int x = width / 4; x < 3 * width / 4; x++)
+                            {
+                                int i = y * width + x;
+                                row += pixels[i].g - pixels[i - width].g;
+                                signal += lit ? pixels[i].g : 255 - pixels[i].g;
+                                if (last != null) change += Math.Abs(pixels[i].g - last[i].g);
+                            }
+                            maxJump = Mathf.Max(maxJump, Mathf.Abs(row) / (width / 2));
+                            motion = Mathf.Max(motion, change / (width / 2));
+                            rows++;
+                        }
+                        float mean = signal / (rows * width / 2);
+                        Debug.Log($"[ReAtmoTest] {label} frame={frame} signal={mean:F2} rowJump={maxJump:F2} motion={motion:F2}");
+                        if (mean < (lit ? 3 : 80) || maxJump > 24 || motion > 9)
+                            throw new Exception("Upper-air cloud stripe or discontinuity: " + label);
+                        last = pixels;
+                    }
+                }
+            }
+            finally
+            {
+                cam.RemoveCommandBuffer(CameraEvent.BeforeForwardAlpha, cb);
+                cb.Release();
+                cam.targetTexture = null;
+                RenderTexture.active = previous;
+                deck.Release();
+                target.Release();
+                UnityEngine.Object.DestroyImmediate(target);
             }
         }
 

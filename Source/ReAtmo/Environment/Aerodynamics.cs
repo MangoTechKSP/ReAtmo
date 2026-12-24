@@ -223,6 +223,7 @@ namespace ReAtmo
             if(magnitude<0.01f) return Vector3.zero;
             Vector3 axis=velocity/magnitude;
             float pressure=fluid>0 ? AirLoads.ApplyTunnel(ref velocity,inlet,up,magnitude,sound,s.Flow,fluid)*s.Exposed : 0;
+            if (pressure!=0) pressure=AirLoads.LocalPressureCoefficient(pressure,magnitude,velocity);
             Vector3 n=frame.InverseTransformDirection(axis);
             Vector3 a=s.Size;
             float area=Mathf.Abs(n.x)*a.y*a.z+Mathf.Abs(n.y)*a.x*a.z+Mathf.Abs(n.z)*a.x*a.y;

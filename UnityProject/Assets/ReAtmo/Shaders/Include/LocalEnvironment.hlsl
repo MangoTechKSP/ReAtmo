@@ -611,10 +611,13 @@ void ApplyEnvironment(FullscreenVaryings i,inout float3 scene,inout float3 lum,i
             float dusk=(1-smoothstep(0,0.16,solar))*directSun*(1-storm);
             float3 tint=skyLight/max(0.035,max(skyLight.r,max(skyLight.g,skyLight.b)));
             float3 warm=lerp(1.0,tint,0.10+0.82*dusk);
-            float3 halfVector = normalize(_RA_SunDir.xyz-ray.dir);
+            float3 halfVector = _RA_SunDir.xyz-ray.dir;
+            halfVector *= rsqrt(max(1e-10,dot(halfVector,halfVector)));
             float3 glintNormal = normalize(lerp(n,hitUp,0.75*unresolved));
-            float glint = pow(saturate(dot(glintNormal,halfVector)),lerp(1300,72,micro));
             float glitter = pow(saturate(dot(hitUp,halfVector)),39);
+            // Inside the reflection camera range keep resolved facets intact.
+            // A large, foreshortened pixel instead sees a distribution of slopes.
+            float glintBlend = smoothstep(0.20,1.25,ray.surfaceT) * smoothstep(0.85,5.0,projectedFootprint);
             // WindSlope starts at this same unwarped UV. The projected footprint
             // can choose a different mip near the horizon, so compare the actual LODs.
             float glintLod = max(2,log2(max(1,footprint*0.25)));
@@ -622,9 +625,14 @@ void ApplyEnvironment(FullscreenVaryings i,inout float3 scene,inout float3 lum,i
             UNITY_BRANCH if (glintLod != swellTap.y)
                 glintZ = tex2Dlod(_RE_Waves,float4((plane-_RE_Drift.xy)/2048.0,0,glintLod)).z;
             float broadGlint = lerp(0.82,1.18,glintZ);
-            float shapedLight = glint*lerp(1.85,0.46,micro)+glitter*lerp(0.041,0.137,micro)*broadGlint;
-            float facetLight = WaterSpecular(n,-ray.dir,_RA_SunDir.xyz,roughness);
-            float3 sunSpec = (1.0-storm)*directSun*warm*lerp(shapedLight,facetLight,0.23);
+            float3 sunSpec = 0;
+            UNITY_BRANCH if (glintBlend < 1)
+            {
+                float glint = pow(saturate(dot(glintNormal,halfVector)),lerp(1300,72,micro));
+                float shapedLight = glint*lerp(1.85,0.46,micro)+glitter*lerp(0.041,0.137,micro)*broadGlint;
+                float facetLight = WaterSpecular(n,-ray.dir,_RA_SunDir.xyz,roughness);
+                sunSpec = (1.0-storm)*directSun*warm*lerp(shapedLight,facetLight,0.23);
+            }
             float crest=saturate(0.38+dot(n-up,_RA_SunDir.xyz)*1.7+0.7*grad.y);
             float3 hit=ray.origin+off;
             float bottom=150.0;
@@ -713,7 +721,31 @@ void ApplyEnvironment(FullscreenVaryings i,inout float3 scene,inout float3 lum,i
                 float glint = WaterSpecular(n,-ray.dir,_RA_Reflector.xyz,roughness*1.16);
                 water += LinearToTarget(_RA_Reflected.rgb * moonUp * (0.008 + glint*0.18*fresnel));
             }
-            water+=sunSpec*(1-0.76*foam)+abs(ripple)*0.14+impact*sun*0.34;
+            float3 nearReflection = water + sunSpec*(1-0.76*foam);
+            UNITY_BRANCH if (glintBlend > 0)
+            {
+                // A single slope lobe replaces the overlapping clipped GGX and
+                // broad highlight. Wind redistributes its energy across angles.
+                float nh = saturate(dot(glintNormal,halfVector));
+                float slope2 = (1-nh*nh) / max(1e-5,nh*nh);
+                float variance = 0.0036 + 0.0090*windRoughness;
+                float lobe = exp(-0.5*slope2/variance) * (0.00165/variance);
+                // Use the *hit* horizon. The camera vertical is several degrees
+                // off at altitude and leaves a hard, bright line at tangency.
+                float nv = saturate(-dot(hitUp,ray.dir));
+                float masking = nv * rsqrt(nv*nv + variance);
+                float3 incident = SunTransmittance(_RA_Radii.x+0.001,solar) * _RA_Sun.rgb;
+                float3 spec = incident * (lobe+0.044*glitter) * broadGlint * masking *
+                    ((1-storm)*directSun*lerp(0.34,1.0,beam)*(1-0.76*foam));
+                // Combine in linear light. In display range the reflection
+                // uses the remaining headroom, as in the atmosphere composite.
+                float3 baseLight = TargetToLinear(water);
+                float3 lit = _RA_Flags.w > 0.5 ? baseLight+spec :
+                    baseLight + saturate(1-baseLight)*(1-exp(-spec));
+                water = lerp(nearReflection,LinearToTarget(lit),glintBlend);
+            }
+            else water = nearReflection;
+            water+=abs(ripple)*0.14+impact*sun*0.34;
             scene=lerp(scene,max(0,water),sea);
         }
         else if(ray.geometry)

@@ -26,6 +26,7 @@
 
 # Packaged releases and binaries
 /*.zip
+/ReAtmo-*.ckan
 /*.7z
 /*.rar
 *.dll

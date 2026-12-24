@@ -304,6 +304,15 @@ Shader "ReAtmo/Atmosphere/Composite"
                 const float3 photopic = float3(0.2126, 0.7152, 0.0722);
                 const float3 rayleighTint = float3(0.56, 0.78, 1.0);
                 lum = lerp(lum, rayleighTint * (dot(lum, photopic) / dot(rayleighTint, photopic)), correction);
+                // Feather the last magenta fringe on the cold side of the
+                // terminator. Conserve luminance and leave the warm rim alone.
+                float valley = (min(lum.r,lum.b)-lum.g) / peak;
+                float fringe = grazing * smoothstep(-.28,.05,localSun)
+                    * smoothstep(-.12,.10,(lum.b-lum.r)/peak)
+                    * smoothstep(-.16,.025,valley);
+                float surplus = max(0, lum.r - .80*lum.g) * (.46 * fringe);
+                lum.r -= surplus;
+                lum.g += surplus * (photopic.r/photopic.g);
             }
             // Long oblique light paths preferentially lose short wavelengths.
             // Keep this correction common to the sky and its reflection.

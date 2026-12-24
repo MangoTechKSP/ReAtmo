@@ -289,7 +289,7 @@ Shader "ReAtmo/Clouds/Volume"
                 float moonPhase = _RA_Reflected.w > 0
                     ? 0.23+0.64*pow(saturate(dot(ray.dir,_RA_Reflector.xyz)),8) : 0;
                 float sigma = _RV_Shell.w;
-                int steps = (int)clamp(_RV_March.x, 8.0, 8192.0);
+                float steps = clamp(_RV_March.x, 8.0, 8192.0);
                 int lightSteps = (int)clamp(_RV_March.y, 1.0, 8.0);
                 bool detailed = _RV_March.z > 0.5;
                 // From orbit each sample already integrates many lobes.
@@ -299,9 +299,13 @@ Shader "ReAtmo/Clouds/Volume"
                 // Preserve zoomed-in detail and still integrate the shell in 3D.
                 float highOrbit = smoothstep(0.15,0.60,(ray.originRadius-rt)/_RA_Radii.x);
                 float unresolved = highOrbit * smoothstep(0.12,0.5,startA*_RA_March.z*_RV_Noise.x);
-                steps = (int)lerp(steps,min(steps,16),orbit);
-                steps = (int)lerp(steps,min(steps,12),unresolved);
-                lightSteps = (int)lerp(lightSteps,min(lightSteps,3),orbit);
+                // Keep the fractional budget through interval placement. Rounding
+                // here moves every sample at once on concentric distance contours.
+                steps = lerp(steps,min(steps,16.0),orbit);
+                steps = lerp(steps,min(steps,12.0),unresolved);
+                // Only the first three probes are ever used. Interpolate the
+                // growth rate instead of switching the cone when 5 becomes 4.
+                float lightGrowth = lerp(lightSteps <= 4 ? 2.63 : 1.96, 2.63, orbit);
 
                 // The phase only depends on the view and sun directions, so evaluate it once per ray.
                 float forward = CloudPhase(cosTheta, 1.0);
@@ -378,12 +382,13 @@ Shader "ReAtmo/Clouds/Volume"
                 float pressureChange=0;
                 // Add samples only for a long path through cloud. The remaining
                 // distance sets a coverage floor even on the last iteration.
-                int maxSteps = steps + (int)(steps * 0.5 * smoothstep(6.0, 24.0, span));
+                float stepBudget = steps * (1.0 + 0.5 * smoothstep(6.0, 24.0, span));
+                int maxSteps = (int)ceil(stepBudget);
                 // At the horizon the planet can hide the entire second stretch
                 // between two adjacent rays. Give the first kilometre its own
                 // spacing, independent of that stretch and of the span bonus.
                 // These are part of the normal budget, not extra iterations.
-                int localSteps = min(24, steps / 3);
+                int localSteps = min(24, (int)steps / 3);
                 float localWeight = 1.0 - smoothstep(0.0, 1.5, startA);
                 // A 12 m near stride would grow past 27 km at one Earth radius.
                 // Keep several vertical samples even on a nadir ray through a
@@ -405,7 +410,7 @@ Shader "ReAtmo/Clouds/Volume"
                     // Reserve one iteration for the far segment across the
                     // inner-shell gap, then distribute the shared budget.
                     float pathLeft = segmentLeft + (hasFarSegment ? lenB : 0.0);
-                    float remainingSteps = max(1.0, (float)(maxSteps - s) - (hasFarSegment ? 1.0 : 0.0));
+                    float remainingSteps = max(1.0, stepBudget - s - (hasFarSegment ? 1.0 : 0.0));
                     float nominal = nearStep * (1.0 + cursor / growKm);
                     // Change stride continuously as extinction builds. Avoid
                     // classifying the surface from a separate weather sample.
@@ -525,9 +530,12 @@ Shader "ReAtmo/Clouds/Volume"
                     // spending the full light budget there is not resolved.
                     // Use one coarse tail probe for resolved, partially
                     // illuminated turrets at high quality only.
-                    bool resolvedTurret = _RV_Morphology > 0.5 && _RV_Morphology < 1.5 &&
-                        footprint * _RV_Noise.x < 0.038 && density < 0.45;
-                    int lightBudget = min(lightSteps, resolvedTurret ? 3 : 2);
+                    // Collapse the last interval into the weather tail continuously.
+                    // A binary third tap draws a ring at a fixed projected distance.
+                    float thirdSpan = _RV_Morphology > 0.5 && _RV_Morphology < 1.5
+                        ? (1.0 - smoothstep(0.025,0.038,footprint * _RV_Noise.x)) *
+                          (1.0 - smoothstep(0.35,0.45,density)) : 0.0;
+                    int lightBudget = min(lightSteps, thirdSpan > 0.0 ? 3 : 2);
                     UNITY_LOOP for (int k = 0; k < lightBudget; k++)
                     {
                         // Stop by remaining radiance, taper the last interval
@@ -535,6 +543,7 @@ Shader "ReAtmo/Clouds/Volume"
                         float budget=remaining*exp(-depth*sigma*1.15);
                         if (along >= sunExit || depth*sigma > 4.3 || budget<0.00025) break;
                         float span = min(sunExit-along,reach);
+                        if (k == 2) span *= thirdSpan;
                         float3 q = p + sunL * (along + span*0.52);
                         float lightSpan = max(span*0.46, _RV_Morphology > 0 ? footprint * 1.7 : 0);
                         float qr = length(q);
@@ -557,7 +566,7 @@ Shader "ReAtmo/Clouds/Volume"
                         if (k < 2) facing += (density - blocker) * reliefWeight;
                         depth += blocker * span * smoothstep(0.00025,0.0012,budget);
                         along += span;
-                        reach *= lightSteps<=4 ? 2.63 : 1.96;
+                        reach *= lightGrowth;
                     }
                     // Distant cloud columns can shade this cloud even
                     // beyond the short, fully detailed shadow march.

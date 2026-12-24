@@ -1,0 +1,31 @@
+identifier: ReAtmo
+$kref: '#/ckan/github/MangoTechKSP/ReAtmo/asset_match/^ReAtmo-[0-9.]+\.zip$'
+name: ReAtmo
+author: MangoTechKSP
+abstract: Atmosphere, oceans, volumetric clouds, weather and flight optics for stock KSP and RSS.
+license: AGPL-3.0
+ksp_version_min: 1.12.0
+ksp_version_max: 1.12.5
+description: >-
+  Incompatible with Scatterer and EVE, including Blackrack's Volumetric Clouds.
+  Do not run a second cloud renderer such as Low End Volumetric Clouds or JebRaymarch
+  alongside ReAtmo clouds. TUFX is partially compatible. From 1.4.1 FAR takes
+  priority for aerodynamics. Firefly takes priority for reentry plasma.
+  See the compatibility table before combining weather and visual mods.
+resources:
+  homepage: https://github.com/MangoTechKSP/ReAtmo#compatibility
+  repository: https://github.com/MangoTechKSP/ReAtmo
+  bugtracker: https://github.com/MangoTechKSP/ReAtmo/issues
+tags:
+  - config
+  - graphics
+  - plugin
+conflicts:
+  - name: Scatterer
+  - name: EnvironmentalVisualEnhancements
+recommends:
+  - name: ParallaxContinued
+  - name: KSPCommunityFixes
+install:
+  - file: GameData/ReAtmo
+    install_to: GameData

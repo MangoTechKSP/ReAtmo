@@ -29,6 +29,10 @@ namespace ReAtmo.RenderCore
     {
         public SunFlareStyle Style;
         public Vector3 Direction;
+        // Apparent vertical in the tangent plane of Direction. Only the
+        // photosphere and its depth probes follow atmospheric flattening.
+        public Vector3 ApparentUp;
+        public float VerticalScale = 1f;
         public float AngularRadius, Visibility = 1, Brightness = 1;
         public bool UseDepth;
         // Forward depth in camera world units. Zero means an astronomical source.
@@ -270,11 +274,52 @@ namespace ReAtmo.RenderCore
             DrawProjected(cb, lens, flat, volume, view, cam, settings, controls, ndc, EdgeFade(ndc));
         }
 
+        public static Vector3 CameraUp(Camera cam) =>
+            cam.cameraToWorldMatrix.MultiplyVector(Vector3.up).normalized;
+
         internal static float DiscRadius(SunFlareView view, Camera cam)
         {
-            float facing = Mathf.Max(0.2f, Vector3.Dot(cam.transform.forward, view.Direction));
+            float facing = Mathf.Max(0.2f, -cam.worldToCameraMatrix.MultiplyVector(view.Direction).z);
             return Mathf.Max(0.75f / cam.pixelHeight,
-                0.5f * Mathf.Tan(view.AngularRadius) * cam.projectionMatrix.m11 / facing);
+                0.5f * Mathf.Tan(view.AngularRadius) * Mathf.Abs(cam.projectionMatrix.m11) / facing);
+        }
+
+        // Map tangent-plane stellar radii to offsets in units of the lens
+        // radius. Subtract the projected centre before division to retain
+        // precision for small stars far from the optical axis.
+        internal static float BindDisc(MaterialPropertyBlock block, SunFlareView view, Camera cam, Vector2 centre)
+        {
+            float radius = DiscRadius(view, cam);
+            block.SetVector("_RL_Source", new Vector4(centre.x, centre.y, radius, cam.aspect));
+            block.SetVector("_RL_Perspective", Vector4.zero);
+            if (view.EyeDepth > 0 || view.Style?.HorizontalPlume == true || radius * cam.pixelHeight < 2) return radius;
+            Vector3 axis = view.Direction.normalized;
+            SunFlareView.DiscAxes(axis, CameraUp(cam), out Vector3 right, out Vector3 up);
+            if (view.VerticalScale != 1f && view.ApparentUp.sqrMagnitude > 1e-8f)
+            {
+                Vector3 vertical = Vector3.ProjectOnPlane(view.ApparentUp, axis).normalized;
+                float change = Mathf.Clamp(view.VerticalScale, .05f, 1f) - 1f;
+                right += vertical * (change * Vector3.Dot(vertical, right));
+                up += vertical * (change * Vector3.Dot(vertical, up));
+            }
+            Matrix4x4 vp = cam.projectionMatrix * cam.worldToCameraMatrix;
+            Vector4 origin = vp * new Vector4(axis.x, axis.y, axis.z, 0);
+            if (origin.w <= .0001f) return radius;
+            float scale = Mathf.Tan(view.AngularRadius) / origin.w;
+            Vector4 x = (vp * new Vector4(right.x, right.y, right.z, 0)) * scale;
+            Vector4 y = (vp * new Vector4(up.x, up.y, up.z, 0)) * scale;
+            float a = (x.x - centre.x * x.w) * cam.aspect / (2 * radius);
+            float b = (y.x - centre.x * y.w) * cam.aspect / (2 * radius);
+            float c = (x.y - centre.y * x.w) / (2 * radius);
+            float d = (y.y - centre.y * y.w) / (2 * radius);
+            float det = a * d - b * c;
+            if (Mathf.Abs(det) < 1e-6f) return radius;
+            float support = 1.12f * Mathf.Sqrt(Mathf.Max(a*a+b*b, c*c+d*d));
+            float denominator = Mathf.Max(.01f, 1f - 1.12f * Mathf.Sqrt(x.w*x.w + y.w*y.w));
+            block.SetVector("_RL_DiscMap", new Vector4(a,b,c,d));
+            block.SetVector("_RL_DiscInverse", new Vector4(d,-b,-c,a) / det);
+            block.SetVector("_RL_Perspective", new Vector4(x.w, y.w, radius * support / denominator, 1));
+            return radius;
         }
 
         internal static void DrawProjected(CommandBuffer cb, Material lens, Material flat, Material volume,
@@ -299,7 +344,7 @@ namespace ReAtmo.RenderCore
             var props = PlanetPasses.block;
             if (view.Air != null) PlanetPasses.FillCommon(view.Air, cam, settings);
             else props.Clear();
-            float radius = DiscRadius(view,cam);
+            float radius = BindDisc(props, view, cam, ndc);
             if (view.FarMask != null)
             {
                 props.SetVector("_RL_FarTile",view.FarTile);
@@ -320,7 +365,6 @@ namespace ReAtmo.RenderCore
                 }
             }
             var tint = view.Style.Color;
-            props.SetVector("_RL_Source", new Vector4(ndc.x, ndc.y, radius, cam.aspect));
             props.SetVector("_RL_Ray", new Vector4(view.Direction.x, view.Direction.y, view.Direction.z, view.EyeDepth));
             props.SetFloat("_RL_DistanceKm", view.SourceDistance * 0.001f);
             props.SetVector("_RL_Transmission", new Vector4(view.UseDepth ? controls.DepthTaps : 0,

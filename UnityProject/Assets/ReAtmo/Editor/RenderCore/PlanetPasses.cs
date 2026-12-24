@@ -422,13 +422,40 @@ namespace ReAtmo.RenderCore
             return Mathf.Clamp01((Mathf.Sqrt(Mathf.Max(0,1f-cosine*cosine)) + (Mathf.PI-phase)*cosine)/Mathf.PI);
         }
 
+        // Legacy callers only have a Mach number. Infer a dry-air ambient
+        // temperature from the sound speed, a^2 = gamma R T.
         public static float PlasmaHeat(float speed, float mach, float density, float noseRadiusMetres)
         {
-            // A continuum heating proxy for emission strength. It only drives
-            // the visuals and is independent of the stock thermal/force model.
-            float v = Mathf.Min(speed, 13000f) / 7300f;
-            float heat = v*v*v * Mathf.Sqrt(Mathf.Max(0, density) / 0.000105f * (3f / Mathf.Max(0.65f, noseRadiusMetres)));
-            return (1f - Mathf.Exp(-heat * 1.45f)) * Mathf.SmoothStep(0f, 1f, Mathf.InverseLerp(4.8f, 7.5f, mach));
+            if (!(mach > 0)) return 0;
+            float sound = speed / mach;
+            return PlasmaHeat(speed, mach, density, noseRadiusMetres, sound*sound / (1.4f*287f), 1.4f);
+        }
+
+        // Visual proxy only. Recovery temperature approximates the energy
+        // available to the shock layer, not a solved ionisation fraction.
+        public static float PlasmaHeat(float speed, float mach, float density, float noseRadiusMetres,
+            float ambientKelvin, float gamma)
+        {
+            if (!(speed > 0 && mach > 0 && density > 0 && ambientKelvin > 0) ||
+                float.IsInfinity(speed) || float.IsInfinity(mach) || float.IsInfinity(density) ||
+                float.IsInfinity(ambientKelvin)) return 0;
+            if (!(gamma > 1 && gamma <= 1.67f)) gamma = 1.4f;
+            // T0/T = 1 + (gamma-1) M^2/2. Limit the rise to the available
+            // kinetic energy for a gas with cp >= 600 J/(kg K) if inputs disagree.
+            float speed2 = speed*speed;
+            float rise = 0.9f * Mathf.Min(0.5f*(gamma-1)*ambientKelvin*mach*mach, speed2/1200f);
+            float hot = Mathf.SmoothStep(0,1,Mathf.InverseLerp(1100,2350,ambientKelvin+rise));
+            // A hot atmosphere by itself cannot produce a luminous bow.
+            float compression = Mathf.SmoothStep(0,1,Mathf.InverseLerp(450,1050,rise));
+            if (hot*compression <= 0) return 0;
+            float pressurePa = 0.5f*density*speed2;
+            float opacity = pressurePa/(pressurePa+50f);
+            // Keep the v^3 sqrt(rho/Rn) heating scale and smoothly fade out
+            // optically negligible loads before submitting the render pass.
+            float v = speed/7300f;
+            float flux = v*v*v*Mathf.Sqrt(density/0.000105f*(3f/Mathf.Max(0.65f,noseRadiusMetres)));
+            float glow = (1f-Mathf.Exp(-flux*1.45f))*hot*compression*opacity;
+            return glow * Mathf.SmoothStep(0,1,Mathf.InverseLerp(0.014f,0.055f,glow));
         }
 
         public static void DrawBlast(CommandBuffer cb, Material material, PlanetView view, Camera camera, PassSettings settings)

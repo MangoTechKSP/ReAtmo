@@ -12,6 +12,10 @@ ReAtmo targets KSP 1.12.x and is a ground-up visual system spanning rendering th
 
 ## Visual features
 
+- **Sunrise and sunset** use pressure and atmospheric scale height to lift and flatten the visible stellar disc near the horizon. This approximate optical effect can be switched off.
+- **Auroral discharges** can briefly flash across the hull when a vessel enters an active curtain. They are optional and cause no damage.
+- **Orbital clouds** use moving spherical detail for both stock and RSS, including the poles and the longitude seam.
+
 - **Atmosphere and lighting**: physically inspired atmospheric scattering, transmittance and multiple-scattering lookup tables; sun halos, aurora, twilight, crepuscular rays, and solar flares.
 - **Ice-crystal light pillars** form in sunlit or moonlit ice clouds when the light source sits low in the sky. The effect has a dedicated setting. [WMO International Cloud Atlas](https://cloudatlas.wmo.int/luminous-pillar.html)
 - **22° ice halos** optionally appear around the Sun or a bright celestial reflector in thin ice clouds. Ice dispersion gives the ring a red inner edge. The effect has its own switch and starts disabled. [WMO International Cloud Atlas](https://cloudatlas.wmo.int/en/22-halo.html) · [Ice-crystal scattering measurements](https://journals.ametsoc.org/view/journals/atsc/57/13/1520-0469_2000_057_2094_lmolsb_2.0_co_2.xml)
@@ -24,15 +28,31 @@ ReAtmo targets KSP 1.12.x and is a ground-up visual system spanning rendering th
 
 ## Compatibility
 
-- Targets **KSP 1.12.x**. The shader pipeline builds bundles for Windows (Direct3D11, OpenGL Core and Vulkan), Linux (OpenGL Core and Vulkan), and macOS (Metal and OpenGL Core).
-- **TUFX is currently incompatible with ReAtmo.** Support is planned for a future update.
-- No Harmony dependency.
-- **KSPCommunityFixes** is recommended.
-- **Not compatible with**: Scatterer, EnvironmentalVisualEnhancements (EVE), StockVolumetricClouds, StockScatterConfigs, and FAR. Remove or disable them before using ReAtmo.
-- With Sol/RSS and Mirage, ReAtmo supplies the atmosphere, clouds and local ocean. Mirage continues to supply streamed terrain, scaled displacement, emissive city lights and its native gas-giant bands. This setup uses Sol's planetary assets with the Scatterer and EVE rendering plugins removed.
-- ShineFix has priority for vessel materials. Where it is absent, ReAtmo adds reflection-probe gloss to eligible solar arrays and glass. Firefly retains control of reentry when installed. The live Deferred, Mirage and ShineFix combinations still require in-game verification.
+- Targets **KSP 1.12.x**. Windows bundles include Direct3D 11, OpenGL Core and Vulkan. Linux includes OpenGL Core and Vulkan. macOS includes Metal and OpenGL Core.
+- **Parallax Continued** and **KSPCommunityFixes** are recommended. Choose terrain and texture packs that match your planetary system. ReAtmo itself does not require Harmony.
+- ReAtmo scans loaded plugins once on each game launch. Check **Overview** for detected mods, affected controls and automatic handoffs. Restart after changing plugins. The scan leaves your saved settings intact.
+
+| Mod or combination | What happens in 1.4.1 |
+| --- | --- |
+| **Scatterer**, **Environmental Visual Enhancements (EVE / EVE Redux)**, **Blackrack’s Volumetric Clouds** with those runtimes | **Incompatible.** ReAtmo stays off when it finds Scatterer or the EVE runtime. Remove the competing render plugins, including copies bundled with visual packs. |
+| StockVolumetricClouds, StockScatterConfigs, other EVE or Scatterer packs | Remove any required competing plugins. Configuration files alone are allowed as import sources. Some effects cannot be converted. |
+| Low End Volumetric Clouds, JebRaymarch Clouds | Use one cloud renderer. Disable competing cloud layers to avoid overlapping decks, shadows or rain. |
+| **TUFX** | **Partially compatible.** A startup warning leaves ReAtmo running. Disable TUFX post-processing when comparing exposure and image artifacts. |
+| **FAR / FAR Continued** | FAR controls vessel aerodynamics. ReAtmo skips its flight loads and wind forces on the craft. Visual wind, wakes and weather remain available. |
+| **Firefly**, ShineFix, Realistic Volumetric Aurorae | ReAtmo yields reentry plasma, vessel material reflections or auroras respectively. FireflyAPI alone leaves plasma enabled. External auroras also suppress ReAtmo hull arcs. |
+| Raymarched Plume Trails, Volumetric Smoke, Contrails | The first two take over booster smoke. Contrails takes over aircraft condensation trails. Plume flares are independent. |
+| Procedural Pyrotechnics, Volumetric Explosion FX, Wake Splash Effects | The explosion mods take over blasts. Wake Splash Effects takes over ship wakes and foam. ReAtmo keeps its ocean. |
+| Windy, Kerbal Weather Project / Lite, Kerbal Dynamics Suite, Advanced Atmosphere Tools, GroundEffect | Check whether the other mod applies forces. Avoid applying wind or changing lift twice. The scan warns without changing these settings. |
+| PlanetShine, Planet Fall Effects, WingtipVortex, Reentry Particle Effect Renewed | Check reflected celestial light, precipitation, contrails or reentry particles for duplicate effects. |
+| GroundBlastFx, KerbalFX ImpactPuffs / RoverDust | Check exhaust spray and wheel dust. Other KerbalFX components are independent. |
+| Kopernicus sun flares, replacement stock water textures | ReAtmo can cover the original flare and water. Disable the ReAtmo lens effect to use a Kopernicus flare. |
+| Sol / RSS, Mirage, Parallax | Keep the planetary assets. ReAtmo supplies the atmosphere, clouds and local ocean. Mirage can supply terrain, displacement, city lights and native giant-planet bands. Shader-only terrain displacement can exceed the sampled terrain. |
+
+The table describes detection rules and likely visual overlaps. Live combinations with TUFX, Deferred, Mirage, FAR and other plugins still need KSP testing.
 
 ## Installation
+
+For CKAN, see the [indexing request](https://github.com/KSP-CKAN/NetKAN/pull/12087) and [maintained metadata](Distribution/ReAtmo.netkan). While indexing is pending, download `ReAtmo-1.4.1.ckan` from the [1.4.1 release](https://github.com/MangoTechKSP/ReAtmo/releases/tag/1.4.1) and use **File → Install from .ckan** or `ckan install -c ReAtmo-1.4.1.ckan`. This downloads the ZIP from GitHub. Choose either CKAN or manual installation.
 
 The release package places its contents under `GameData/ReAtmo/`. To install:
 

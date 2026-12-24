@@ -47,6 +47,13 @@ namespace ReAtmo.RenderCore
                 a.Y*b.Z-a.Z*b.Y,a.Z*b.X-a.X*b.Z,a.X*b.Y-a.Y*b.X);
         }
 
+        // Both the projected photosphere and conic masks use this angular basis.
+        internal static void DiscAxes(Vector3 axis, Vector3 cameraUp, out Vector3 right, out Vector3 up)
+        {
+            right = Vector3.Cross(cameraUp, axis).normalized;
+            up = Vector3.Cross(axis, right);
+        }
+
         internal bool AddSpheroid(Vector3 center, float radius, Matrix4x4 frame,
             Vector3 axis, Vector3 cameraUp, float angularRadius) =>
             AddSpheroid(center.x,center.y,center.z,radius,frame,axis,cameraUp,angularRadius);
@@ -57,8 +64,7 @@ namespace ReAtmo.RenderCore
             Vector3 axis, Vector3 cameraUp, double angularRadius)
         {
             if (!(radius>0)) return false;
-            Vector3 right = Vector3.Cross(cameraUp,axis).normalized;
-            Vector3 up = Vector3.Cross(axis,right);
+            DiscAxes(axis, cameraUp, out Vector3 right, out Vector3 up);
             double tangent = Math.Tan(angularRadius);
             Point c = Point.Map(frame,x/radius,y/radius,z/radius);
             Point d = Point.Map(frame,axis.x,axis.y,axis.z);

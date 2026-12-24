@@ -345,7 +345,11 @@ float WindStreet(float3 p, float3 windWarp)
 {
     float3 warped = p + windWarp / max(_RV_Noise.x, 1e-4);
     float3 axes = StreetCoordinates(warped);
-    float3 q = axes * float3(0.018, 0.018, 0.11) + _RV_Offset.yzx * 0.7;
+    // On liquid decks the old 6:1 roll aspect compounded the stretched
+    // pressure fronts. Shorter, wider rolls still follow the local wind.
+    bool liquid = _RV_Morphology < 1.5 && _RV_Stream.w <= 0;
+    float3 pitch = liquid ? float3(0.032,0.032,0.082) : float3(0.018,0.018,0.11);
+    float3 q = axes * pitch + _RV_Offset.yzx * 0.7;
     float warp = tex3Dlod(_RV_DetailTex, float4(q * float3(0.7, 0.4, 0.55), 1.1)).r - 0.46;
     float bend = tex3Dlod(_RV_ShapeTex, float4(q * float3(0.45, 0.3, 0.35) + 2.4, 1.4)).r - 0.5;
     q += float3(bend * 1.1, 0.0, warp * 0.7);
@@ -353,7 +357,8 @@ float WindStreet(float3 p, float3 windWarp)
     float broken = tex3Dlod(_RV_ShapeTex, float4(q * float3(1.35, 1.0, 1.8) + 1.7, 1.55)).r;
     // Gaps along the row keep the granules from sitting at an even pitch.
     float spacing = tex3Dlod(_RV_DetailTex, float4(axes * float3(0.07, 0.07, 0.05) + 3.1, 1.3)).r;
-    return saturate(broad * 0.55 + broken * 0.30 + spacing * 0.15);
+    return liquid ? saturate(broad * 0.47 + broken * 0.28 + spacing * 0.25)
+                  : saturate(broad * 0.55 + broken * 0.30 + spacing * 0.15);
 }
 
 float IceDensity(float3 p, float h, float2 weather, float column, float bend, float span, float3 windWarp)
@@ -636,6 +641,10 @@ float Density(float3 p, float r, float footprint, float2 fade, bool detailed, fl
     {
         float wind = saturate(abs(_RV_Stream.y)) * ZonalWeight(p / r);
         rows = wind * (1.0 - smoothstep(0.42, 0.80, weather.x));
+        // Stable boundary layers can sustain rolls. Growing towers break
+        // their alignment. Preserve the original upper bound on coverage.
+        if (_RV_Morphology < 1.5 && _RV_Stream.w <= 0)
+            rows *= 0.84 - 0.36*smoothstep(0.26,0.75,weather.y);
     }
     // Even the brightest street can only multiply cover by 1 + 0.27*rows.
     // Leave rounding room before skipping the warp and five street taps.
@@ -669,6 +678,9 @@ float Density(float3 p, float r, float footprint, float2 fade, bool detailed, fl
             if (_RV_Stream.x > 0)
             {
                 float stretch = abs(_RV_Stream.y)*(1-0.7*_RV_Stream.z);
+                // Retain crosswind structure in the unresolved liquid column.
+                if (_RV_Morphology < 1.5 && _RV_Stream.w <= 0)
+                    stretch *= lerp(0.60,0.43,development);
                 float bend = tex3Dlod(_RV_DetailTex,float4(q*0.103+_RV_Offset.zxy,1.6)).r-0.46;
                 float3 uvw = q*lerp(float3(0.23,0.23,0.23),float3(0.071,0.34,0.071),stretch);
                 uvw.y += bend*0.72 + 0.16*sin(dot(q,float3(0.41,0.24,-0.53))+_RV_Offset.x);
@@ -828,8 +840,11 @@ float4 SampleCloudBuffers(float2 uv, PlanetRay ray, out float distance)
     // ray to sea level. The march already clipped each ray to its own globe.
     // Reproject the filtered centroid onto this ray instead of punching
     // holes in low decks. Actual foreground geometry retains strict depth.
-    bool orbital = ray.originRadius > 1.12*_RA_Radii.x && _RV_CloudBufferSize.z >= 1.5;
-    if (orbital && ray.hitGround && surfaceT >= ray.groundT)
+    bool reduced = _RV_CloudBufferSize.z >= 1.5;
+    // A coarse footprint can straddle the limb well before orbital altitude.
+    // Restrict the correction to the analytic globe. A nearer scene surface
+    // (vessel, ridge or displaced mesh) still rejects the filtered sample.
+    if (reduced && ray.hitGround && surfaceT >= ray.groundT && ray.groundT > 0.002)
         distance = min(distance,max(0,ray.groundT-0.002));
     if (moments.y <= 1e-4 || distance >= surfaceT)
     {
@@ -840,11 +855,12 @@ float4 SampleCloudBuffers(float2 uv, PlanetRay ray, out float distance)
     const float4 clearCloud = float4(0, 0, 0, 1);
     // At orbital scale bilinear reconstruction already spans multiple
     // cloud systems. Four more depth-dependent taps add a moving grid.
-    if (orbital || _RV_CloudBufferSize.z < 1.5) return lerp(clearCloud, centre, _RV_Weight);
+    float reconstruction = 1.0 - smoothstep(0.045, 0.12, (ray.originRadius - _RA_Radii.x) / _RA_Radii.x);
+    if (!reduced || reconstruction <= 0.0) return lerp(clearCloud, centre, _RV_Weight);
     // The buffer may round down at odd target sizes. Use its actual texel size,
     // including on paths which do not bind a cloud shadow caster.
     float2 texel = _RV_CloudBufferSize.xy;
-    float tapWeight = _RV_CloudBufferSize.z > 2.5 ? 0.20 : 0.11;
+    float tapWeight = reconstruction * (_RV_CloudBufferSize.z > 2.5 ? 0.20 : 0.11);
     float4 sum = centre;
     float weight = 1.0;
     float2 offset[4] = { float2(texel.x, 0), float2(-texel.x, 0), float2(0, texel.y), float2(0, -texel.y) };
@@ -854,13 +870,15 @@ float4 SampleCloudBuffers(float2 uv, PlanetRay ray, out float distance)
         float2 side = tex2Dlod(_RV_Buffer1, float4(tap, 0.0, 0.0)).rg;
         float sideT = side.x / max(side.y, 1e-4);
         if (side.y <= 1e-4 || sideT >= surfaceT) continue;
-        if (abs(sideT - distance) > 0.18 + 0.04 * distance) continue;
+        float separation = abs(sideT - distance) / (0.18 + 0.04 * distance);
+        if (separation >= 1.0) continue;
         float4 sideCloud = tex2Dlod(_RV_Buffer0, float4(tap, 0.0, 0.0));
         // Do not average across a silhouette. That is what turns a hard
         // edge back into a soft leaf.
-        if (abs(sideCloud.a - centre.a) > 0.10) continue;
-        sum += sideCloud * tapWeight;
-        weight += tapWeight;
+        float contribution = tapWeight * (1.0 - smoothstep(0.6, 1.0, separation)) *
+            (1.0 - smoothstep(0.06, 0.10, abs(sideCloud.a - centre.a)));
+        sum += sideCloud * contribution;
+        weight += contribution;
     }
     return lerp(clearCloud, sum / weight, _RV_Weight);
 }
