@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.3.72
+
+- Scale cloud light sampling, ground-shadow integration and the solar transmittance map with the 50–100% workload control. Preserve full-work settings and avoid sudden lighting cuts near 100%.
+- Add a 2,448-case budget sweep and render workload controls on both sides of the cloud layer.
+
 ## 1.3.71
 
 - Use two half-float channels for cloud distance and weight when supported. Keep the four-channel fallback and validate both layouts under multi-layer blending.

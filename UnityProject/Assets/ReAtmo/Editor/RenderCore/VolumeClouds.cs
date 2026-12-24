@@ -70,6 +70,18 @@ namespace ReAtmo.RenderCore
         public CloudHistory History;
         public int Downscale;
         public int Steps;
+        internal int UnscaledSteps;
+        internal float ShadowWork;
+        internal int GroundTaps => ShadowWork > 0 ? Mathf.RoundToInt(8f * ShadowWork) : 8;
+        internal int ShaftResolution
+        {
+            get
+            {
+                if (Downscale >= 3 || Mathf.Max(Steps, UnscaledSteps) < 52) return 256;
+                // Limit temporary pool churn while dragging the workload slider.
+                return Steps >= 52 ? 512 : 32 * Mathf.Clamp(Mathf.RoundToInt(Steps * (16f / 52f)), 8, 16);
+            }
+        }
         /// <summary>Near-camera march step, metres. Farther samples lengthen from this value.</summary>
         public float StepLength;
         public int LightSteps;
@@ -390,7 +402,7 @@ namespace ReAtmo.RenderCore
             block.SetVector(ShaderIds.VolMarch, new Vector4(steps, lights, vs.Detail ? 1f : 0f, MaxDistance(pv, layer)));
             float stepM = vs.StepLength >= 0.5f ? vs.StepLength : 12f;
             if (flat.Cirrus) stepM *= 1.6f;
-            block.SetVector("_RV_Step", new Vector4(stepM * 0.001f, 2.8f, 0f, 0f));
+            block.SetVector("_RV_Step", new Vector4(stepM * 0.001f, 2.8f, vs.GroundTaps, vs.ShadowWork > 0 ? vs.ShadowWork : 1f));
             block.SetVector(ShaderIds.VolLight, new Vector4(2.4f * layer.Brightness, layer.Ambient, Mathf.Clamp(vs.Downscale, 1, 8), Mathf.Clamp01(layer.ShadowStrength)));
             block.SetVector(ShaderIds.VolOffset, new Vector4(drift, drift * 0.37f + cross * 0.8f, drift * 0.21f - cross * 0.62f, 0f));
             block.SetVector(ShaderIds.VolTint, flat.Tint);
@@ -432,6 +444,7 @@ namespace ReAtmo.RenderCore
         public static bool Draw(CommandBuffer cb, Material material, PlanetView pv, Camera cam, PassSettings s, VolumeSettings vs)
         {
             pv.CloudBuffer = false;
+            vs.ShadowWork = s.WorkScale;
             if (material == null || pv.Volumes.Count == 0 || !CloudNoise.IsValid) return false;
 
             scratch.Clear();
@@ -542,7 +555,7 @@ namespace ReAtmo.RenderCore
                     * Mathf.InverseLerp(ceiling + 12f, ceiling, altitude);
                 if (pv.ShaftStrength > 0f)
                 {
-                    int res = scale < 3 && vs.Steps >= 52 ? 512 : 256;
+                    int res = vs.ShaftResolution;
                     var fmt = SystemInfo.SupportsRenderTextureFormat(RenderTextureFormat.R8)
                         ? RenderTextureFormat.R8 : RenderTextureFormat.ARGB32;
                     cb.GetTemporaryRT(ShaftMap, res, res, 0, FilterMode.Bilinear, fmt, RenderTextureReadWrite.Linear);

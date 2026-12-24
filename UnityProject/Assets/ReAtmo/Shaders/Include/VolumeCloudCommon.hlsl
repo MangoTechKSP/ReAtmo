@@ -8,7 +8,7 @@
 float4 _RV_Shell;       // x bottom radius km, y top radius km, z coverage 0..1, w extinction per km at full density
 float4 _RV_Noise;       // x 1 / shape repeat (per km), y 1 / detail repeat (per km), z edge erosion, w lowest cloud top (fraction of the layer)
 float4 _RV_March;       // x view steps, y light steps, z 1 = erode with detail noise, w farthest distance marched (km)
-float4 _RV_Step;        // x near step length km, y distance where that step has doubled, km
+float4 _RV_Step;        // xy near step and doubling distance (km), z shadow taps, w shaft work
 float4 _RV_Light;       // x sunlight gain, y skylight gain, z resolution divisor, w strength of the shadow on the ground
 float4 _RV_Offset;      // xyz drift of the noise, in repeats
 float4 _RV_Tint;        // rgb
@@ -704,22 +704,24 @@ float VolumeGroundShadow(PlanetRay ray, out float graded)
     float3 sun = mul(transform, _RA_SunDir.xyz);
     float footprint = ray.surfaceT * _RA_March.z;
     float shape = saturate(1.5 - footprint * _RV_Noise.x * 6.0);
-    // Eight taps keep a thin veil from being counted as a deep deck.
-    // Optical depth, not a binary hit, sets how dark the shadow is.
+    // Normalize both integrals by their actual sample count so the manual
+    // work limit does not systematically lighten shadows or thin veils.
+    int taps = (int)_RV_Step.z;
+    float invTaps = rcp(_RV_Step.z);
     float depth = 0.0;
     float filled = 0.0;
-    UNITY_LOOP for (int k = 0; k < 8; k++)
+    UNITY_LOOP for (int k = 0; k < taps; k++)
     {
-        float3 p = origin + sun * (span * (k + 0.5) / 8.0);
+        float3 p = origin + sun * (span * (k + 0.5) * invTaps);
         float sample = Density(p, length(p), footprint, float2(shape, 0.0), false, 0.0);
         depth += sample;
         filled += sample > 0.02 ? 1.0 : 0.0;
     }
-    float tau = depth * _RV_Shell.w * span * 0.125;
+    float tau = depth * _RV_Shell.w * span * invTaps;
     // Surface shadows keep the previous thin-versus-deep weighting.
     // The orbital grade uses the unscaled integral, which keeps rising
     // after the surface shadow has already gone dark.
-    float surfaceTau = tau * lerp(0.62, 1.18, filled / 8.0);
+    float surfaceTau = tau * lerp(0.62, 1.18, filled * invTaps);
     float opacity = 1.0 - exp(-surfaceTau);
     graded = strength * lerp(tau / (tau + 5.4), cached, blend);
     return 1.0 - strength * lerp(opacity,cached,blend);

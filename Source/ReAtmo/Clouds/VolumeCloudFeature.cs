@@ -228,13 +228,7 @@ namespace ReAtmo.Clouds
                 var current = volume;
                 CloudStepPlan.Configure(ref current, view, rc.Camera, efficient.Value, autoSteps.Value,
                     targets[targetFps.Value] > 0, budget);
-                if (settings.WorkScale < 1f)
-                {
-                    current.Steps = Mathf.Max(CloudStepPlan.MinSteps, Mathf.RoundToInt(current.Steps * settings.WorkScale));
-                    current.LightSteps = Mathf.Clamp(Mathf.RoundToInt(current.LightSteps * settings.WorkScale), 1,
-                        settings.WorkScale <= 0.65f ? 2 : 3);
-                    current.StepLength /= settings.WorkScale;
-                }
+                CloudStepPlan.ApplyWork(ref current, settings);
                 current.History = temporal.Value && rc.Kind == CameraKind.Local ? history : null;
                 if (view.UseDepth) rc.RequireDepth();
                 CommandBuffer cb = rc.CameraBuffer(InjectionPoint.AfterOpaque, settings);

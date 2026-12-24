@@ -118,6 +118,7 @@ namespace ReAtmo.EditorTools
                 else if (only == "storm-readback") StormReadbackTest.Run(volumeMaterial, atmoMaterial, medium, outDir);
                 else if (only == "cloud-budget")
                 {
+                    TestManualCloudWork();
                     TestCloudBudgetFeedback();
                     GroundViews("runtime-cloud-pressure-preview");
                 }
@@ -368,6 +369,41 @@ namespace ReAtmo.EditorTools
                 CloudShadows = true,
                 CloudDetail = true
             };
+        }
+
+        private static void TestManualCloudWork()
+        {
+            int checks = 0;
+            foreach (int baseline in new[] {16, 48, 52, 64, 104, 8192})
+            for (int lights = 1; lights <= 8; lights++)
+            {
+                int lastSteps = 0, lastLights = 0, lastGround = 0, lastResolution = 0;
+                for (int i = 50; i <= 100; i++)
+                {
+                    var pass = new PassSettings { WorkFraction = i * 0.01f };
+                    var plan = new VolumeSettings { Steps = baseline, Downscale = 2, LightSteps = lights,
+                        StepLength = 12f, ShadowWork = pass.WorkScale, GroundShadow = true, Detail = true };
+                    CloudStepPlan.ApplyWork(ref plan, pass);
+                    if (plan.Steps < Math.Max(lastSteps, CloudStepPlan.MinSteps) || plan.Steps > baseline ||
+                        plan.LightSteps < Math.Max(lastLights, 1) || plan.LightSteps > lights ||
+                        plan.GroundTaps < Math.Max(lastGround, 4) || plan.GroundTaps > 8 ||
+                        plan.ShaftResolution < Math.Max(lastResolution, 256) || plan.ShaftResolution > 512 ||
+                        (lastResolution > 0 && plan.ShaftResolution > lastResolution + 32) ||
+                        (i >= 99 && plan.ShaftResolution != (baseline >= 52 ? 512 : 256)) ||
+                        (i == 50 && baseline == 52 && plan.ShaftResolution != 256) || !plan.Detail || !plan.GroundShadow ||
+                        Mathf.Abs(plan.StepLength * pass.WorkScale - 12f) > 0.00001f ||
+                        (i >= 99 && plan.LightSteps != lights) ||
+                        (i == 100 && (plan.Steps != baseline || plan.GroundTaps != 8)) ||
+                        (i == 50 && (plan.LightSteps > 2 || plan.GroundTaps != 4)))
+                        throw new Exception($"Cloud work failure {baseline}/{lights} at {i}%");
+                    lastSteps = plan.Steps;
+                    lastLights = plan.LightSteps;
+                    lastGround = plan.GroundTaps;
+                    lastResolution = plan.ShaftResolution;
+                    checks++;
+                }
+            }
+            Debug.Log($"[ReAtmoTest] {checks} manual cloud budget plans passed");
         }
 
         private static void TestCloudBudgetFeedback()
@@ -4062,7 +4098,8 @@ namespace ReAtmo.EditorTools
             bool waves = only == "dynamic" || only == "dynamic-waves";
             bool tornado = only == "dynamic" || only == "dynamic-tornado";
             bool plasma = only == "dynamic" || only == "dynamic-plasma";
-            bool shafts = only == "dynamic" || only == "dynamic-shafts";
+            bool manual = only == "dynamic-work";
+            bool shafts = only == "dynamic" || only == "dynamic-shafts" || manual;
             if (!cloud && !wake && !waves && !tornado && !plasma && !shafts) throw new ArgumentException("Unknown dynamic scene: " + only);
             drawFlare = false;
             medium = new AtmosphereMedium
@@ -4202,7 +4239,54 @@ namespace ReAtmo.EditorTools
                     baseView.Volumes.Add(veil);
                     baseView.SunDir = new Vector3(0.23f,0.31f,0.92f).normalized;
                     cam.transform.rotation = Quaternion.LookRotation(new Vector3(0.02f,0.20f,1f));
-                    for(int i=0; i<8; i++)
+                    if (manual)
+                    {
+                        TestManualCloudWork();
+                        cam.transform.position = new Vector3(540f,420f,0);
+                        baseView.CameraPosKm = Vector3.up * medium.GroundRadius + 0.001f * cam.transform.position;
+                        baseView.Time = 10569;
+                        void Sweep(string label)
+                        {
+                            Color32[] reference = null;
+                            foreach (int percent in new[] { 100, 99, 85, 75, 65, 50 })
+                            {
+                                Color32[] frame = null;
+                                Render("dynamic-work-" + label + percent, cam, baseView, false, pixels => frame = pixels);
+                                if (reference == null) reference = frame;
+                                long error = 0, bias = 0;
+                                int outliers = 0;
+                                for (int k = 0; k < frame.Length; k++)
+                                {
+                                    int dr = frame[k].r - reference[k].r;
+                                    int dg = frame[k].g - reference[k].g;
+                                    int db = frame[k].b - reference[k].b;
+                                    error += Math.Abs(dr) + Math.Abs(dg) + Math.Abs(db);
+                                    bias += dr + dg + db;
+                                    if (Math.Max(Math.Abs(dr), Math.Max(Math.Abs(dg), Math.Abs(db))) > 25) outliers++;
+                                }
+                                double count = 3.0 * frame.Length;
+                                Debug.Log($"[ReAtmoTest] {label}work={percent} mae={error/count:F4} bias={bias/count:F4} outliers={outliers}");
+                                if (Math.Abs(bias) > 3 * count || error > 4 * count || outliers > frame.Length / 200)
+                                    throw new Exception("Visible cloud exposure shift at " + percent);
+                            }
+                        }
+                        Sweep("");
+                        veil.Release();
+                        veil.BottomKm = 1.5f;
+                        veil.ThicknessKm = 3.5f;
+                        veil.Flat.AltitudeKm = 3.25f;
+                        veil.Flat.ThicknessKm = 3.5f;
+                        veil.Flat.ShellRadiusM = (medium.GroundRadius + 3.25f)*1000;
+                        veil.Flat.WeatherTypes = true;
+                        veil.Flat.Coverage = 0.92f;
+                        veil.ShapeSizeKm = 4.2f;
+                        veil.DetailSizeKm = 0.36f;
+                        cam.transform.position = new Vector3(540,5700,0);
+                        baseView.CameraPosKm = Vector3.up * medium.GroundRadius + 0.001f * cam.transform.position;
+                        cam.transform.rotation = Quaternion.Euler(32,0,0);
+                        Sweep("deck-");
+                    }
+                    else for(int i=0; i<8; i++)
                     {
                         cam.transform.position = new Vector3(i*180f,420f,0);
                         baseView.CameraPosKm = Vector3.up*medium.GroundRadius+0.001f*cam.transform.position;
@@ -4314,6 +4398,8 @@ namespace ReAtmo.EditorTools
                 cam.allowHDR = hdrCapture;
                 if (hdrCapture) cam.renderingPath = hdrPath;
                 PassSettings s = Settings();
+                bool workProbe = name.StartsWith("dynamic-work-",StringComparison.Ordinal);
+                if (workProbe) s.WorkFraction = int.Parse(name.Substring(name.LastIndexOf('-')+1)) * 0.01f;
                 if (icePillar)
                     s.DisableIcePillars = name.EndsWith("-disabled", StringComparison.Ordinal);
                 if (waterProbe)
@@ -4343,6 +4429,13 @@ namespace ReAtmo.EditorTools
                             vs.WeatherSize = 0;
                             vs.Steps = 48;
                             vs.LightSteps = 3;
+                        }
+                        if (workProbe)
+                        {
+                            vs.Steps = 52;
+                            vs.StepLength = 12;
+                            vs.LightSteps = 6;
+                            CloudStepPlan.ApplyWork(ref vs, s);
                         }
                         if (icePillar) vs.Downscale = 1;
                         if (name.EndsWith("-tiled", StringComparison.Ordinal) &&
@@ -4431,6 +4524,10 @@ namespace ReAtmo.EditorTools
                         }
                         if (runtimeCloud && (!cloudsDrawn || !pv.PersistentCloudBuffer || (!warmup && !history.Reused)))
                             throw new Exception("Expected flight cloud history for " + name);
+                        if (workProbe && (!cloudsDrawn || pv.ShaftStrength <= 0f || pv.ShadowLayer == null ||
+                            pv.ShadowSettings.ShaftResolution != vs.ShaftResolution ||
+                            pv.ShadowSettings.GroundTaps != Mathf.RoundToInt(8 * s.WorkScale)))
+                            throw new Exception("Manual workload did not reach the cloud shadow pass");
                         if (cloudsDrawn && !pv.HasAtmosphere)
                             VolumeCloudPass.Composite(cb, volumeMaterial, pv, cam, s);
                         if (name.StartsWith("climate-"))
