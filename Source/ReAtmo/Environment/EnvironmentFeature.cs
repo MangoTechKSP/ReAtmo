@@ -24,6 +24,7 @@ namespace ReAtmo
         BoolSetting explosions,cloudShocks,blastRefraction;
         internal readonly BlastHistory Blasts = new BlastHistory();
         readonly StormField stormField=new StormField();
+        CelestialBody stormOwner;
         BoolSetting glStormFeedback;
         readonly WheelWeather wheels=new WheelWeather();
         readonly WaterTrail waterTrail=new WaterTrail();
@@ -145,7 +146,7 @@ namespace ReAtmo
             engines.Clear(); flightTrails.Clear(); stormField.Clear(); wheels.Clear(); waterTrail.Clear();
             Blasts.Sync(false);
             plasmaHull.Clear();
-            owner=climateBody=null; floating=null; seaReady=false; simulating=false; vapour=particles=0;
+            owner=climateBody=stormOwner=null; floating=null; seaReady=false; simulating=false; vapour=particles=0;
             motions.Clear();
             tornadoBody=null; tornadoFrame=-1; tornadoSampleTime=double.NaN;
             funnelLayer=null;
@@ -168,7 +169,7 @@ namespace ReAtmo
                 flightTrails.Clear();
             }
             else flightTrails.Retain(trailSmoke.Value && !externalTrails, contrails.Value);
-            if(!run || !weather.Value) stormField.Clear();
+            if(!run || !weather.Value) { stormField.Clear(); stormOwner=null; }
             UpdateStormFeedback(run && weather.Value);
             if(!run) wheels.Clear();
             else if(!wetGrip.Value || !weather.Value || !ReAtmoScene.LocalPassActive) wheels.ReleaseGrip();
@@ -195,8 +196,8 @@ namespace ReAtmo
             }
 
             CelestialBody body = FlightGlobals.currentMainBody;
-            if (owner != body) stormField.Clear();
-            bool nearWeather = body != null && owner == body &&
+            if (stormOwner != body) stormField.Clear();
+            bool nearWeather = body != null && stormOwner == body &&
                 body.GetAltitude(ReAtmoScene.LocalCamera.transform.position) < 12000;
             stormField.UpdateSynchronousReadback(nearWeather, nearWeather ? Planetarium.GetUniversalTime() : 0);
         }
@@ -233,8 +234,11 @@ namespace ReAtmo
         public void Physics(Vessel craft, bool lensEngines)
         {
             if(wetGrip.Value && weather.Value && ReAtmoScene.LocalPassActive && craft!=null &&
-                craft.Landed && !craft.packed && craft.loaded && !craft.isEVA)
+                craft.Landed && !craft.packed && craft.loaded && !craft.isEVA && stormOwner == craft.mainBody)
+            {
+                stormField.AdvanceTime(Planetarium.GetUniversalTime(), Time.realtimeSinceStartup);
                 wheels.Grip(craft,stormField);
+            }
             else wheels.ReleaseGrip();
             bool jets=WindField.Enabled && jetWind.Value;
             bool jetLoads=mode.Value!=0 && affectVessel.Value;
@@ -714,7 +718,11 @@ namespace ReAtmo
             if(craft!=null && (craft.mainBody!=body || craft.packed || !craft.loaded)) craft=null;
             bool rainy=weather.Value && a.VolumeLayers.Count>0 &&
                 (body.bodyName=="Kerbin" || body.bodyName=="Earth" || body.bodyName=="Laythe" || body.ocean && body.bodyName!="Eve");
-            if(owner!=body) { stormField.Clear(); strikeCycle=double.NaN; }
+            // Ocean state is only bound near the surface. The weather chart
+            // also follows orbital cameras and must have its own body identity.
+            CelestialBody weatherBody = rainy ? body : null;
+            if(stormOwner!=weatherBody) { stormField.Clear(); stormOwner=weatherBody; strikeCycle=double.NaN; }
+            if(rainy) stormField.Prepare(a.VolumeLayers[0], pv.Time, Time.realtimeSinceStartup);
             Vector4 column=rainy && alt<12 ? stormField.Sample(pv.WorldToBody.MultiplyVector(pv.CameraPosKm)) : Vector4.zero;
             bool oceanSurface=body.ocean && (craft==null ? groundHeightKm<=0 : craft.terrainAltitude<=0);
             var air=LocalWind(a,inv,up,pv.Time,10,10,oceanSurface);

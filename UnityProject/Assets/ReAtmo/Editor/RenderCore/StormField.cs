@@ -15,11 +15,12 @@ namespace ReAtmo.RenderCore
         readonly MaterialPropertyBlock bake=new MaterialPropertyBlock();
         readonly RenderTexture[] textures=new RenderTexture[2];
         readonly Color32[] sample=new Color32[Side*Side];
-        int current=-1, generation, sentGeneration;
+        int current=-1, generation;
         bool pending, readable;
         Vector3 centre, east, north;
         Vector3 sampleCentre, sampleEast, sampleNorth, sentCentre, sentEast, sentNorth;
-        double lastTime;
+        double lastTime, observedTime = double.NaN;
+        VolumeCloudLayer activeLayer;
         float deadline;
 
         VolumeCloudLayer sentLayer, syncLayer, sampledLayer;
@@ -27,15 +28,14 @@ namespace ReAtmo.RenderCore
         float sentAt, sampledAt;
         internal int ChartVersion { get; private set; }
 
-        // Only newly scheduled funnels require a fresh, identified chart.
-        // Keep Sample and DropDrawRequired unchanged for all other consumers.
+        // Funnels require a tighter time window than ordinary precipitation.
         // The chart can move 8 km between bakes, the camera up to 11 km
         // vertically. Reject distant charts before projecting onto the plane.
         internal bool Recent(VolumeCloudLayer layer, double time, float now, Vector3 eye)
         {
             return (readable || syncReadable) && layer != null && layer == sampledLayer &&
                 time >= sampledTime && time - sampledTime <= 12 &&
-                now >= sampledAt && now - sampledAt <= SyncMaxAge &&
+                now >= sampledAt && now - sampledAt <= MaxAge &&
                 (eye-sampleCentre).sqrMagnitude <= 18*18;
         }
 
@@ -47,42 +47,91 @@ namespace ReAtmo.RenderCore
             ChartVersion++;
         }
 
-        const float SyncInterval = 1.5f, SyncMaxAge = 4f;
-        const double SyncMaxTimeJump = 120;
+        const float SyncInterval = 1.5f, MaxAge = 4f;
+        const double MaxTimeJump = 120;
         const GraphicsFormat SyncFormat = GraphicsFormat.R8G8B8A8_UNorm;
         RenderTexture staging;
         Texture2D readback;
         bool syncDemand, syncReadable, syncFailed;
         int syncFrame = -1, syncGeneration;
         Vector3 syncCentre, syncEast, syncNorth;
-        double syncTime, lastSyncTime;
-        float syncRecordedAt, lastSyncRecordedAt, nextSync;
+        double syncTime;
+        float syncRecordedAt, nextSync;
+
+        static bool Fresh(double time, float now, double recorded, float at) =>
+            time >= recorded && time - recorded <= MaxTimeJump && now >= at && now - at <= MaxAge;
+
+        // A cleared command buffer may never deliver its readback. Retire the
+        // ticket immediately; a late callback cannot consume a newer request.
+        void Invalidate()
+        {
+            generation++;
+            pending = readable = syncReadable = false;
+            sentLayer = sampledLayer = syncLayer = null;
+            syncFrame = current = -1;
+            nextSync = deadline = 0;
+        }
+
+        // Run before weather consumers, including physics ticks before the
+        // first camera, and before baking for standalone editor callers.
+        internal void AdvanceTime(double time, float now)
+        {
+            if (time < observedTime || (current >= 0 && time - lastTime > MaxTimeJump))
+                Invalidate();
+            observedTime = time;
+            if ((readable || syncReadable) && !Fresh(time, now, sampledTime, sampledAt))
+            {
+                readable = syncReadable = false;
+                sampledLayer = null;
+            }
+            if (pending && !Fresh(time, now, sentTime, sentAt))
+            {
+                generation++;
+                pending = false;
+                sentLayer = null;
+            }
+        }
+
+        internal void Prepare(VolumeCloudLayer layer, double time, float now)
+        {
+            if (layer != activeLayer)
+            {
+                Invalidate();
+                activeLayer = layer;
+            }
+            AdvanceTime(time, now);
+        }
 
         public void Clear()
         {
-            sentLayer = sampledLayer = null;
+            if (activeLayer != null || current >= 0 || pending || readable || syncReadable || syncFrame >= 0)
+                Invalidate();
+            activeLayer = null;
+            observedTime = double.NaN;
             ReleaseSynchronousReadback();
             syncFailed = false;
-            if(current<0 && textures[0]==null && textures[1]==null) return;
+            if(textures[0]==null && textures[1]==null) return;
             for(int i=0;i<textures.Length;i++)
             {
                 CloudNoise.DestroyTexture(textures[i]);
                 textures[i]=null;
             }
-            current=-1;
-            readable=false;
-            generation++;
-            deadline=0;
         }
 
         public void Bake(CommandBuffer cb, Material material, PlanetView view)
         {
             var layer=view.StormLayer;
+            Prepare(layer, view.Time, Time.realtimeSinceStartup);
             if(layer==null || !layer.CoverageReady || !CloudNoise.IsValid || material.passCount<=7) return;
             Vector3 eye=view.WorldToBody.MultiplyVector(view.CameraPosKm);
             Vector3 anchor=eye.normalized*view.RadiusKm;
-            bool move=current<0 || (anchor-centre).sqrMagnitude>8*8;
-            bool reset=current<0 || view.Time<lastTime;
+            float displacement = (anchor-centre).sqrMagnitude;
+            // Two squares cannot overlap beyond the sum of their half-diagonals.
+            // A tangent projection alone maps the antipode back to the centre.
+            if (current >= 0 && (displacement > 2*Span*Span || Vector3.Dot(anchor,centre) <= 0))
+                Invalidate();
+            bool move=current<0 || displacement>8*8;
+            bool reset=current<0;
             if(move || reset || !Application.isPlaying || Time.realtimeSinceStartup>=deadline)
             {
                 int next=current==0 ? 1 : 0;
@@ -145,11 +194,10 @@ namespace ReAtmo.RenderCore
                     sentCentre=centre;
                     sentEast=east;
                     sentNorth=north;
-                    sentGeneration=generation;
                     sentLayer=layer;
                     sentTime=view.Time;
                     sentAt=Time.realtimeSinceStartup;
-                    cb.RequestAsyncReadback(textures[current],0,TextureFormat.RGBA32,Complete);
+                    Request(cb, generation);
                 }
                 else if (syncDemand)
                     StageSynchronousReadback(cb, textures[current], centre, east, north, view.Time,
@@ -172,11 +220,21 @@ namespace ReAtmo.RenderCore
             return new Vector4(axis.x,axis.y,axis.z,0.5f+Vector3.Dot(offset,axis));
         }
 
-        void Complete(AsyncGPUReadbackRequest request)
+        void Request(CommandBuffer cb, int ticket)
         {
+            cb.RequestAsyncReadback(textures[current],0,TextureFormat.RGBA32,request => Complete(request, ticket));
+        }
+
+        void Complete(AsyncGPUReadbackRequest request, int ticket)
+        {
+            if (ticket != generation || !pending) return;
             pending=false;
-            if(sentGeneration!=generation) return;
-            if(request.hasError) { sampledLayer=null; return; }
+            if (request.hasError || !Fresh(observedTime, Time.realtimeSinceStartup, sentTime, sentAt))
+            {
+                readable = false;
+                sampledLayer = null;
+                return;
+            }
             request.GetData<Color32>().CopyTo(sample);
             sampleCentre=sentCentre;
             sampleEast=sentEast;
@@ -205,12 +263,11 @@ namespace ReAtmo.RenderCore
             }
             if (syncFailed) return;
             syncDemand = true;
-            if (syncReadable && (universalTime < lastSyncTime || universalTime - lastSyncTime > SyncMaxTimeJump ||
-                now - lastSyncRecordedAt > SyncMaxAge)) syncReadable = false;
+            AdvanceTime(universalTime, now);
             if (syncFrame < 0 || frame <= syncFrame) return;
             syncFrame = -1;
-            if (syncGeneration != generation || universalTime < syncTime || universalTime - syncTime > SyncMaxTimeJump ||
-                now - syncRecordedAt > SyncMaxAge || staging == null || !staging.IsCreated()) return;
+            if (syncGeneration != generation || !Fresh(universalTime, now, syncTime, syncRecordedAt) ||
+                staging == null || !staging.IsCreated()) return;
 
             RenderTexture previous = RenderTexture.active;
             string failure = null;
@@ -222,8 +279,6 @@ namespace ReAtmo.RenderCore
                 sampleCentre = syncCentre;
                 sampleEast = syncEast;
                 sampleNorth = syncNorth;
-                lastSyncTime = syncTime;
-                lastSyncRecordedAt = syncRecordedAt;
                 syncReadable = true;
                 Stamp(syncLayer, syncTime, syncRecordedAt);
             }
@@ -308,9 +363,15 @@ namespace ReAtmo.RenderCore
             }
         }
 
+        // Public samples can also arrive between camera updates. The GL path
+        // uses the explicit update clock, async requests use the engine clock.
+        bool CanSample(Vector3 point) => (readable || syncReadable) &&
+            Vector3.Dot(point, sampleCentre) > 0 &&
+            (!readable || Fresh(observedTime, Time.realtimeSinceStartup, sampledTime, sampledAt));
+
         public Vector4 Sample(Vector3 point)
         {
-            if(!readable && !syncReadable) return Vector4.zero;
+            if (!CanSample(point)) return Vector4.zero;
             Vector3 rel=point-sampleCentre;
             float u=(Vector3.Dot(rel,sampleEast)/Span+0.5f)*Side-0.5f;
             float v=(Vector3.Dot(rel,sampleNorth)/Span+0.5f)*Side-0.5f;
@@ -325,6 +386,7 @@ namespace ReAtmo.RenderCore
         // bilinear footprint must fit, or a chart edge could resemble a core.
         internal float DepthContrast(Vector3 point, float depth)
         {
+            if (!CanSample(point)) return 0;
             Vector3 rel = point - sampleCentre;
             return DepthContrast(sample, (Vector3.Dot(rel,sampleEast)/Span+0.5f)*Side-0.5f,
                 (Vector3.Dot(rel,sampleNorth)/Span+0.5f)*Side-0.5f, depth);
@@ -343,14 +405,15 @@ namespace ReAtmo.RenderCore
 
         public bool DropDrawRequired(Vector3 eye)
         {
-            if(!readable) return true;
+            if(!readable || !CanSample(eye)) return true;
             Vector3 p=eye-sampleCentre;
             int x=Mathf.RoundToInt((Vector3.Dot(p,sampleEast)/Span+0.5f)*Side-0.5f);
             int y=Mathf.RoundToInt((Vector3.Dot(p,sampleNorth)/Span+0.5f)*Side-0.5f);
             // A ground-level shower can be up to about 1.3 km downwind
             // of the parent column. Check the neighbouring texels too.
-            for(int j=Mathf.Max(0,y-1);j<=Mathf.Min(Side-1,y+1);j++)
-                for(int i=Mathf.Max(0,x-1);i<=Mathf.Min(Side-1,x+1);i++)
+            if (x < 1 || y < 1 || x >= Side-1 || y >= Side-1) return true;
+            for(int j=y-1;j<=y+1;j++)
+                for(int i=x-1;i<=x+1;i++)
                     if(sample[j*Side+i].r>5) return true;
             return false;
         }

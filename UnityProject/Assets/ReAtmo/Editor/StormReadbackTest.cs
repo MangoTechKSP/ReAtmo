@@ -121,7 +121,26 @@ namespace ReAtmo.EditorTools
                 float recorded = Time.realtimeSinceStartup;
                 if (field.Recent(layer, view.Time, recorded, view.CameraPosKm)) throw new Exception("Unsubmitted chart accepted");
                 Graphics.ExecuteCommandBuffer(commands);
-                if (SystemInfo.supportsAsyncGPUReadback) AsyncGPUReadback.WaitAllRequests();
+                if (SystemInfo.supportsAsyncGPUReadback)
+                {
+                    AsyncGPUReadback.WaitAllRequests();
+                    float delay = Time.realtimeSinceStartup - recorded;
+                    Debug.Log("[ReAtmoTest] Initial chart completion after " + delay + " s");
+                    // Cold software Vulkan may spend the lifetime of a chart
+                    // compiling the first dispatch. Check expiry, then demand
+                    // a fresh readback from the same field without clearing it.
+                    if (delay > 4)
+                    {
+                        field.AdvanceTime(view.Time, Time.realtimeSinceStartup);
+                        if (field.Recent(layer, view.Time, Time.realtimeSinceStartup, view.CameraPosKm))
+                            throw new Exception("Stale cold-start chart accepted");
+                        commands.Clear();
+                        field.Bake(commands, atmosphere, view);
+                        Graphics.ExecuteCommandBuffer(commands);
+                        AsyncGPUReadback.WaitAllRequests();
+                    }
+                    recorded = Time.realtimeSinceStartup;
+                }
                 else field.UpdateSynchronousReadback(true, view.Time, Time.frameCount + 1, recorded);
                 if (!field.Recent(layer, view.Time, recorded, view.CameraPosKm) ||
                     field.Recent(new VolumeCloudLayer(), view.Time, recorded, view.CameraPosKm) ||
@@ -135,6 +154,7 @@ namespace ReAtmo.EditorTools
                 pixels.ReadPixels(new Rect(0, 0, StormField.Side, StormField.Side), 0, 0, false);
                 var expected = pixels.GetRawTextureData<Color32>();
                 int wetCells = 0;
+                Vector3 wetPoint = Vector3.zero;
                 for (int y = 1; y < StormField.Side - 1; y++)
                     for (int x = 1; x < StormField.Side - 1; x++)
                     {
@@ -145,9 +165,41 @@ namespace ReAtmo.EditorTools
                         Vector4 sample = field.Sample(point);
                         if ((target - sample).sqrMagnitude > 4f / (255 * 255))
                             throw new Exception($"Native storm chart differs at {x},{y}: expected {target}, read {sample}");
-                        if (raw.r > 2) wetCells++;
+                        if (raw.r > 2) { wetCells++; wetPoint = point; }
+                        if (field.Sample(-point) != Vector4.zero || field.DepthContrast(-point, 1) != 0)
+                            throw new Exception("Weather chart wrapped onto the far hemisphere");
                     }
                 if (wetCells == 0) throw new Exception("Expected native storm precipitation");
+                if (!field.DropDrawRequired(-view.CameraPosKm) ||
+                    !field.DropDrawRequired(view.CameraPosKm + Vector3.right * StormField.Span))
+                    throw new Exception("An unrelated chart culled precipitation");
+                void CheckInvalid(string reason)
+                {
+                    if (field.Recent(layer, view.Time, recorded, view.CameraPosKm) ||
+                        !field.DropDrawRequired(view.CameraPosKm)) throw new Exception("Stale precipitation after " + reason);
+                    if (field.Sample(wetPoint) != Vector4.zero) throw new Exception("Stale sample after " + reason);
+                }
+                field.AdvanceTime(view.Time + 1, recorded + 5);
+                CheckInvalid("readback expiration");
+                if (SystemInfo.supportsAsyncGPUReadback)
+                {
+                    // Drop an unsubmitted request, then rewind while the older
+                    // request is still outstanding. The next bake must not wait for it.
+                    commands.Clear();
+                    view.Time += 2;
+                    field.Bake(commands, atmosphere, view);
+                    commands.Clear();
+                    view.Time -= 1;
+                    field.Prepare(layer, view.Time, Time.realtimeSinceStartup);
+                    field.Bake(commands, atmosphere, view);
+                    Graphics.ExecuteCommandBuffer(commands);
+                    AsyncGPUReadback.WaitAllRequests();
+                    recorded = Time.realtimeSinceStartup;
+                    if (!field.Recent(layer, view.Time, recorded, view.CameraPosKm))
+                        throw new Exception("Abandoned readback blocked the new timeline");
+                    field.AdvanceTime(view.Time + 121, recorded);
+                    CheckInvalid("forward jump");
+                }
                 System.IO.File.WriteAllBytes(System.IO.Path.Combine(output, "storm-readback-weather.png"), pixels.EncodeToPNG());
                 // At 60 degrees north on Earth the seasonal term should change the
                 // precipitation phase, even with the same local thermometer.
@@ -239,6 +291,8 @@ namespace ReAtmo.EditorTools
                             throw new Exception($"{format} storm chart mismatch at {x},{y}: {actual}, expected {expected}");
                     }
                 if (!field.DropDrawRequired(Point(2, 4))) throw new Exception("Sync chart culled GPU rain");
+                if (field.Sample(Point(27, 16) - Vector3.up * 480) != Vector4.zero)
+                    throw new Exception("Sync chart wrapped to the far hemisphere");
                 if (Stage(92, 11, 3.1f)) throw new Exception("Readback cadence ignored");
                 if (!Stage(93, 12, 5)) throw new Exception("No subsequent readback staged");
                 Execute();
