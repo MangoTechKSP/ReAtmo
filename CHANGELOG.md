@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.3.56
+
+- Feed the local season to the precipitation chart so winter snow and summer surface water follow the hemisphere.
+- Clear seasonal, thermal and lens state when reusing a planet view after a weather or environment toggle.
+
 ## 1.3.55
 
 - Keep stock and Mirage atmosphere visuals visible until the replacement lookup tables are ready on each body. Restore them when shader resources change.

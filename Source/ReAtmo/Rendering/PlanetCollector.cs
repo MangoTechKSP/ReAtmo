@@ -77,7 +77,9 @@ namespace ReAtmo.Rendering
             pv.RadiationFog=0;
             pv.FogBow=0;
             pv.MoonBow=false;
-            pv.SnowSurface=pv.SnowExclusion=Vector4.zero;
+            pv.Season=pv.SnowSurface=pv.SnowExclusion=Vector4.zero;
+            pv.GroundKelvin=pv.FreezeFraction=pv.Moisture=0;
+            pv.Lens=pv.SurfaceFlow=pv.CamMotion=pv.Strike=Vector4.zero;
             pv.RadiusKm = (float)(a.RadiusM / 1000.0);
             pv.Aurora = a.AtmosphereHeightM>0 || a.HasAtmosphere ? Aurora.For(a.Body) : default(Aurora);
             pv.Medium = a.Medium;
