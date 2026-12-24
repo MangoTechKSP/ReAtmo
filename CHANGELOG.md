@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.3.52
+
+- Reuse Unity material slot lists during stock reflection scans and preserve per-slot restoration.
+
 ## 1.3.51
 
 - Project each sun or exhaust flare once and skip occultation work for menu stars beyond the lens fade.
