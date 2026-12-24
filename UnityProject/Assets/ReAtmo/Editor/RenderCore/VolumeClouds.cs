@@ -178,6 +178,11 @@ namespace ReAtmo.RenderCore
     /// <summary>Bakes coverage maps and appends the volumetric cloud passes to a command buffer.</summary>
     public static class VolumeCloudPass
     {
+        // The second target stores only distance and weight. SrcAlpha is
+        // supplied by the shader output, not by a destination alpha channel.
+        internal static RenderTextureFormat MomentFormat(bool supportsRGHalf) =>
+            supportsRGHalf ? RenderTextureFormat.RGHalf : RenderTextureFormat.ARGBHalf;
+
         internal static bool WakeInRange(List<VolumeCloudLayer> layers, float altitudeKm, float distanceSquaredKm)
         {
             if (!(distanceSquaredKm < 225f)) return false;
@@ -461,7 +466,8 @@ namespace ReAtmo.RenderCore
             {
                 if (vs.History != null && vs.History.Bytes > 0) vs.History.Release();
                 cb.GetTemporaryRT(ShaderIds.VolBuffer0, width, height, 0, FilterMode.Bilinear, RenderTextureFormat.ARGBHalf, RenderTextureReadWrite.Linear);
-                cb.GetTemporaryRT(ShaderIds.VolBuffer1, width, height, 0, FilterMode.Bilinear, RenderTextureFormat.ARGBHalf, RenderTextureReadWrite.Linear);
+                cb.GetTemporaryRT(ShaderIds.VolBuffer1, width, height, 0, FilterMode.Bilinear,
+                    MomentFormat(SystemInfo.SupportsRenderTextureFormat(RenderTextureFormat.RGHalf)), RenderTextureReadWrite.Linear);
                 targets[0] = ShaderIds.VolBuffer0;
                 targets[1] = ShaderIds.VolBuffer1;
             }

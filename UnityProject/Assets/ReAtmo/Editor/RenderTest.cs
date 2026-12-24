@@ -2962,7 +2962,9 @@ namespace ReAtmo.EditorTools
                     int w = width / scale, h = height / scale;
                     var rt = new RenderTexture(width, height, 24, RenderTextureFormat.ARGB32, RenderTextureReadWrite.Linear);
                     var light = new RenderTexture(w, h, 0, RenderTextureFormat.ARGBHalf, RenderTextureReadWrite.Linear);
-                    var moments = new RenderTexture(w, h, 0, RenderTextureFormat.ARGBHalf, RenderTextureReadWrite.Linear);
+                    var moments = new RenderTexture(w, h, 0,
+                        VolumeCloudPass.MomentFormat(SystemInfo.SupportsRenderTextureFormat(RenderTextureFormat.RGHalf)),
+                        RenderTextureReadWrite.Linear);
                     var cb = new CommandBuffer { name = "ReAtmo cloud depth test" };
                     try
                     {

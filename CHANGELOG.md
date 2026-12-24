@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.3.71
+
+- Use two half-float channels for cloud distance and weight when supported. Keep the four-channel fallback and validate both layouts under multi-layer blending.
+- Skip global weather reads inside fully resolved local pages. Keep both lookups throughout the transition.
+
 ## 1.3.70
 
 - Respect wave troughs when opaque geometry ends the water search. Preserve shallow-water depth codes and the visibility of objects just under the surface.
