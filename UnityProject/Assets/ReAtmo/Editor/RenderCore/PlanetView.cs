@@ -184,6 +184,8 @@ namespace ReAtmo.RenderCore
         }
         public float SeaGravity = 9.81f;
         public Vector4 TornadoOrigin, TornadoMotion;
+        public bool CloudLightning;
+        public Vector4 CloudStroke; // unit vector in the body frame and optical power
         public Vector4 Weather, Surface, WaterOrigin, WaterAxis, WaterEast,Strike,SurfaceAnchor,SeaState,WaveOffset;
         // Body-space camera velocity (m/s). Used only for streak direction;
         // drop positions stay on the planet lattice through SurfaceAnchor.

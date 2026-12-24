@@ -335,6 +335,28 @@ namespace ReAtmo.RenderCore
             target.SetTexture(ShaderIds.CloudCoverageMap, hasMap ? layer.CoverageMap : surface ? layer.SurfaceColor : Texture2D.blackTexture);
         }
 
+        // Split UT in double precision so millisecond pulses survive long saves.
+        internal static void BindLightning(MaterialPropertyBlock target, PlanetView pv, FlatCloudLayer layer, Matrix4x4 frame)
+        {
+            bool active=pv.CloudLightning && !layer.Cirrus && layer.Jets<0.5f &&
+                (layer.WeatherTypes || layer.VolumeProxy) && layer.ThicknessKm>0.4f;
+            Vector4 cells=Vector4.zero;
+            if(active)
+            {
+                double cycle=System.Math.Floor(pv.Time/17);
+                cells=new Vector4(Mathf.Clamp(Mathf.Round(pv.RadiusKm/65),32,128),
+                    (float)(pv.Time-17*cycle),(float)(cycle-65536*System.Math.Floor(cycle/65536)),layer.WeatherTypes?1:0);
+                Vector4 stroke=pv.CloudStroke;
+                if(stroke.w>0)
+                {
+                    Vector3 local=frame.MultiplyVector(pv.WorldToBody.transpose.MultiplyVector(stroke)).normalized;
+                    stroke=new Vector4(local.x,local.y,local.z,stroke.w);
+                }
+                target.SetVector("_RL_Stroke",stroke);
+            }
+            target.SetVector("_RL_Cells",cells);
+        }
+
         private static void FillLayer(PlanetView pv, FlatCloudLayer layer, PassSettings s)
         {
             float shell = pv.RadiusKm + layer.AltitudeKm;
@@ -353,7 +375,9 @@ namespace ReAtmo.RenderCore
             block.SetVector(ShaderIds.CloudShell, new Vector4(shell, Mathf.Max(layer.ThicknessKm, 0.01f), Mathf.Clamp01(layer.Coverage), Mathf.Clamp01(layer.Opacity)));
             block.SetVector(ShaderIds.CloudShape, new Vector4(layer.Bands, s.CloudDetail ? layer.Erosion : 0f, (float)phase, s.CloudShadows ? Mathf.Clamp01(layer.ShadowStrength) : 0f));
             block.SetVector(ShaderIds.CloudColor, layer.Tint);
-            block.SetMatrix(ShaderIds.CloudWorldToLayer, LayerMatrix(pv, layer));
+            Matrix4x4 frame=LayerMatrix(pv,layer);
+            block.SetMatrix(ShaderIds.CloudWorldToLayer, frame);
+            BindLightning(block,pv,layer,frame);
         }
 
         private static readonly System.Collections.Generic.List<FlatCloudLayer> scratch = new System.Collections.Generic.List<FlatCloudLayer>();

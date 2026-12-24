@@ -85,6 +85,8 @@ namespace ReAtmo.Rendering
             pv.PressureFront=Vector4.zero;
             pv.FogBow=0;
             pv.MoonBow=false;
+            pv.CloudLightning=false;
+            pv.CloudStroke=Vector4.zero;
             pv.Season=pv.SnowSurface=pv.SnowExclusion=Vector4.zero;
             pv.GroundKelvin=pv.FreezeFraction=pv.Moisture=0;
             pv.Lens=pv.SurfaceFlow=pv.CamMotion=pv.Strike=Vector4.zero;

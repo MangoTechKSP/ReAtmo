@@ -426,7 +426,9 @@ namespace ReAtmo.RenderCore
             block.SetVector(ShaderIds.VolTint, flat.Tint);
             block.SetFloat("_RV_Weight", pv.VolumeWeight);
             block.SetVector(ShaderIds.VolCovSize, new Vector4(layer.Coverage.width, 4f, layer.Wisps, layer.Waves));
-            block.SetMatrix(ShaderIds.VolWorldToLayer, PlanetPasses.LayerMatrix(pv, flat));
+            Matrix4x4 frame=PlanetPasses.LayerMatrix(pv,flat);
+            block.SetMatrix(ShaderIds.VolWorldToLayer, frame);
+            PlanetPasses.BindLightning(block,pv,flat,frame);
             block.SetTexture(ShaderIds.VolCoverageMap, layer.Coverage);
             block.SetTexture(ShaderIds.VolShapeTex, CloudNoise.Shape);
             block.SetTexture(ShaderIds.VolDetailTex, CloudNoise.Detail);
@@ -488,6 +490,7 @@ namespace ReAtmo.RenderCore
                 && vs.History.Begin(pv,cam,scratch[0],width,height,block,
                     HistoryOptics(pv, scratch[0].Flat, s, glory) |
                     (pv.CloudShocks ? CloudHistoryOptics.Pressure : CloudHistoryOptics.None) |
+                    (pv.CloudLightning ? CloudHistoryOptics.Lightning : CloudHistoryOptics.None) |
                     (ClearanceCeiling(pv, scratch[0]) > 0 ? CloudHistoryOptics.Clearance : CloudHistoryOptics.None) |
                     (pv.Terrain != null && pv.TerrainShadows ? CloudHistoryOptics.TerrainShadows : CloudHistoryOptics.None));
             if (pv.PersistentCloudBuffer)

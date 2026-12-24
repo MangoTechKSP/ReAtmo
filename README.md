@@ -61,11 +61,15 @@ The default Unity path used by `build-shaders.ps1` and `test-render.ps1` is `D:\
 
 The DLL has fallback atmosphere profiles for Venus, Earth, Mars, Jupiter, Saturn, Uranus, Neptune, Titan, Triton and Pluto, and for stock Kerbin, Eve, Duna, Jool and Laythe. The built-in profiles scale their lengths to the active system. Other planet packs get automatic scattering from each atmospheric body's pressure curve, atmosphere height and stock scattering tint. Explicit body profiles take priority. Earth shares a seasonal weather field between 3D clouds and orbital shells, including basin-specific tropical cyclone tracks and regional tornado funnels. ReAtmo renders local oceans with short spectral waves, long gravity swell, water interactions and reflections.
 
+With both cloud renderers enabled, the main planet keeps its volumetric deck through one radius above sea level. The transition to distant shells finishes at 1.5 radii. This corresponds to 600–900 km above stock Kerbin and 6,371–9,557 km above a 6,371 km Earth. The same rule uses the actual body radius in rescaled systems. Other planets in the view use shells.
+
+Enable **Rain, snow, mist and lightning** in Environment for weather on Kerbin, Earth, Laythe and compatible ocean worlds. **Cloud illumination by lightning** controls the glow in convective decks, including their distant shells. The light follows the evolving cloud field and game time. The local discharge can also light the cloud above it. The storm cells and light transport are visual approximations.
+
 Funnel clouds on Kerbin, Laythe, and compatible wet worlds require a recent storm chart, warm lowlands, and clearance below the cloud base. Typed liquid clouds supply a strong-rain signal. The Default Kerbin and Laythe profiles use localized rain and cloud-depth peaks together with modeled wind-speed changes between 10 m and 1 km above ground. On OpenGL Core without asynchronous readback, **OpenGL storm feedback (audio and grip)** supplies the CPU chart when enabled.
 
 **Render budget (%)** defaults to 100 and can be reduced to 50. It scales view and light sampling, cloud shadows and shaft maps, reflection buffers, short-wave FFT updates and precipitation draw counts. At 50%, ground shadows take four samples per ray and the shaft map uses 8–20 samples per ray. The main cloud pass keeps the weather detail visible at the current camera distance. Actual GPU occupancy also depends on the hardware, the frame rate and rendering outside ReAtmo.
 
-The Overview shows the latest 3D cloud resolution and march settings while the local cloud renderer is active. The FPS target and whole-frame measurement appear when adaptive cloud feedback has a current sample.
+The Overview shows the latest 3D cloud resolution and march settings while the main planet's volumetric cloud renderer is active. The FPS target and whole-frame measurement appear when adaptive cloud feedback has a current sample.
 
 **Vessel airflow grid** switches the fluid mode and wind-tunnel preview among 48 × 24, 80 × 40 and 128 × 64 cells. The default is 80 × 40. The two-dimensional D2Q9 solver consumes completed GPU snapshots. It uses a CPU fallback and transitions to compressible panel loads near Mach 1.
 
