@@ -18,6 +18,8 @@ namespace ReAtmo
             public Vector3d Origin;
             public Vector3 Wind, Exit;
             public double Time;
+            // Number of earlier knots reachable without crossing a break.
+            public int Continuous;
             public float Radius, Opacity, Life;
         }
 
@@ -31,6 +33,11 @@ namespace ReAtmo
 
             public void Add(Knot knot)
             {
+                // Test adjacent samples before a distant camera decimates them.
+                // Otherwise several short intervals can hide one engine shutdown.
+                double gap = knot.Time - Last;
+                knot.Continuous = Count != 0 && gap >= 0 && gap <= (Ice ? 3.6 : 0.60)
+                    ? Mathf.Min(History - 1, At(0).Continuous + 1) : 0;
                 Knots[Head] = knot;
                 Head = (Head + 1) % History;
                 Count = Mathf.Min(History, Count + 1);
@@ -40,7 +47,7 @@ namespace ReAtmo
 
         public void Clear()
         {
-            if (owner == null) return;
+            if (ReferenceEquals(owner, null)) return;
             foreach (Stream stream in streams)
                 if (stream != null) stream.Count = stream.Head = 0;
             body = null;
@@ -188,20 +195,15 @@ namespace ReAtmo
                     Knot young = stream.At(slot);
                     float age = (float)(view.Time - young.Time);
                     if (age < 0 || age > young.Life) break;
+                    if (young.Continuous == 0) { slot++; continue; }
                     float ra = rb;
                     Vector3 a = cachedSlot == slot ? b :
                         Position(young, age, stream.Ice, cameraBody, rotation, out ra);
                     int stride = Mathf.Clamp(Mathf.FloorToInt(a.magnitude * (stream.Ice ? 0.35f : 2.8f)), 1, 18);
                     if (slot >= 3) stride = Mathf.Max(stride, (stream.Count - 1 - slot) / Mathf.Max(1,allowance - segments));
                     if (slot < 3) stride = 1;
-                    int next = Mathf.Min(slot + stride, stream.Count - 1);
-                    Knot past = stream.At(next);
-                    if (young.Time - past.Time > (stream.Ice ? 3.6 : 0.60) * (next-slot))
-                    {
-                        slot++;
-                        continue;
-                    }
-                    slot = next;
+                    slot = Mathf.Min(slot + Mathf.Min(stride, young.Continuous), stream.Count - 1);
+                    Knot past = stream.At(slot);
                     float older = (float)(view.Time - past.Time);
                     b = Position(past, older, stream.Ice, cameraBody, rotation, out rb);
                     cachedSlot = slot;

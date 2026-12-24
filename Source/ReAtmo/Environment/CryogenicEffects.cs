@@ -37,7 +37,8 @@ namespace ReAtmo
         private Vessel vessel;
         private Material material;
         private int partCount;
-        private float lastUpdate, nextScan, groundTime = float.NegativeInfinity;
+        private float nextScan;
+        private double lastUpdate, lastObserved, groundTime = double.NegativeInfinity;
         private double ignitionTime = double.NegativeInfinity;
         private bool powered;
         private Vector3 wind;
@@ -68,13 +69,13 @@ namespace ReAtmo
 
         private void Reset()
         {
-            if (vessel == null && tanks.Count == 0) return;
+            if (ReferenceEquals(vessel, null) && tanks.Count == 0) return;
             tanks.Clear();
             ignition.Clear();
             vessel = null;
             partCount = 0;
-            nextScan = lastUpdate = 0;
-            groundTime = float.NegativeInfinity;
+            nextScan = 0;
+            lastObserved = lastUpdate = groundTime = double.NegativeInfinity;
             powered = false;
             ignitionTime = double.NegativeInfinity;
             wind = Vector3.zero;
@@ -155,24 +156,32 @@ namespace ReAtmo
 
         public override void FrameUpdate()
         {
-            if (!AnyEffect || !ReAtmoScene.LocalPassActive || !FlightGlobals.ready)
+            // Switching to map view only hides the local draw. Do not lose the
+            // launch-pad tank bindings or the ignition epoch during a camera cut.
+            if (!AnyEffect || !HighLogic.LoadedSceneIsFlight || !FlightGlobals.ready)
             {
                 Reset();
                 return;
             }
             var craft = FlightGlobals.ActiveVessel;
-            if (craft == null || craft.packed || !craft.loaded || craft.isEVA || craft.mainBody == null)
+            if (craft == null || !craft.loaded || craft.isEVA || craft.mainBody == null)
             {
                 Reset();
                 return;
             }
             bool onPad = craft.situation == Vessel.Situations.PRELAUNCH || craft.Landed;
+            if (craft != vessel) Reset();
+            if (vessel == null && !onPad) return;
+            double time = Planetarium.GetUniversalTime();
+            if (time < lastObserved) Reset();
+            lastObserved = time;
+            if (craft.packed) return;
             float now = Time.unscaledTime;
-            if (craft != vessel)
+            if (vessel == null)
             {
-                Reset();
                 if (!onPad) return;
                 vessel = craft;
+                lastUpdate = time;
                 partCount = craft.parts.Count;
                 Collect(craft,true);
                 nextScan = now + 4;
@@ -187,13 +196,15 @@ namespace ReAtmo
                 Collect(craft,true);
                 nextScan = now + 4;
             }
-            if (tanks.Count == 0 || now - lastUpdate < 0.12f) return;
-            if (onPad) groundTime = now;
-            float elapsed = Mathf.Clamp(now - lastUpdate,0,0.4f);
-            lastUpdate = now;
+            // Only the tank discovery throttle uses wall time. Temperature,
+            // condensation, launch detection and ice rendering share game UT.
+            if (onPad) groundTime = time;
+            if (tanks.Count == 0) { lastUpdate = time; return; }
+            if (time - lastUpdate < 0.12) return;
+            float elapsed = (float)(time - lastUpdate);
+            lastUpdate = time;
 
             var body = craft.mainBody;
-            double time = Planetarium.GetUniversalTime();
             float humidity = body.ocean && body.atmosphereContainsOxygen ? 0.64f : 0.0f;
             float pressure = Mathf.Clamp01((float)craft.staticPressurekPa / 35);
             bool power = false;
@@ -203,7 +214,7 @@ namespace ReAtmo
                     power = true;
                     break;
                 }
-            if (power && !powered && now - groundTime < 0.9f) ignitionTime = time;
+            if (power && !powered && time - groundTime < 0.9) ignitionTime = time;
             powered = power;
             if (!onPad && time - ignitionTime > 14)
             {
@@ -255,10 +266,12 @@ namespace ReAtmo
 
         public void AddVents(PlanetView view, CelestialBody body, Vector3 cameraPosition)
         {
-            if (!IsRunning || !vents.Value || vessel == null || vessel.mainBody != body || view.BelowWater) return;
+            if (!IsRunning || !vents.Value || vessel == null || vessel.packed ||
+                vessel.mainBody != body || view.BelowWater) return;
             double distance = (vessel.GetWorldPos3D()-(Vector3d)cameraPosition).sqrMagnitude;
             if (distance > 460*460 || view.TrailNearClipKm > 0.060f &&
                 distance < Math.Pow(view.TrailNearClipKm*1000f - 60f,2)) return;
+            float phase = (float)((view.Time * 1.7) % (2 * Math.PI));
             int ventCount = Mathf.Clamp(TrailSegments.VentReserve / Mathf.Max(1,tanks.Count),2,8);
             foreach (Tank tank in tanks)
             {
@@ -270,7 +283,7 @@ namespace ReAtmo
                 float reach = Mathf.Lerp(2.3f,21,radius/4.5f);
                 Vector3 drift = Vector3.ClampMagnitude(wind * 0.24f,4);
                 Vector3 Curve(float u) => (port - cameraPosition + axis * reach*u + drift * (2.1f*u*u)
-                    - up * (radius * 1.1f * u*u + 0.12f * Mathf.Sin((float)view.Time * 1.7f+u*8.2f))) * 0.001f;
+                    - up * (radius * 1.1f * u*u + 0.12f * Mathf.Sin(phase+u*8.2f))) * 0.001f;
                 for (int segment = 0; segment < ventCount; segment++)
                 {
                     float a = segment/(float)ventCount, b = (segment+1f)/ventCount;
@@ -285,7 +298,7 @@ namespace ReAtmo
 
         public override void Render(RenderContext rc)
         {
-            if (vessel == null || material == null || (!frost.Value && !ice.Value)) return;
+            if (vessel == null || vessel.packed || material == null || (!frost.Value && !ice.Value)) return;
             var camera = rc.Camera;
             Vector3 eye = camera.transform.position;
             Vector3d offset = vessel.GetWorldPos3D() - (Vector3d)eye;
