@@ -1,5 +1,4 @@
 using System.Collections.Generic;
-using System.Globalization;
 using ReAtmo.Config;
 using ReAtmo.RenderCore;
 using UnityEngine;
@@ -19,17 +18,18 @@ namespace ReAtmo.Atmosphere
 
             // A config may give its own depth, which also lets a body the game treats as airless have an atmosphere.
             double heightM = LengthOr(atmo, "height", atmosphereHeightM, radiusM, atmosphereHeightM);
-            if (heightM <= 0.0 || radiusM <= 0.0)
+            float radiusKm = (float)(radiusM / 1000.0), heightKm = (float)(heightM / 1000.0);
+            if (!(radiusKm > 0 && heightKm > 0 && radiusKm + heightKm > radiusKm &&
+                (radiusKm + heightKm) * (radiusKm + heightKm) < float.PositiveInfinity))
             {
-                if (problems != null) problems.Add("ATMOSPHERE needs a depth: the body has no stock atmosphere and the node has no 'height'");
+                if (problems != null) problems.Add("ATMOSPHERE needs a finite positive radius and a resolvable height");
                 return null;
             }
 
-            double h = heightM / 1000.0;
             var m = new AtmosphereMedium
             {
-                GroundRadius = (float)(radiusM / 1000.0),
-                Height = (float)h,
+                GroundRadius = radiusKm,
+                Height = heightKm,
                 LimbHaze = Mathf.Clamp(Float(atmo.GetValue("limbHaze"), 0), 0f, 0.08f),
                 SkyGain = Mathf.Clamp(Float(atmo.GetValue("skyGain"), 1f), 0.25f, 4f),
                 HdrSkyGain = Mathf.Clamp(Float(atmo.GetValue("hdrSkyGain"), 1f), 0.25f, 10f),
@@ -64,6 +64,12 @@ namespace ReAtmo.Atmosphere
                 m.Absorption = Vec3(ozone.GetValue("zenithOpticalDepth"), Vector3.zero) / (float)half;
             }
 
+            if (!ValidOptics(m.RayleighScattering) || !ValidOptics(m.MieScattering)
+                || !ValidOptics(m.MieExtinction) || !ValidOptics(m.Absorption))
+            {
+                problems?.Add("ATMOSPHERE contains a negative or non-finite optical coefficient");
+                return null;
+            }
             if (m.RayleighScattering == Vector3.zero && m.MieScattering == Vector3.zero)
             {
                 if (problems != null) problems.Add("ATMOSPHERE has neither RAYLEIGH nor MIE scattering");
@@ -72,13 +78,18 @@ namespace ReAtmo.Atmosphere
             return m;
         }
 
+        private static bool ValidOptics(Vector3 v) =>
+            v.x >= 0 && v.y >= 0 && v.z >= 0 && v.sqrMagnitude < float.PositiveInfinity;
+
         public static double LengthOr(ConfigNode node, string key, double fallbackM, double radiusM, double atmosphereHeightM)
         {
             Length l;
             if (node != null && Length.TryParse(node.GetValue(key), out l))
             {
                 double v = l.ToMeters(radiusM, atmosphereHeightM);
-                if (v > 0.0) return v;
+                // Cloud radii use float metres and optical scales use float km.
+                const double minNormalKm = 1.17549435e-38;
+                if (v <= float.MaxValue && v * 0.001 >= minNormalKm) return v;
             }
             return fallbackM;
         }
@@ -86,7 +97,7 @@ namespace ReAtmo.Atmosphere
         public static float Float(string text, float fallback)
         {
             float v;
-            return !string.IsNullOrEmpty(text) && float.TryParse(text.Trim(), NumberStyles.Float, CultureInfo.InvariantCulture, out v) ? v : fallback;
+            return !string.IsNullOrEmpty(text) && ConfigNumber.Single(text.Trim(), out v) ? v : fallback;
         }
 
         /// <summary>"a, b, c" or a single number applied to all three channels.</summary>
@@ -99,7 +110,7 @@ namespace ReAtmo.Atmosphere
             for (int i = 0; i < parts.Length && n < 3; i++)
             {
                 float f;
-                if (!float.TryParse(parts[i], NumberStyles.Float, CultureInfo.InvariantCulture, out f)) return fallback;
+                if (!ConfigNumber.Single(parts[i], out f)) return fallback;
                 v[n++] = f;
             }
             if (n == 1) return new Vector3(v[0], v[0], v[0]);

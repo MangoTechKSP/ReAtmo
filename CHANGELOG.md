@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.3.67
+
+- Reject non-finite settings, optical inputs and overflowed unit conversions before they reach the renderer. Ignore atmospheric geometry that cannot be represented in the shader.
+- Add an offline numeric importer check and allow the standalone importer harness to build from SHA-256 checkouts with the current SDK.
+
 ## 1.3.66
 
 - Select reflectors using a conservative bound on distance gain, then account for phase and both light paths. With eclipse lighting enabled, nearer bodies can cover a distant reflector.

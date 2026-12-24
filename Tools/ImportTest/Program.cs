@@ -26,6 +26,7 @@ namespace ReAtmo.Tools
 
         private static int Main(string[] args)
         {
+            if (args.Length == 1 && args[0] == "--numbers") return CheckNumbers();
             if (args.Length < 3)
             {
                 Console.WriteLine("usage: ImportTest <outDir> <rules.cfg> <name>=<folder> ...");
@@ -67,6 +68,24 @@ namespace ReAtmo.Tools
             Console.WriteLine();
             Console.WriteLine(failures == 0 ? "ALL CHECKS PASSED" : failures + " CHECK(S) FAILED");
             return failures == 0 ? 0 : 1;
+        }
+
+        private static int CheckNumbers()
+        {
+            foreach (string bad in new[] { "NaN", "Infinity", "-Infinity", "1e999" })
+            {
+                if (Cfg.TryDouble(bad, out _) || Cfg.Numbers("1, " + bad + ", 3") != null ||
+                    ConfigNumber.Single(bad, out _) || Length.TryParse(bad + "km", out _))
+                    throw new InvalidDataException("Invalid config value accepted: " + bad);
+            }
+            if (Length.TryParse("1e307km", out _) ||
+                !Length.TryParse("0.25H", out var h) || h.ToMeters(600000,70000) != 17500 ||
+                !Length.TryParse("0.02R", out var r) || r.ToMeters(6371000,140000) != 127420 ||
+                !Length.TryParse("1.5 km", out var km) || km.Value != 1500 ||
+                !ConfigNumber.Single("-2.5e-3", out var f) || f != -0.0025f)
+                throw new InvalidDataException("Config units or finite scientific notation");
+            Console.WriteLine("Finite numeric inputs and unit conversions passed.");
+            return 0;
         }
 
         private static int RunOne(ImportSource src, ImportOptions opt, string dir)

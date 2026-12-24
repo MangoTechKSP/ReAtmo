@@ -150,7 +150,7 @@ namespace ReAtmo.Importers
         public static bool TryDouble(string s, out double v)
         {
             v = 0;
-            return s != null && double.TryParse(s.Trim(), NumberStyles.Float, CI, out v);
+            return s != null && Config.ConfigNumber.Double(s.Trim(), out v);
         }
 
         public static double[] Numbers(string s)
@@ -159,7 +159,7 @@ namespace ReAtmo.Importers
             string[] parts = s.Split(Separators, StringSplitOptions.RemoveEmptyEntries);
             var result = new double[parts.Length];
             for (int i = 0; i < parts.Length; i++)
-                if (!double.TryParse(parts[i], NumberStyles.Float, CI, out result[i])) return null;
+                if (!Config.ConfigNumber.Double(parts[i], out result[i])) return null;
             return result.Length > 0 ? result : null;
         }
 
