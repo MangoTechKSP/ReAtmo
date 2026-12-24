@@ -41,6 +41,77 @@ namespace ReAtmo.RenderCore
         private static readonly int sensor = Shader.PropertyToID("_RL_Sensor");
         private static readonly int cloudMask = Shader.PropertyToID("_RL_CloudMask");
 
+        // Thin spherical surfaces in millimetres, traced once per domain. Each
+        // selected path reflects at the rear surface, then a front surface,
+        // and exits towards the same sensor as the unreflected image.
+        private static class Objective
+        {
+            static readonly double[] z = { 0, 5, 10, 12.5, 20, 25 };
+            static readonly double[] curvature = { 35, -65, -38, 42, 30, -50 };
+            static readonly double[] glass = { 1, 1.52, 1, 1.68, 1, 1.52, 1 };
+            static readonly double[] coating = { 500, 566, 605, 455, 535, 630 };
+            static readonly int[] pairs = { 5,0, 2,1, 4,3, 3,0, 5,2, 4,0, 5,3, 2,0 };
+            internal static readonly Vector4[] Image = new Vector4[8], Tint = new Vector4[8];
+
+            static Objective()
+            {
+                Trace(1, 0, -1, -1, out double h, out double slope);
+                double film = -h / slope;
+                double Sensor(double y, double angle, int rear, int front)
+                {
+                    Trace(y, angle, rear, front, out double height, out double tangent);
+                    return height + tangent * film;
+                }
+                double focal = Sensor(0, 1, -1, -1);
+                for (int i = 0; i < Image.Length; i++)
+                {
+                    int rear = pairs[2*i], front = pairs[2*i+1];
+                    float scale = (float)(Sensor(0, 1, rear, front) / focal);
+                    float blur = (float)(Math.Abs(Sensor(1, 0, rear, front)) * 0.9 / 36);
+                    // Display gain and finite pupil falloff are artistic exposure
+                    // controls. The spectral ratios come from the two films.
+                    float power = 65f / (1 + 320 * blur * blur);
+                    float Band(double nm) => (float)(Reflectance(rear, nm) * Reflectance(front, nm));
+                    Image[i] = new Vector4(scale, blur, power, 0);
+                    Tint[i] = new Vector4(Band(650), Band(550), Band(450), 0);
+                }
+            }
+
+            static void Trace(double height, double angle, int rear, int front, out double h, out double slope)
+            {
+                int step = 1;
+                h = height;
+                slope = angle;
+                double last = 0;
+                for (int i = 0; i < z.Length; i += step)
+                {
+                    h += slope * (z[i] - last);
+                    last = z[i];
+                    double normal = -h / curvature[i];
+                    if (step > 0 ? i == rear : i == front)
+                    {
+                        slope = 2 * normal - slope;
+                        step = -step;
+                        if (step > 0) rear = -1;
+                    }
+                    else
+                    {
+                        double ratio = glass[i] / glass[i+1];
+                        slope = normal + (slope - normal) * (step > 0 ? ratio : 1 / ratio);
+                    }
+                }
+            }
+
+            static double Reflectance(int i, double nm)
+            {
+                const double film = 1.38;
+                double n = Math.Max(glass[i], glass[i+1]);
+                double a = (1 - film) / (1 + film), b = (film - n) / (film + n);
+                double phase = 2 * a * b * Math.Cos(Math.PI * coating[i] / nm);
+                return (a*a + b*b + phase) / (1 + a*a*b*b + phase);
+            }
+        }
+
         public static bool Project(Camera cam, Vector3 direction, out Vector2 ndc) =>
             Project(cam.worldToCameraMatrix, cam.projectionMatrix, direction, out ndc);
 
@@ -111,6 +182,22 @@ namespace ReAtmo.RenderCore
             return intersected;
         }
 
+        // Conservative shell test before allocating a mask for a nearby light.
+        // The reach bound also covers the edges of the emitter disc.
+        public static bool CloudsInRange(PlanetView planet, Vector3 direction, float distance)
+        {
+            if (planet.Volumes.Count == 0 && planet.SunOccluders.Count == 0) return false;
+            if (distance <= 0) return true;
+            float altitude = planet.CameraPosKm.magnitude - planet.RadiusKm;
+            float reach = distance * 0.001f * planet.AtmosphereFrame.MultiplyVector(direction).magnitude + 0.003f;
+            foreach (var layer in planet.Volumes)
+                if (layer.CoverageReady && altitude + reach >= layer.BottomKm &&
+                    altitude - reach <= layer.BottomKm + Mathf.Max(0.05f, layer.ThicknessKm)) return true;
+            foreach (var layer in planet.SunOccluders)
+                if (Mathf.Abs(altitude - layer.AltitudeKm) <= reach) return true;
+            return false;
+        }
+
         public static void Draw(CommandBuffer cb, Material lens, Material flat, Material volume,
             SunFlareView view, Camera cam, PassSettings settings, FlareSettings controls)
         {
@@ -132,7 +219,9 @@ namespace ReAtmo.RenderCore
                 cb.SetRenderTarget(cloudMask);
                 cb.ClearRenderTarget(false, true, Color.white);
                 foreach (PlanetView planet in view.Clouds)
-                    PlanetPasses.DrawCloudOcclusion(cb, flat, volume, planet, cam, settings, view.Direction, view.AngularRadius);
+                    PlanetPasses.DrawCloudOcclusion(cb, flat, volume, planet, cam, settings, view.Direction, view.AngularRadius,
+                        view.SourceDistance > 0 ? view.SourceDistance * 0.001f *
+                            planet.AtmosphereFrame.MultiplyVector(view.Direction).magnitude : 0);
                 cb.SetGlobalTexture(cloudMask, cloudMask);
             }
 
@@ -159,15 +248,20 @@ namespace ReAtmo.RenderCore
             var style = view.Style;
             float size = Mathf.Max(0.05f, style.Size);
             props.SetVector("_RL_Lens", new Vector4(size, style.Glow, controls.Rays ? style.Rays : 0, style.Blades));
-            props.SetVector("_RL_Diffraction", controls.Spikes
-                ? new Vector4(style.Spikes, style.SpikeIntensity, style.SpikeLength * size, style.SpikeRotation * Mathf.Deg2Rad)
-                : Vector4.zero);
+            int arms = controls.Spikes && style.SpikeIntensity > 0 ? Mathf.Clamp(style.Spikes, 0, 32) : 0;
+            props.SetVector("_RL_Diffraction", new Vector4(arms, style.SpikeIntensity,
+                style.SpikeLength * size, style.SpikeRotation * Mathf.Deg2Rad));
             props.SetVector("_RL_Internal", new Vector4(style.GhostSize * size, style.Ghosts,
                 controls.Halo ? style.Halo : 0, style.HaloRadius * size));
             props.SetVector("_RL_SensorBloom", new Vector4(controls.Streak ? style.Streak : 0,
                 style.StreakLength * size, settings.HdrTarget ? controls.HdrGain : 1, 0));
             int returns = style.Ghosts > 0 ? Mathf.Clamp(controls.GhostCount, 0, 8) : 0;
-            cb.DrawProcedural(Matrix4x4.identity, lens, 1, MeshTopology.Triangles, 6 * (3 + returns), 1, props);
+            if (returns != 0)
+            {
+                props.SetVectorArray("_RL_Image", Objective.Image);
+                props.SetVectorArray("_RL_Tint", Objective.Tint);
+            }
+            cb.DrawProcedural(Matrix4x4.identity, lens, 1, MeshTopology.Triangles, 6 * (3 + arms + returns), 1, props);
             cb.ReleaseTemporaryRT(sensor);
             if (masked) cb.ReleaseTemporaryRT(cloudMask);
         }

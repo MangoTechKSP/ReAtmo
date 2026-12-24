@@ -9,10 +9,21 @@ namespace ReAtmo
     internal sealed class EngineWind
     {
         readonly List<ModuleEngines> engines=new List<ModuleEngines>();
-        readonly Part[] sources=new Part[48];
-        public readonly ExhaustJet[] Jets=new ExhaustJet[48];
-        public readonly int[] PortIds = new int[48];
-        public readonly byte[] Fuels = new byte[48];
+        internal const int Capacity = 48;
+        internal enum PlumeFuel : byte { Liquid, Solid, Jet, Hydrogen, Methane, Ion }
+        internal struct PlumePort
+        {
+            public Transform Transform;
+            public float Thrust;
+            public PlumeFuel Fuel;
+        }
+        // Separate from the smoke/contrail classification and from the
+        // thrust-weighted centre used by surface effects.
+        internal readonly PlumePort[] Plumes = new PlumePort[Capacity];
+        readonly Part[] sources=new Part[Capacity];
+        public readonly ExhaustJet[] Jets=new ExhaustJet[Capacity];
+        public readonly int[] PortIds = new int[Capacity];
+        public readonly byte[] Fuels = new byte[Capacity];
         public int Count {get; private set;}
         public Vessel Owner {get; private set;}
         public Vector3 Nozzle, Direction, Up;
@@ -25,6 +36,7 @@ namespace ReAtmo
         {
             engines.Clear();
             System.Array.Clear(sources,0,Count);
+            System.Array.Clear(Plumes,0,Count);
             Count=partCount=0;
             Owner=null;
             Thrust=0;
@@ -84,12 +96,18 @@ namespace ReAtmo
                 var ports=engine.thrustTransforms;
                 var weights=engine.thrustTransformMultipliers;
                 byte fuel = 0;
+                PlumeFuel plume = PlumeFuel.Liquid;
                 if (engine.propellants != null)
                     foreach (var propellant in engine.propellants)
                     {
                         if (propellant.name == "IntakeAir") fuel = 2;
                         else if (fuel == 0 && propellant.name == "SolidFuel") fuel = 1;
+                        else if (propellant.name == "LqdHydrogen") plume = PlumeFuel.Hydrogen;
+                        else if (propellant.name == "LqdMethane") plume = PlumeFuel.Methane;
+                        else if (propellant.name == "XenonGas") plume = PlumeFuel.Ion;
                     }
+                if (fuel == 1) plume = PlumeFuel.Solid;
+                if (fuel == 2) plume = PlumeFuel.Jet;
                 bool needsTrailKey = fuel != 0;
                 int trailKey = 0;
                 for(int i=0;i<ports.Count;i++)
@@ -117,10 +135,15 @@ namespace ReAtmo
                     // Only solid and air-breathing exhaust produce tracked trails.
                     PortIds[Count] = fuel != 0 ? trailKey ^ port.GetInstanceID() : 0;
                     Fuels[Count] = fuel;
+                    Plumes[Count] = new PlumePort { Transform = port, Thrust = w, Fuel = plume };
                     Jets[Count++]=new ExhaustJet(origin,axis,w,density,Up,h);
                 }
             }
-            if(old>Count) System.Array.Clear(sources,Count,old-Count);
+            if (old > Count)
+            {
+                System.Array.Clear(sources, Count, old - Count);
+                System.Array.Clear(Plumes, Count, old - Count);
+            }
             if(Thrust>0) Nozzle/=Thrust;
             Direction=Direction.sqrMagnitude>0.001f ? Direction.normalized : -vessel.ReferenceTransform.up;
         }

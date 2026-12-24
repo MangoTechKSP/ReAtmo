@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.3.62
+
+- Trace eight internal reflections through a six-surface lens once, tint them with wavelength-dependent coating reflectance and rasterize narrow strips for the sensor streak and diffraction spikes.
+- Add independent exterior lamp and grouped nozzle flares for the active vessel. Follow actual light cones, fuel class, thrust and gimbals. Reject detached or submerged emitters and bound work by the selected quality.
+- Limit flat and volumetric cloud masking to the source distance. Balance disc depth samples and add HDR controls for terrain, parts, partial eclipse and finite cloud paths.
+
 ## 1.3.61
 
 - Add independent supersonic bow refraction, blast wave refraction and cloud pressure response switches. Clip the screen sampling to visible bounds and respect opaque depth, foreground cloud transmission and split cameras.

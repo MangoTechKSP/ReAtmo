@@ -12,6 +12,7 @@ Shader "ReAtmo/Optics/Lens"
 
         float4 _RL_Source, _RL_Ray, _RL_Transmission, _RL_Emission;
         float4 _RL_Lens, _RL_Diffraction, _RL_Internal, _RL_SensorBloom;
+        float4 _RL_Image[8], _RL_Tint[8];
         float _RL_DistanceKm;
         sampler2D _RL_Sensor, _RL_CloudMask;
 
@@ -52,9 +53,12 @@ Shader "ReAtmo/Optics/Lens"
             int taps = min(16, (int)_RL_Transmission.x);
             UNITY_LOOP for (int k = 0; k < taps; k++)
             {
-                // Concentric rings distribute the depth probes over the resolved emitter.
-                float ring = k == 0 ? 0 : (k < 7 ? 0.47 : 0.91);
-                float phase = k < 7 ? k * 1.0471976 : (k - 6.5) * 0.6981317;
+                // Opposite samples at equal-area radii. Every even budget
+                // bisects a straight edge through the centre symmetrically.
+                int pair = (k - (taps & 1)) / 2;
+                bool centre = (taps & 1) != 0 && k == 0;
+                float ring = centre ? 0 : sqrt((pair * 2.0 + 1.0 + (taps & 1)) / taps);
+                float phase = pair * 2.3999632 + ((k & 1) != 0 ? 3.14159265 : 0);
                 float2 delta = float2(cos(phase), sin(phase)) * (ring * _RL_Source.z);
                 float2 uv = 0.5 + _RL_Source.xy * 0.5 + delta / float2(_RL_Source.w, 1);
                 if (any(uv < 0) || any(uv > 1)) continue;
@@ -64,7 +68,7 @@ Shader "ReAtmo/Optics/Lens"
                 count++;
             }
             float clouds = _RL_Transmission.z > 0.5 ? tex2D(_RL_CloudMask, float2(0.5,0.5)).r : 1;
-            float visibleFraction = count > 0 ? visible / count : 1;
+            float visibleFraction = count > 0 ? visible / count : (taps > 0 && _RL_Ray.w > 0 ? 0 : 1);
             return float4(_RL_Emission.rgb * PathTransmission() * visibleFraction * clouds * _RL_Transmission.w, 1);
         }
 
@@ -85,42 +89,55 @@ Shader "ReAtmo/Optics/Lens"
             float2 corner = float2((v == 1 || v == 2 || v == 4) ? 1 : -1,
                                    (v == 2 || v == 4 || v == 5) ? 1 : -1);
             float2 center = _RL_Source.xy;
-            float2 extent;
-            float gain = 1;
+            float2 extent = 0;
+            float3 gain = 1;
+            float2 axis = float2(1, 0);
+            uint arms = (uint)_RL_Diffraction.x;
             if (element == 0)
             {
                 extent = max(4 * _RL_Source.z, 0.14 * _RL_Lens.x);
             }
             else if (element == 1)
             {
-                extent = max(_RL_Source.z * 2, _RL_Diffraction.z);
-                gain = _RL_Diffraction.x > 0 ? _RL_Diffraction.y : 0;
+                extent = max(0.01, _RL_Internal.w * 0.72) * 1.18;
+                gain = _RL_Internal.z;
             }
             else if (element == 2)
             {
-                extent = float2(max(_RL_SensorBloom.y, _RL_Internal.w), max(_RL_Internal.w, _RL_Source.z * 2));
-                gain = max(_RL_SensorBloom.x, _RL_Internal.z);
+                extent = float2(_RL_SensorBloom.y, max(0.0007, _RL_Source.z * 0.35) * 8);
+                gain = _RL_SensorBloom.x;
+            }
+            else if (element < 3 + arms)
+            {
+                // One thin, oriented rectangle per ray. At the source the
+                // angular sectors meet without adding their cores together.
+                float angle = _RL_Diffraction.w + (element - 3) * (6.2831853 / max(1.0, _RL_Diffraction.x));
+                sincos(angle, axis.y, axis.x);
+                extent = float2(_RL_Diffraction.z, max(0.00018, 0.085 * _RL_Source.z) * 9);
+                corner.x = corner.x * 0.5 + 0.5;
+                gain = _RL_Diffraction.y;
+                element = 3;
             }
             else
             {
-                // Consecutive pairs of optical surfaces form secondary virtual
-                // images. Their conjugate planes cross the optical axis.
-                float index = (float)(element - 3);
-                float glassA = index * 0.16 + 0.38;
-                float glassB = 1.25 + 0.29 * floor(index * 0.5);
-                float magnification = 1 - 2 * glassA * glassB;
-                center *= magnification;
-                extent = _RL_Internal.x * (0.014 + 0.028 * abs(magnification));
-                gain = _RL_Internal.y * 0.025 / (1 + 0.48 * index);
+                uint index = min(element - 3 - arms, 7u);
+                float3 path = _RL_Image[index].xyz;
+                center *= path.x;
+                float disc = path.x * _RL_Source.z;
+                float radius2 = path.y * path.y + disc * disc;
+                extent = _RL_Internal.x * sqrt(radius2);
+                gain = _RL_Internal.y * path.z * _RL_Tint[index].xyz * (path.y * path.y / radius2);
+                element = 4;
             }
             extent = max(extent, 0.001);
-            float2 p = center + 2 * corner * extent / float2(_RL_Source.w, 1);
-            float3 light = tex2Dlod(_RL_Sensor, float4(0.5,0.5,0,0)).rgb;
-            if (gain <= 0 || max(light.r,max(light.g,light.b)) < 0.00002) p = 3;
+            float2 offset = corner * extent;
+            float2 p = center + 2 * (axis * offset.x + float2(-axis.y,axis.x) * offset.y) / float2(_RL_Source.w, 1);
+            float3 light = tex2Dlod(_RL_Sensor, float4(0.5,0.5,0,0)).rgb * gain;
+            if (max(light.r,max(light.g,light.b)) < 0.00002) p = 3;
             p.y *= _ProjectionParams.x * _RA_Flip.x;
             o.position = float4(p, 0, 1);
             o.lensOffset = corner * extent;
-            o.lighting = light * gain;
+            o.lighting = light;
             o.optics = float4(extent, _RL_Source.z, _RL_SensorBloom.z);
             o.element = element;
             return o;
@@ -143,32 +160,31 @@ Shader "ReAtmo/Optics/Lens"
             }
             else if (i.element == 1)
             {
-                float angle = atan2(i.lensOffset.y, i.lensOffset.x) - _RL_Diffraction.w;
-                float folding = abs(sin(angle * _RL_Diffraction.x * 0.5));
-                float perpendicular = r * folding / max(_RL_Diffraction.x * 0.5, 1);
-                float decay = 1 - smoothstep(0, max(_RL_Diffraction.z, 0.001), r);
-                response = exp(-perpendicular / max(0.00018, 0.085 * i.optics.z)) * decay * decay *
-                    0.18 / (1 + r / max(2 * i.optics.z, 0.008));
+                float radius = max(_RL_Internal.w * 0.72, 0.01);
+                response = 0.010 * exp(-abs(r / radius - float3(1.012,1.0,0.987)) * 62);
             }
             else if (i.element == 2)
             {
-                float radius = max(_RL_Internal.w * 0.72, 0.01);
-                float3 chromatic = exp(-abs(r / radius - float3(1.012,1.0,0.987)) * 62);
                 float strip = exp(-abs(i.lensOffset.y) / max(0.0007, i.optics.z * 0.35));
-                strip *= 1 - smoothstep(0, max(0.001, _RL_SensorBloom.y), abs(i.lensOffset.x));
-                float normalization = max(_RL_SensorBloom.x, _RL_Internal.z);
-                response = (0.010 * _RL_Internal.z * chromatic + 0.055 * _RL_SensorBloom.x * strip) / max(0.001, normalization);
+                response = 0.055 * strip * (1 - smoothstep(0, i.optics.x, abs(i.lensOffset.x)));
+            }
+            else if (i.element == 3)
+            {
+                float along = i.lensOffset.x, across = abs(i.lensOffset.y);
+                if (along < r * cos(3.14159265 / max(1.0, _RL_Diffraction.x))) return 0;
+                float decay = 1 - smoothstep(0, i.optics.x, r);
+                response = exp(-across / max(0.00018, 0.085 * i.optics.z)) * decay * decay *
+                    0.18 / (1 + r / max(2 * i.optics.z, 0.008));
             }
             else
             {
                 float blades = max(3, _RL_Lens.w);
                 float period = 6.2831853 / blades;
-                float localAngle = (frac((atan2(i.lensOffset.y,i.lensOffset.x) + 0.13) / period + 0.5) - 0.5) * period;
+                float localAngle = (frac((atan2(i.lensOffset.y,i.lensOffset.x) - _RL_Diffraction.w) / period + 0.5) - 0.5) * period;
                 float iris = _RL_Lens.w >= 3 ? cos(localAngle) / cos(3.14159265 / blades) : 1;
                 float p = r * iris / max(0.001,i.optics.x);
                 float disk = (1 - smoothstep(0.76, 1.0, p)) * (0.36 + 0.64 * p * p);
-                float coating = frac((float)i.element * 0.618034);
-                response = disk * lerp(float3(0.95,0.43,0.24), float3(0.26,0.71,1.0), coating);
+                response = disk;
             }
             float3 color = response * i.lighting * i.optics.w;
             if (_RL_Emission.w > 0.5) color = sqrt(max(color, 0)) * 0.55;

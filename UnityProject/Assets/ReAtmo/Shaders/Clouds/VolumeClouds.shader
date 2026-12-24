@@ -741,6 +741,7 @@ Shader "ReAtmo/Clouds/Volume"
             #pragma vertex FullscreenVert
             #pragma fragment FragOcclusion
 
+            float _RS_RangeKm;
             float4 _RS_Dir;
 
             float4 FragOcclusion(FullscreenVaryings i) : SV_Target
@@ -759,7 +760,7 @@ Shader "ReAtmo/Clouds/Volume"
                 float3 up = cross(right, sd);
                 float2 j = (i.positionCS.xy * 0.5 - 0.5) * 2.4;
                 float3 dir = normalize(sd + (right * j.x + up * j.y) * _RS_Dir.w);
-                if (BehindBody(dir)) return 0.0;
+                if (_RS_RangeKm <= 0 && BehindBody(dir)) return 0.0;
 
                 float rb = _RV_Shell.x, rt = _RV_Shell.y;
                 float t0, t1, b0, b1;
@@ -777,7 +778,15 @@ Shader "ReAtmo/Clouds/Volume"
                     endA = min(endA, g0);
                     endB = min(endB, g0);
                 }
-                float span = max(endA - startA, 0.0) + max(endB - startB, 0.0);
+                if (_RS_RangeKm > 0)
+                {
+                    endA = min(endA, _RS_RangeKm);
+                    endB = min(endB, _RS_RangeKm);
+                }
+                // Both disjoint shell intervals must be nonnegative, including
+                // when the ray ends before the first entry.
+                float spanA = max(endA - startA, 0.0);
+                float span = spanA + max(endB - startB, 0.0);
                 if (span <= 0.0) return 1.0;
 
                 float3x3 toLayer = (float3x3)_RV_WorldToLayer;
@@ -789,7 +798,7 @@ Shader "ReAtmo/Clouds/Volume"
                 UNITY_LOOP for (int k = 0; k < taps; k++)
                 {
                     float along = (k + 0.5) * dt;
-                    float t = along < endA - startA ? startA + along : startB + (along - (endA - startA));
+                    float t = along < spanA ? startA + along : startB + (along - spanA);
                     float3 q = originL + dirL * t;
                     float footprint = t * max(_RS_Dir.w, _RA_March.z);
                     depth += Density(q, length(q), footprint, float2(1, 0), false, footprint) * dt;

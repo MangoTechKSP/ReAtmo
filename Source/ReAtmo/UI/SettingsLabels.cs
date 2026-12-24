@@ -340,6 +340,8 @@ namespace ReAtmo.UI
                 "Windfeld", "Champ de vent", "Campo de viento", "Campo de vento", "Campo di vento"),
             ["set_sunflare_exhaustFlare"] = Text("Engine lens flare", "发动机尾焰镜头光晕", "引擎尾焰鏡頭光暈", "Блики от выхлопа двигателей", "エンジン排気のレンズフレア",
                 "Linsenreflexe durch Triebwerksabgase", "Reflets d’objectif dus aux gaz d’échappement", "Destello de lente de los motores", "Reflexo de lente dos motores", "Riflesso nell’obiettivo dei motori"),
+            ["set_sunflare_lightFlare"] = Text("Vessel light lens flare", "飞船外灯镜头光晕", "太空船外燈鏡頭光暈", "Блики от внешних огней аппарата", "機体外部ライトのレンズフレア",
+                "Linsenreflexe der Außenbeleuchtung", "Reflets d’objectif des feux extérieurs", "Destellos de lente de las luces exteriores", "Reflexos de lente das luzes externas", "Riflessi nell’obiettivo delle luci esterne"),
             ["opt_aero_low"] = Text("Stock", "原版气动", "原版空氣動力", "Стандартная модель", "標準",
                 "Standard", "Modèle d’origine", "Modelo original", "Modelo original", "Modello originale"),
             ["opt_aero_grid"] = Text("Projected grid", "部件点阵", "零件點陣", "Проекционная сетка", "投影グリッド",
