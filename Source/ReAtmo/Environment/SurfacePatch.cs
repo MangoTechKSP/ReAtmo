@@ -10,7 +10,7 @@ namespace ReAtmo
         Texture2D map;
         ShallowWater fluid;
         Color32[] colors;
-        double lastStep,lastActive;
+        double lastStep,lastActive,lastUpdate;
         Vector2 travel;
         Vessel vessel;
 
@@ -48,8 +48,11 @@ namespace ReAtmo
             var velocity=new Vector2(Vector3.Dot(v,x),Vector3.Dot(v,y));
             float cell=fluid.Cell;
             double tick=fluid.StepSeconds;
-            if(fresh || dt+1e-6>=tick || dt<0)
+            // A hitch may leave more than eight ticks outstanding. Never let
+            // the second camera or a paused redraw consume another batch.
+            if(fresh || (pv.Time!=lastUpdate && (dt+1e-6>=tick || dt<0)))
             {
+                lastUpdate=pv.Time;
                 // Bound work on a hitch or warp. Never stretch the solver dt.
                 if(dt>=0.25 || dt<0)
                 {

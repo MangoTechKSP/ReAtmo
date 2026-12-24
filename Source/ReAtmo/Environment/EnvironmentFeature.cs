@@ -47,7 +47,7 @@ namespace ReAtmo
         float strikeStrength;
         double last;
         Vector2 swell,chop,travel,shortTravel;
-        Vector3d lastPosition;
+        Vector3d lastPosition,lastWakePosition;
         double surfaceX,surfaceY;
         bool seaReady;
         readonly Vector4[] swellWave=new Vector4[WindSwell.Count];
@@ -177,9 +177,16 @@ namespace ReAtmo
             else if(!wetGrip.Value || !weather.Value || !ReAtmoScene.LocalPassActive) wheels.ReleaseGrip();
             if(!run || previousMode!=mode.Value || !FlightGlobals.ready) ReleaseFlight();
             if(!run || (!terrain.Value && !cloudClearance.Value && !(haze.Value && basinFog.Value) && owner?.ocean!=true && !(weather.Value && snowCover.Value))) patch.Clear();
-            if(!run || !ReAtmoScene.LocalPassActive || !ripples.Value) surface.Clear();
-            audio.Trim(run && ReAtmoScene.LocalPassActive && weather.Value && sound.Value);
-            if(!run || !ReAtmoScene.LocalPassActive)
+            // A paused map round trip must not reset drift, FFT foam or the
+            // local solver. Retain only this flight's still-live water state.
+            bool local=ReAtmoScene.LocalPassActive;
+            double age=!local && run && seaReady && HighLogic.LoadedSceneIsFlight && FlightGlobals.ready &&
+                floating!=null && floating==FlightGlobals.ActiveVessel && owner==FlightGlobals.currentMainBody
+                ? Planetarium.GetUniversalTime()-last : double.PositiveInfinity;
+            bool hold=age>=0 && age<12; // longest WaterTrail packet lifetime
+            if(!run || !ripples.Value || (!local && (!hold || age>=0.25))) surface.Clear();
+            audio.Trim(run && local && weather.Value && sound.Value);
+            if(!run || (!local && !hold))
             {
                 if(seaReady) PlanetPasses.ReleaseWater();
                 seaReady=false;
@@ -266,7 +273,7 @@ namespace ReAtmo
                 float humidity = Mathf.Clamp(0.71f + 0.16f * front + 0.12f * wave + 0.17f * jetBand, 0.18f, 1.26f);
                 flightTrails.Record(craft, engines, rotation, drift, humidity, trailTime, smoke, contrails.Value);
             }
-            if(waveForce.Value && seaReady && Time.frameCount-waveFrame<=1 &&
+            if(waveForce.Value && seaReady && ReAtmoScene.LocalPassActive && Time.frameCount-waveFrame<=1 &&
                craft!=null && craft==floating && craft.Splashed && !craft.packed && craft.loaded &&
                !craft.isEVA && TimeWarp.CurrentRate<=1.01f)
             {
@@ -776,6 +783,12 @@ namespace ReAtmo
                 wake.Fill(pv,craft,camera,flow,engines);
             }
             else wake.Clear();
+            // Scaled map coordinates cannot advance the suspended local ocean.
+            if(pv.UnitsToKm>0.001f && seaReady)
+            {
+                UpdateLens(pv,renderCamera,0,0,false);
+                return;
+            }
             if(!localEffects && !drawOcean)
             {
                 if(seaReady) PlanetPasses.ReleaseWater();
@@ -802,7 +815,8 @@ namespace ReAtmo
                 return;
             }
             if(owner!=body) { owner=body; seaReady=false; last=pv.Time; surface.Clear(); waterTrail.Clear(); }
-            float elapsed=Mathf.Clamp((float)(pv.Time-last),0,20);
+            double elapsedTime=pv.Time-last;
+            float elapsed=Mathf.Clamp((float)elapsedTime,0,20);
             last=pv.Time;
             float clock=(float)(pv.Time%4096.0);
             Vector3 pole=inv.MultiplyVector(Vector3.up);
@@ -812,6 +826,19 @@ namespace ReAtmo
             Vector3d planet=body.position;
             Vector3d pos=QuaternionD.Inverse(body.scaledBody!=null ? body.scaledBody.transform.rotation : body.transform.rotation)*
                 ((Vector3d)camera-planet);
+            // A solver grid follows one vessel. Detect jumps in the body
+            // frame so a camera move or floating-origin shift keeps the wake.
+            if(drawOcean)
+            {
+                Vector3d wakePosition=pos+(Vector3d)pv.WorldToBody.MultiplyVector(offset)*1000;
+                if(craft!=floating || elapsedTime<0 || elapsedTime>=12 ||
+                    (craft!=null && (wakePosition-lastWakePosition).sqrMagnitude>=1000000))
+                {
+                    surface.Clear();
+                    waterTrail.Clear();
+                }
+                lastWakePosition=wakePosition;
+            }
             // Wrap in metres before conversion to float, even at RSS scale.
             // Integrate tangent displacement in double precision. The world
             // origin can jump and the Body rotates during time warp.
