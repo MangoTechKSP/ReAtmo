@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.3.93
+
+- Survey the central 10 km first when starting near mountains or switching bodies. Use those 64 measured heights for cloud clearance while the 30 km patch finishes, with the same total terrain query budget.
+
 ## 1.3.92
 
 - Refresh terrain lighting and wind separately. Gusts no longer rebuild the solar horizon or re-upload unchanged basin fog, and sun motion preserves the existing cloud ascent signal.
