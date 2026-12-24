@@ -1,0 +1,109 @@
+using System;
+using UnityEngine;
+using ReAtmo.RenderCore;
+
+// Offline regression. Compile this file together with TerrainPatch.cs against
+// UnityEngine.CoreModule.dll. The synthetic body uses a fixed identity frame.
+namespace ReAtmo.RenderCore
+{
+    sealed class PlanetView
+    {
+        public Vector3 CameraPosKm, SunDir;
+        public float RadiusKm;
+        public Matrix4x4 WorldToBody = Matrix4x4.identity;
+        public bool TerrainShadows;
+        public Texture2D Terrain, FogTerrain;
+        public Vector4 TerrainEast, TerrainNorth, TerrainRelief;
+    }
+}
+
+namespace ReAtmo
+{
+    struct Matrix4x4
+    {
+        public static Matrix4x4 identity => default(Matrix4x4);
+        public Matrix4x4 transpose => this;
+        public Vector3 MultiplyVector(Vector3 p) => p;
+    }
+    static class Time { public static int frameCount; public static float realtimeSinceStartup; }
+    static class Object { public static void Destroy(Texture2D t) {} }
+    sealed class Texture2D
+    {
+        public FilterMode filterMode;
+        public TextureWrapMode wrapMode;
+        public int uploads;
+        public Color32[] pixels;
+        public Texture2D(int w, int h, TextureFormat format, bool mip, bool linear) {}
+        public void SetPixels32(Color32[] data) { pixels = (Color32[])data.Clone(); }
+        public void Apply(bool mip, bool discard) { uploads++; }
+    }
+    struct Vector3d
+    {
+        public Vector3 p;
+        public static explicit operator Vector3d(Vector3 p) => new Vector3d { p=p };
+        public static Vector3d operator *(Vector3d p, float scale) => (Vector3d)(p.p*scale);
+        public static Vector3d operator +(Vector3d a, Vector3d b) => (Vector3d)(a.p+b.p);
+    }
+    sealed class CelestialBody
+    {
+        public object pqsController = new object();
+        public Vector3d position = default(Vector3d);
+        public int samples;
+        public double GetLatitude(Vector3d p) => p.p.y;
+        public double GetLongitude(Vector3d p) => p.p.x;
+        public double TerrainAltitude(double y, double x, bool ocean)
+        {
+            samples++;
+            return x < -10000 ? -140 : Math.Abs(x) > 3200 ? 6900 : 4200;
+        }
+    }
+    static class Program
+    {
+        static void Main()
+        {
+            foreach (float radius in new[] { 600f, 6371f })
+            {
+                var patch = new TerrainPatch();
+                var body = new CelestialBody();
+                var pv = new PlanetView { RadiusKm=radius, CameraPosKm=Vector3.forward*(radius+5) };
+                Action<bool, Vector3, float> Tick = (shadows, sun, seconds) =>
+                {
+                    Time.frameCount++;
+                    Time.realtimeSinceStartup+=seconds;
+                    pv.TerrainShadows=shadows;
+                    pv.SunDir=sun;
+                    pv.Terrain=pv.FogTerrain=null;
+                    patch.Sample(pv,body,-sun);
+                    patch.BindFog(pv);
+                };
+                for(int i=0;i<600 && pv.Terrain==null;i++) Tick(false,Vector3.right,0.02f);
+                if(body.samples!=576 || pv.FogTerrain==null || pv.TerrainRelief.z<4.1f ||
+                   pv.FogTerrain.pixels[12*24+12].b>=128 || pv.Terrain.pixels[0].a==0)
+                    throw new Exception("Missing relief, shelter or seabed");
+                for(int i=0;i<20;i++) Tick(false,i%2==0 ? Vector3.left : Vector3.right,1.05f);
+                Console.WriteLine("Radius {0} km, PQS {1}, terrain/fog uploads {2}/{3}",
+                    radius,body.samples,pv.Terrain.uploads,pv.FogTerrain.uploads);
+                if(pv.Terrain.uploads!=1 || pv.FogTerrain.uploads!=1 || body.samples!=576)
+                    throw new Exception("Unused directional updates");
+                Tick(true,Vector3.right,0.01f);
+                if(pv.Terrain.uploads!=2 || pv.Terrain.pixels[12*24+12].g<200 || !pv.TerrainShadows)
+                    throw new Exception("Missing ridge after enabling shadows");
+                Tick(false,Vector3.forward,0.01f);
+                Tick(true,Vector3.forward,0.01f);
+                if(pv.Terrain.uploads!=3 || pv.Terrain.pixels[12*24+12].g!=0 || body.samples!=576)
+                    throw new Exception("Stale ridge after quick toggle");
+                // Five columns shift while static data is still needed. The old
+                // page must remain usable for fog but cannot cast stale shadows.
+                pv.CameraPosKm+=Vector3.right*6.25f;
+                Tick(false,Vector3.right,0.01f);
+                Tick(true,Vector3.right,0.01f);
+                if(pv.FogTerrain==null || pv.TerrainShadows)
+                    throw new Exception("Invalid pending-patch binding");
+                for(int i=0;i<150 && !pv.TerrainShadows;i++) Tick(true,Vector3.right,0.01f);
+                if(!pv.TerrainShadows || body.samples!=576+120 || pv.Terrain.uploads!=4)
+                    throw new Exception("Lost sliding cache or failed to refresh shadows");
+                patch.Clear();
+            }
+        }
+    }
+}

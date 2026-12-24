@@ -464,7 +464,7 @@ Shader "ReAtmo/Clouds/Volume"
                         pressureChange=max(pressureChange,abs(fraction.x)+fraction.y);
                     }
                     float terrainLight=1;
-                    UNITY_BRANCH if (_RV_East.w > 0 && _RV_TerrainShadows>0)
+                    UNITY_BRANCH if ((_RV_East.w > 0 && _RV_TerrainShadows>0) || r < _RV_Offset.w)
                     {
                         float2 uv = TerrainUV(relative);
                         float edge=TerrainEdge(uv);
@@ -472,13 +472,16 @@ Shader "ReAtmo/Clouds/Volume"
                         {
                             float4 ridge = tex2Dlod(_RV_Terrain, float4(uv,0,0));
                             float blend = 1.0 - smoothstep(0.39,0.50,edge);
-                            float agl=r-_RA_Radii.x-GroundHeight(ridge.r);
-                            float lee=_RV_Relief.x>0 ? saturate((ridge.b*255-128)/127)*0.63 : ridge.b;
-                            float margin=0.035+_RV_Relief.x*(0.5/255);
-                            density *= lerp(1.0,(1-lee)*smoothstep(margin,margin+0.18,agl),blend);
+                            float cover = r < _RV_Offset.w ? CloudClearance(r, ridge.r) : 1.0;
+                            if (_RV_TerrainShadows > 0)
+                            {
+                                float lee=_RV_Relief.x>0 ? saturate((ridge.b*255-128)/127)*0.63 : ridge.b;
+                                cover *= 1-lee;
+                                terrainLight=1-(1-smoothstep(0.4,0.5,edge))*
+                                    smoothstep(0.025,0.22,GroundHeight(ridge.g)-(r-_RA_Radii.x));
+                            }
+                            density *= lerp(1.0,cover,blend);
                             if(density<=0) continue;
-                            terrainLight=1-(1-smoothstep(0.4,0.5,edge))*
-                                smoothstep(0.025,0.22,GroundHeight(ridge.g)-(r-_RA_Radii.x));
                         }
                     }
                     // Towards the sun: how much cloud the light had to cross to get here.
@@ -729,7 +732,11 @@ Shader "ReAtmo/Clouds/Volume"
                 UNITY_LOOP for (int k = 0; k < taps; k++)
                 {
                     float3 q = start + sun * ((k + 0.5) * dt);
-                    depth += Density(q, length(q), SolarSpan() / 400.0, float2(1, 0), false, 0.0) * dt;
+                    float radiusHere = length(q);
+                    float d = Density(q, radiusHere, SolarSpan() / 400.0, float2(1, 0), false, 0.0);
+                    UNITY_BRANCH if (d > 0 && radiusHere < _RV_Offset.w)
+                        d *= ClearTerrainLightPath(p - _RA_CamPos.xyz + _RA_SunDir.xyz * (entry + (k + 0.5) * dt), radiusHere);
+                    depth += d * dt;
                     if (depth * _RV_Shell.w > 6.0) break;
                 }
                 return exp(-depth * _RV_Shell.w);
@@ -805,7 +812,11 @@ Shader "ReAtmo/Clouds/Volume"
                     float t = along < spanA ? startA + along : startB + (along - spanA);
                     float3 q = originL + dirL * t;
                     float footprint = t * max(_RS_Dir.w, _RA_March.z);
-                    depth += Density(q, length(q), footprint, float2(1, 0), false, footprint) * dt;
+                    float radiusHere = length(q);
+                    float d = Density(q, radiusHere, footprint, float2(1, 0), false, footprint);
+                    UNITY_BRANCH if (d > 0 && radiusHere < _RV_Offset.w)
+                        d *= ClearTerrainLightPath(dir * t, radiusHere);
+                    depth += d * dt;
                     if (depth * _RV_Shell.w > 6.0) break;
                 }
                 float through = lerp(1.0, exp(-depth * _RV_Shell.w), _RV_Weight);

@@ -90,6 +90,7 @@ namespace ReAtmo.EditorTools
                     if (only == "detail") CryogenicViews();
                 }
                 else if (only == "cloud-pressure") CloudPressureViews();
+                else if (only == "cloud-clearance") CloudClearanceViews();
                 else if (only == "basin") BasinViews();
                 else if (only == "fogbow")
                 {
@@ -3758,6 +3759,103 @@ namespace ReAtmo.EditorTools
             {
                 deck.Release();
                 drawFlare=saved;
+            }
+        }
+
+        private static void CloudClearanceViews()
+        {
+            var cam = NewCamera(0.2f, 300000f);
+            cam.fieldOfView = 46;
+            cam.transform.rotation = Quaternion.Euler(90, 0, 0);
+            cam.transform.position = Vector3.up * 8000;
+            var terrain = new Texture2D(24,24,TextureFormat.RGBA32,false,true)
+                { filterMode=FilterMode.Bilinear, wrapMode=TextureWrapMode.Clamp };
+            var light = new RenderTexture(SequenceWidth/2,SequenceHeight/2,0,RenderTextureFormat.ARGBHalf,RenderTextureReadWrite.Linear);
+            var layer = new VolumeCloudLayer
+            {
+                Name="Local deck", BottomKm=1.5f, ThicknessKm=3.5f, Density=5.5f, Shafts=0.65f,
+                ShapeSizeKm=4.2f, DetailSizeKm=0.36f,
+                Flat=new FlatCloudLayer { AltitudeKm=3.25f, ThicknessKm=3.5f, Coverage=0.98f,
+                    WeatherTypes=true, Seed=9.4f, Evolution=0.39f, BaseFrequency=4.3f, Tint=Color.white }
+            };
+            bool flare=drawFlare;
+            drawFlare=false;
+            try
+            {
+                if (!light.Create()) throw new Exception("Cloud clearance MRT");
+                testBeforeAir=cb=>cb.CopyTexture(new RenderTargetIdentifier(ShaderIds.VolBuffer0),new RenderTargetIdentifier(light));
+                foreach (bool earth in new[]{false,true})
+                {
+                    if (earth)
+                    {
+                        luts.Release();
+                        medium=new AtmosphereMedium
+                        {
+                            GroundRadius=6371, Height=125, RayleighScaleHeight=8, MieScaleHeight=1.2f,
+                            RayleighScattering=new Vector3(.0464f,.1085f,.2648f)/8f,
+                            MieScattering=Vector3.one*.013f/1.2f, MieExtinction=Vector3.one*.015f/1.2f,
+                            Absorption=new Vector3(.00975f,.0282f,.0013f)/15, AbsorptionCenter=25, AbsorptionHalfWidth=15
+                        };
+                        luts=new AtmosphereLuts();
+                        luts.Build(lutMaterial,medium);
+                    }
+                    var view=new PlanetView
+                    {
+                        Name=earth?"Earth":"Kerbin", RadiusKm=medium.GroundRadius, Medium=medium, Luts=luts,
+                        UnitsToKm=.001f, ApplyBackground=true, Time=740, SunDir=new Vector3(.16f,.98f,.08f).normalized,
+                        CameraPosKm=Vector3.up*(medium.GroundRadius+8), Terrain=terrain,
+                        TerrainEast=new Vector4(1f/30,0,0,.5f), TerrainNorth=new Vector4(0,0,1f/30,.5f),
+                        TerrainRelief=new Vector4(6.9f,0,0,0)
+                    };
+                    layer.Flat.ShellRadiusM=(view.RadiusKm+3.25f)*1000;
+                    view.Volumes.Add(layer);
+                    void Survey(bool ridge)
+                    {
+                        for(int y=0;y<24;y++) for(int x=0;x<24;x++)
+                            terrain.SetPixel(x,y,new Color(ridge && x>=12 ? 1 : 0,0,128f/255,0));
+                        terrain.Apply(false,false);
+                    }
+                    byte[] Capture(string name,bool clearance,bool shadows)
+                    {
+                        view.CloudClearance=clearance;
+                        view.TerrainShadows=shadows;
+                        Render("dynamic-clearance-"+view.Name+"-"+name,cam,view);
+                        return ReadCloudDepthBytes(light,TextureFormat.RGBAHalf);
+                    }
+                    Survey(true);
+                    var off=Capture("off",false,false);
+                    var on=Capture("on",true,false);
+                    var both=Capture("both",true,true);
+                    Survey(false);
+                    view.TerrainRelief=new Vector4(.25f,0,0,0);
+                    if(VolumeCloudPass.ClearanceCeiling(view,layer)!=0) throw new Exception("Low terrain did not bypass clearance");
+                    var low=Capture("low",true,false);
+                    int clipped=0, open=0;
+                    for (int k=0;k<off.Length;k+=8)
+                    {
+                        int x=(k/8) % light.width;
+                        ushort a=BitConverter.ToUInt16(off,k+6), b=BitConverter.ToUInt16(on,k+6);
+                        if (a!=BitConverter.ToUInt16(low,k+6) || b!=BitConverter.ToUInt16(both,k+6))
+                            throw new Exception("Directional mode or low terrain changed cloud coverage");
+                        if (x<light.width/4)
+                        {
+                            if (a!=b) throw new Exception("Clouds clipped on valley side");
+                            if (a<0x3bf0) open++;
+                        }
+                        if (x>light.width*3/4 && a<0x3bf0 && b==0x3c00) clipped++;
+                    }
+                    Debug.Log($"[ReAtmoTest] {view.Name} clear mountain pixels={clipped}, retained valley pixels={open}");
+                    if (clipped<200 || open<200) throw new Exception("Clearance fixture lacked a cloud boundary");
+                }
+            }
+            finally
+            {
+                testBeforeAir=null;
+                drawFlare=flare;
+                layer.Release();
+                light.Release();
+                UnityEngine.Object.DestroyImmediate(light);
+                UnityEngine.Object.DestroyImmediate(terrain);
             }
         }
 

@@ -158,7 +158,7 @@ namespace ReAtmo.RenderCore
         public VolumeSettings ShadowSettings;
         public float ShaftStrength;
         public Texture Terrain, FogTerrain;
-        public bool TerrainShadows=true;
+        public bool TerrainShadows=true, CloudClearance=true;
         public Vector4 TerrainEast, TerrainNorth;
         // Height span, floor, highest basin and fog switch. Zero span denotes legacy maps.
         public Vector4 TerrainRelief;

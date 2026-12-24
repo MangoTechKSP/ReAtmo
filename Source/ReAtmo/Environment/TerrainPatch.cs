@@ -13,7 +13,7 @@ namespace ReAtmo
         byte[] depths=new byte[N*N], spareDepths=new byte[N*N];
         readonly int[] missing=new int[N*N];
         int remaining;
-        bool published;
+        bool published, directionalReady;
         Vector3 shownCenter,shownEast,shownNorth,groundCenter,shownGround;
         readonly Color32[] mask=new Color32[N*N];
         CelestialBody owner;
@@ -76,6 +76,9 @@ namespace ReAtmo
         public void Sample(PlanetView pv,CelestialBody body,Vector3 wind)
         {
             if(body.pqsController==null || pv.CameraPosKm.magnitude-pv.RadiusKm>32f) return;
+            // Water, snow and basin fog need static relief even with shadows off.
+            // A pending patch may still bind the previous, unshaded texture.
+            if(!pv.TerrainShadows) directionalReady=false;
             var local=pv.WorldToBody;
             Vector3 pos=local.MultiplyVector(pv.CameraPosKm);
             Vector3 anchor=pos.normalized*pv.RadiusKm;
@@ -109,13 +112,14 @@ namespace ReAtmo
             }
             if(texture==null) texture=new Texture2D(N,N,TextureFormat.RGBA32,false,true)
                 {filterMode=FilterMode.Bilinear,wrapMode=TextureWrapMode.Clamp};
-            if(Time.realtimeSinceStartup>=refresh)
+            if(refresh==0 || (pv.TerrainShadows && (!directionalReady || Time.realtimeSinceStartup>=refresh)))
             {
                 if(refresh==0) PrepareRelief();
                 var sun=local.MultiplyVector(pv.SunDir);
                 var air=local.MultiplyVector(wind).normalized;
-                if(refresh==0 || (sun-oldSun).sqrMagnitude>0.0001f || (air-oldWind).sqrMagnitude>0.005f)
+                if(refresh==0 || !directionalReady || (sun-oldSun).sqrMagnitude>0.0001f || (air-oldWind).sqrMagnitude>0.005f)
                 {
+                    directionalReady=pv.TerrainShadows;
                     oldSun=sun;oldWind=air;
                     Vector2 light=new Vector2(Vector3.Dot(east,sun),Vector3.Dot(north,sun));
                     Vector2 lee=new Vector2(-Vector3.Dot(east,air),-Vector3.Dot(north,air));
@@ -124,8 +128,8 @@ namespace ReAtmo
                     for(int k=0;k<N*N;k++)
                     {
                         float h=heights[k];
-                        float shade=Ridge(k,light,slope,Cell*Cell/(2*pv.RadiusKm));
-                        float barrier=Ridge(k,lee,0.09f);
+                        float shade=directionalReady ? Ridge(k,light,slope,Cell*Cell/(2*pv.RadiusKm)) : 0;
+                        float barrier=directionalReady ? Ridge(k,lee,0.09f) : 0;
                         float deficit=Mathf.Clamp01((barrier-h-0.4f)*0.45f);
                         Color32 value=new Color((h-relief.y)/relief.x,Mathf.Clamp01((shade-relief.y)/relief.x),
                             (128+deficit*127)/255,1);
@@ -149,6 +153,7 @@ namespace ReAtmo
             n.w=0.5f+Vector3.Dot(pos-shownCenter,shownNorth)/Span;
             pv.TerrainEast=e; pv.TerrainNorth=n; pv.Terrain=texture;
             pv.TerrainRelief=relief;
+            pv.TerrainShadows &= directionalReady;
         }
 
         // Only the atmospheric pass needs the shelter channel. Supply a
