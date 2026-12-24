@@ -15,7 +15,7 @@ namespace ReAtmo.RenderCore
         public float Streak = 0.25f, StreakLength = 0.5f, DistanceFalloff = 0.5f;
     }
 
-    public sealed class SunFlareView
+    public sealed partial class SunFlareView
     {
         public SunFlareStyle Style;
         public Vector3 Direction;
@@ -31,16 +31,20 @@ namespace ReAtmo.RenderCore
         // Beyond the shader limit the exact CPU union still controls flux.
         internal readonly Vector4[] Limbs = new Vector4[8];
         internal int LimbCount;
-        public void ResetLimbs() => LimbCount = 0;
+        public void ResetLimbs()
+        {
+            LimbCount = 0;
+            HasCurves = false;
+            overflow?.Clear();
+        }
 
         public void AddLimb(Vector2 tangent, double separation, double radius)
         {
-            if (LimbCount > Limbs.Length || !(radius > 0)) return;
-            if (LimbCount == Limbs.Length) { LimbCount++; return; }
+            if (!(radius > 0)) return;
             double norm = 0.5 / Math.Max(1e-6, radius);
             double slope = -2 * separation * norm;
-            Limbs[LimbCount++] = new Vector4((float)(slope * tangent.x), (float)(slope * tangent.y),
-                (float)((separation - radius) * (separation + radius) * norm), (float)norm);
+            AppendMask(new Vector4((float)(slope * tangent.x), (float)(slope * tangent.y),
+                (float)((separation - radius) * (separation + radius) * norm), (float)norm), Vector4.zero, Vector4.zero);
         }
     }
 
@@ -283,7 +287,16 @@ namespace ReAtmo.RenderCore
             int limbs = resolve && view.EyeDepth <= 0 && view.LimbCount <= view.Limbs.Length ? view.LimbCount : 0;
             props.SetVector("_RL_Disc", new Vector4(limbs, resolve ? 1 : 0,
                 0.5f / (radius * Mathf.Max(1, cam.pixelHeight)), view.EyeDepth <= 0 ? 1 : 0));
-            if (limbs > 0) props.SetVectorArray("_RL_Limbs", view.Limbs);
+            if (limbs > 0)
+            {
+                props.SetVectorArray("_RL_Limbs", view.Limbs);
+                props.SetFloat("_RL_Shaped", view.HasCurves ? 1 : 0);
+                if (view.HasCurves)
+                {
+                    props.SetVectorArray("_RL_Curves", view.Curves);
+                    props.SetVectorArray("_RL_Fronts", view.Fronts);
+                }
+            }
             var tint = view.Style.Color;
             props.SetVector("_RL_Source", new Vector4(ndc.x, ndc.y, radius, cam.aspect));
             props.SetVector("_RL_Ray", new Vector4(view.Direction.x, view.Direction.y, view.Direction.z, view.EyeDepth));

@@ -256,10 +256,27 @@ namespace ReAtmo.Rendering
         private static bool BindScaledShape(PlanetView view, Material material, ScaledMaterial kind)
         {
             if (kind != ScaledMaterial.MirageGasGiant || !material.HasProperty(Oblateness)) return false;
-            float polar = 1f - Mathf.Clamp(material.GetFloat(Oblateness), 0f, 0.25f);
-            var stretch = Matrix4x4.Scale(new Vector3(polar, 1f, polar));
-            view.AtmosphereFrame = view.WorldToBody.transpose * stretch * view.WorldToBody;
+            view.AtmosphereFrame = SpheroidFrame(material, view.WorldToBody);
             return true;
+        }
+
+        private static Matrix4x4 SpheroidFrame(Material material, Matrix4x4 rotation)
+        {
+            float polar = 1f - Mathf.Clamp(material.GetFloat(Oblateness), 0f, 0.25f);
+            if (polar == 1) return Matrix4x4.identity;
+            var stretch = Matrix4x4.Scale(new Vector3(polar, 1f, polar));
+            return rotation.transpose * stretch * rotation;
+        }
+
+        // The local lens can see a gas giant drawn by the scaled camera.
+        // Resolve its current material only for geometrically plausible transits.
+        internal static Matrix4x4 LensFrame(BodyBinding body)
+        {
+            var renderer = body.ScaledRenderer;
+            if (renderer == null) return Matrix4x4.identity;
+            var surface = renderer.sharedMaterial;
+            return surface != null && surface.HasProperty(Oblateness) && ClassifyScaledMaterial(surface) == ScaledMaterial.MirageGasGiant
+                ? SpheroidFrame(surface, BodyRotation(body)) : Matrix4x4.identity;
         }
 
         private static bool UsesMirageScaledSurface(Renderer renderer, Camera cam, ScaledMaterial kind)

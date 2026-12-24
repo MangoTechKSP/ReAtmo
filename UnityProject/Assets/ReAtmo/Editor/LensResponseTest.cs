@@ -178,6 +178,79 @@ namespace ReAtmo.EditorTools
                 double unobscured = Frame("disc-full");
                 float centreLight=Pixel(0,0), offAxis=Pixel(-11,0);
                 Check(centreLight>offAxis && offAxis>Pixel(-21,0),"Missing stellar limb darkening");
+                // Compare the conic against independent ray/spheroid hits,
+                // including tilted axes, grazing views and a second moon.
+                float oldRadius = source.AngularRadius;
+                source.AngularRadius=.085f;
+                var spheroid=Matrix4x4.Scale(new Vector3(.75f,1,.75f));
+                float span=Mathf.Tan(source.AngularRadius);
+                long samples=0;
+                double peakError=0;
+                for(int tilt=0;tilt<4;tilt++)
+                for(int step=-5;step<=5;step++)
+                {
+                    var basis=Matrix4x4.Rotate(Quaternion.AngleAxis(tilt*30,Vector3.forward));
+                    Matrix4x4 transform=basis*spheroid*basis.transpose;
+                    Vector3 body=new Vector3(step*.32f,.12f,16);
+                    source.ResetLimbs();
+                    bool hidden=source.AddSpheroid(body,.72f,transform,Vector3.forward,Vector3.up,source.AngularRadius);
+                    bool moon=tilt==3;
+                    if(moon) source.AddLimb(Vector2.left,.52,.36);
+                    float visible=hidden ? 0 : source.TransitVisibility();
+                    int total=0,blocked=0;
+                    const int n=180;
+                    Vector3 toward=transform.MultiplyVector(body);
+                    for (int j=0;j<n;j++)
+                    for (int k=0;k<n;k++)
+                    {
+                        float x=(2*k+1)/(float)n-1,y=(2*j+1)/(float)n-1;
+                        if (x*x+y*y>1) continue;
+                        total++;
+                        Vector3 ray=transform.MultiplyVector(new Vector3(x*span,y*span,1));
+                        if ((Vector3.Dot(toward,ray)>0 && Vector3.Cross(toward,ray).sqrMagnitude<=.72f*.72f*ray.sqrMagnitude) ||
+                            (moon && (x+.52f)*(x+.52f)+y*y<=.36f*.36f)) blocked++;
+                    }
+                    samples+=total;
+                    peakError=Math.Max(peakError,Math.Abs(visible-(1-blocked/(double)total)));
+                    if (tilt==0 || (tilt==3 && step==0))
+                    {
+                        source.Visibility=visible;
+                        Frame(tilt==0?"oblate-"+(step+5).ToString("00"):"oblate-with-moon");
+                        if(tilt==0 && step==0)
+                            Check(Pixel(28,0)<.001f && Pixel(0,-28)>.04f,"Circular mask on oblate body");
+                    }
+                }
+                Debug.Log("[LensTest] spheroid rays="+samples+" peak area error="+peakError);
+                Check(peakError<.003,"Incorrect projected oblate area");
+                source.ResetLimbs();
+                Check(!source.AddSpheroid(Vector3.back*16,1,spheroid,Vector3.forward,Vector3.up,.05f) &&
+                    !source.HasCurves,"Behind-camera occultation");
+                Check(source.AddSpheroid(Vector3.forward*2,1,spheroid,Vector3.forward,Vector3.up,.05f),
+                    "Missed total oblate eclipse");
+                source.ResetLimbs();
+                source.AddSpheroid(Vector3.down,1,spheroid,Vector3.forward,Vector3.up,.05f);
+                Check(Mathf.Abs(source.TransitVisibility()-.5f)<.004f,"Surface horizon");
+                source.ResetLimbs();
+                float lastHorizon=0;
+                for (int altitude=0;altitude<=24;altitude++)
+                {
+                    source.ResetLimbs();
+                    source.AddSpheroid(0,-70000000.0-altitude,0,70000000,spheroid,Vector3.forward,Vector3.up,.0009);
+                    float current=source.TransitVisibility();
+                    Check(current>=lastHorizon && (altitude!=4 || Math.Abs(current-.676946)<.0001) &&
+                        (altitude!=5 || Math.Abs(current-.697150)<.0001),"Gas giant horizon at "+altitude+" m: "+current);
+                    lastHorizon=current;
+                }
+                source.ResetLimbs();
+                for (int i=0;i<12;i++) source.AddSpheroid(Vector3.forward*16,.72f,spheroid,Vector3.forward,Vector3.up,.085f);
+                float crowded=source.TransitVisibility();
+                source.ResetLimbs();
+                source.AddSpheroid(Vector3.forward*16,.72f,spheroid,Vector3.forward,Vector3.up,.085f);
+                Check(Mathf.Abs(source.TransitVisibility()-crowded)<.00001f,"Duplicate spheroid union");
+                source.ResetLimbs();
+                source.AngularRadius=oldRadius;
+                source.Visibility=1;
+                Check(Math.Abs(Frame("oblate-reset")/unobscured-1)<.0001,"Stale conic");
                 shield.SetActive(true);
                 shield.transform.position=new Vector3(2.5f,0,8);
                 double terrain=Frame("disc-horizon");
