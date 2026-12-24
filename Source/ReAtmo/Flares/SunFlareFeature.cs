@@ -136,11 +136,15 @@ namespace ReAtmo.Flares
                 DepthTaps = Mathf.Max(1, Mathf.RoundToInt(taps.Value * settings.WorkScale)), HdrGain = 1
             };
             CommandBuffer buffer = null;
-            void Submit()
+            bool OnScreen(out Vector2 screen, out float edge)
             {
-                if (emitter.Visibility < 0.0001f ||
-                    !SunFlarePass.Project(camera, emitter.Direction, out Vector2 screen) ||
-                    SunFlarePass.EdgeFade(screen) <= 0) return;
+                bool inFront = SunFlarePass.Project(context.Frame.View, context.Frame.Projection, emitter.Direction, out screen);
+                edge = inFront ? SunFlarePass.EdgeFade(screen) : 0;
+                return edge > 0;
+            }
+            void Submit(Vector2 screen, float edge)
+            {
+                if (emitter.Visibility < 0.0001f) return;
                 emitter.Air = atmosphere?.IsRunning == true ? SunFlarePass.FindAir(planets, emitter.Direction) : null;
                 emitter.Clouds.Clear();
                 if (clouds.Value && emitter.EyeDepth <= 0)
@@ -148,7 +152,8 @@ namespace ReAtmo.Flares
                         if (planet.SunOccluders.Count > 0 || planet.Volumes.Count > 0) emitter.Clouds.Add(planet);
                 if (emitter.UseDepth) context.RequireDepth();
                 if (buffer == null) buffer = context.CameraBuffer(InjectionPoint.AfterTransparent, settings);
-                SunFlarePass.Draw(buffer, lens, flatClouds, volumetricClouds, emitter, camera, settings, controls);
+                SunFlarePass.DrawProjected(buffer, lens, flatClouds, volumetricClouds,
+                    emitter, camera, settings, controls, screen, edge);
             }
 
             emitter.UseDepth = menu || local;
@@ -162,12 +167,13 @@ namespace ReAtmo.Flares
                 if (sun == null || emitter.Style == null) return;
                 emitter.Direction = -sun.transform.forward;
                 emitter.AngularRadius = 0.0192f;
+                if (!OnScreen(out Vector2 screen, out float edge)) return;
                 foreach (var planet in planets)
                 {
                     Vector3 direction = planet.AtmosphereFrame.MultiplyVector(emitter.Direction).normalized;
                     emitter.Visibility *= Occlusion(-planet.CameraPosKm, direction, planet.RadiusKm, emitter.AngularRadius);
                 }
-                Submit();
+                Submit(screen, edge);
                 return;
             }
 
@@ -188,12 +194,11 @@ namespace ReAtmo.Flares
                 emitter.Style = profile;
                 emitter.Direction = direction;
                 emitter.AngularRadius = (float)Math.Asin(body.Radius / distance);
-                if (!SunFlarePass.Project(camera, emitter.Direction, out Vector2 project) ||
-                    SunFlarePass.EdgeFade(project) <= 0) continue;
+                if (!OnScreen(out Vector2 screen, out float edge)) continue;
                 double baseline = home == null || sunBody == null ? distance : (home.position - sunBody.position).magnitude;
                 emitter.Brightness = Mathf.Clamp((float)Math.Pow(Math.Max(1, baseline) / distance, 2 * profile.DistanceFalloff), 0.015f, 8);
                 emitter.Visibility = StarVisibility(position, direction, distance, emitter.AngularRadius, i);
-                Submit();
+                Submit(screen, edge);
             }
 
             if (!local || !exhaustFlare.Value) return;
@@ -209,7 +214,7 @@ namespace ReAtmo.Flares
             emitter.AngularRadius = Mathf.Clamp(Mathf.Sqrt(engine.Thrust) * 0.036f / length, 0.0005f, 0.05f);
             emitter.Brightness = Mathf.Clamp01(engine.Thrust / (engine.Thrust + length * length * 0.06f)) * 0.72f;
             emitter.Visibility = Mathf.SmoothStep(0.08f, 1f, Mathf.Clamp01(0.52f - 0.6f * Vector3.Dot(engine.Direction, emitter.Direction)));
-            Submit();
+            if (OnScreen(out Vector2 nozzleScreen, out float nozzleEdge)) Submit(nozzleScreen, nozzleEdge);
         }
 
         private static float StarVisibility(Vector3d position, Vector3d direction, double distance, double lightRadius, int star)
