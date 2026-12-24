@@ -39,7 +39,7 @@ namespace ReAtmo.RenderCore
 
         static float Belt(float x) { return Mathf.Exp(-x * x); }
 
-        static void Forecast(int index, bool next)
+        static void Forecast(int index, bool next, bool shift = false)
         {
             double phase = (double)index / Intervals;
             float summer = Summer(phase);
@@ -67,14 +67,22 @@ namespace ReAtmo.RenderCore
                 float polar = Mathf.Clamp01((88 - Mathf.Abs(lat)) / 15);
                 for (int x = 0; x < Width; x++)
                 {
-                    Vector4 w = waves[x];
+                    ref Vector4 w = ref waves[x];
                     float u = polar * (east + jet * (3 * w.x + 2 * w.y)
                               + 1.7f * trade * w.z + 10 * monsoon * w.w);
                     float v = polar * (north + jet * (4 * w.y - 2 * w.x)
                               + 1.4f * trade * w.z + 4 * monsoon * w.w);
-                    int i = y * Width + x;
-                    if (next) { wind[i].z = u; wind[i].w = v; }
-                    else { wind[i].x = u; wind[i].y = v; }
+                    ref Vector4 cell = ref wind[y * Width + x];
+                    if (next)
+                    {
+                        if (shift) { cell.x = cell.z; cell.y = cell.w; }
+                        cell.z = u; cell.w = v;
+                    }
+                    else
+                    {
+                        if (shift) { cell.z = cell.x; cell.w = cell.y; }
+                        cell.x = u; cell.y = v;
+                    }
                 }
             }
         }
@@ -86,8 +94,18 @@ namespace ReAtmo.RenderCore
             if (index != interval)
             {
                 if (wind == null) wind = new Vector4[Width * Height];
-                Forecast(index, false);
-                Forecast((index + 1) % Intervals, true);
+                // Adjacent forecasts share one endpoint, including the year seam.
+                // Move that pair in-place while writing the newly exposed endpoint.
+                int next = (index + 1) % Intervals;
+                if (interval >= 0 && index == (interval + 1) % Intervals)
+                    Forecast(next, true, true);
+                else if (interval == next)
+                    Forecast(index, false, true);
+                else
+                {
+                    Forecast(index, false);
+                    Forecast(next, true);
+                }
                 interval = index;
             }
             return (float)(position - index);
