@@ -38,13 +38,16 @@ namespace ReAtmo.EditorTools
         Color32[] preceding;
         readonly List<string> failures = new List<string>();
 
-        public static void Run()
+        public static void Run() => Execute(false);
+        public static void RunDitching() => Execute(true);
+
+        static void Execute(bool ditching)
         {
             var test = new FlightSequenceTest();
             bool success = false;
             try
             {
-                test.Sequence();
+                test.Sequence(ditching);
                 success = true;
             }
             catch (Exception e) { Debug.LogException(e); }
@@ -201,7 +204,7 @@ namespace ReAtmo.EditorTools
             preceding = null;
         }
 
-        void Sequence()
+        void Sequence(bool ditching)
         {
             output = Path.GetFullPath(Environment.GetEnvironmentVariable("REATMO_TEST_OUTPUT") ??
                 Path.Combine(Application.dataPath,"../../build/flight-sequence"));
@@ -214,8 +217,9 @@ namespace ReAtmo.EditorTools
             cam.allowHDR = cam.allowMSAA = false;
             cam.renderingPath = RenderingPath.Forward;
             cam.depthTextureMode = DepthTextureMode.Depth;
-            target = Own(new RenderTexture(W,H,24,RenderTextureFormat.ARGB32));
-            read = Own(new Texture2D(W,H,TextureFormat.RGB24,false));
+            int scale=ditching ? 2 : 1;
+            target = Own(new RenderTexture(W*scale,H*scale,24,RenderTextureFormat.ARGB32));
+            read = Own(new Texture2D(target.width,target.height,TextureFormat.RGB24,false));
             sheet = Own(new Texture2D(4*W,3*H,TextureFormat.RGB24,false));
             cam.targetTexture = target;
             sun = Node("Flight sun").AddComponent<Light>();
@@ -228,6 +232,12 @@ namespace ReAtmo.EditorTools
             CloudNoise.Build(Mat(CloudNoise.ShaderName));
             BuildPlane();
             BuildGround();
+            if(ditching)
+            {
+                try { Ditching(false); Ditching(true); }
+                finally { PlanetPasses.ReleaseWater(); }
+                return;
+            }
             Body(false);
             for (int i = 0; i < 12; i++)
             {
@@ -240,6 +250,67 @@ namespace ReAtmo.EditorTools
             File.WriteAllText(Path.Combine(output,"flight-metrics.csv"),metrics.ToString());
             if (failures.Count != 0) throw new Exception(string.Join("\n",failures));
             Debug.Log("[FlightSequence] 12 frames, 8 controls and 10 entry views passed in " + output);
+        }
+
+        // A prescribed approach, impact, sinking and underwater camera cut.
+        // A second exposure without the aircraft isolates its contribution
+        // even when the sky and the water both change between frames.
+        void Ditching(bool earth)
+        {
+            Body(earth);
+            terrain.SetActive(false);
+            planet.SetActive(false);
+            pillar.SetActive(false);
+            windshield.SetActive(false);
+            view.Volumes.Clear();
+            view.ApplyBackground=true;
+            view.WaterEast=Vector3.right;
+            view.SeaState=new Vector4(7,2,3.8f,2.1f);
+            view.WaterAxis=new Vector4(7,0,-2,0);
+            sun.transform.rotation=Quaternion.LookRotation(-view.SunDir);
+            cam.nearClipPlane=.13f;
+            cam.farClipPlane=100000;
+            cam.fieldOfView=40;
+            Vector2 previous=Vector2.zero;
+            int minimum=target.width*target.height;
+            for(int i=0;i<12;i++)
+            {
+                float t=i*.28f;
+                float forward=24*(1-Mathf.Exp(-1.12f*t));
+                float altitude=i<=4 ? 3.6f-3.1f*t : .13f-1.6f*(t-1.12f);
+                craft.position=new Vector3(0,altitude,forward);
+                craft.rotation=Quaternion.Euler(-5+Mathf.Min(13,t*5),0,5-4*t);
+                float eye=i<8 ? 8.2f-.46f*i : i==8 ? 1.7f : -2.5f-.55f*(i-9);
+                var pos=new Vector3(19-1.1f*i,eye,forward-16+i*.31f);
+                cam.transform.position=pos;
+                cam.transform.LookAt(craft.position);
+                cam.fieldOfView=Mathf.Lerp(40,55,Mathf.InverseLerp(5,11,i));
+                view.Time=34+t;
+                view.CameraPosKm=Vector3.up*view.RadiusKm+pos*.001f;
+                var at=new Vector2(pos.x,-pos.z);
+                WindSwell.Advance(view.Swell,new Vector2(7,2),9.81f,at-previous,i>0?.28f:0);
+                previous=at;
+                view.Surface=new Vector4(1,0,0,(float)view.Time);
+                view.OceanOrigin=new Vector4(at.x,at.y,eye,1);
+                view.CacheClearance();
+                if(view.BelowWater!=(i>=9)) throw new Exception("Unexpected camera immersion");
+                view.WashCount=0;
+                if(i>=3 && i<=6)
+                    view.AddSpray(new Vector3(0,0,forward)-pos,Vector3.forward,Vector3.up,3.2f,1-.17f*(i-3),true,9.81f);
+                string id="ditch-"+view.Name+"-"+i.ToString("D2");
+                craft.gameObject.SetActive(false);
+                var water=Capture(id+"-empty",false,false);
+                craft.gameObject.SetActive(true);
+                var plane=Capture(id,false,false);
+                int visible=0;
+                for(int k=0;k<plane.Length;k++)
+                    if(Math.Abs(plane[k].r-water[k].r)+Math.Abs(plane[k].g-water[k].g)+
+                       Math.Abs(plane[k].b-water[k].b)>15) visible++;
+                Debug.Log($"[FlightSequence] {id} visible={visible} clearance={view.WaterClearance:F3}");
+                minimum=Math.Min(visible,minimum);
+            }
+            if(minimum<80) throw new Exception("Aircraft lost at waterline on "+view.Name);
+            Debug.Log($"[FlightSequence] {view.Name} ditching and empty controls passed, minimum={minimum}");
         }
 
         void Shot(int index)
@@ -363,7 +434,7 @@ namespace ReAtmo.EditorTools
                 cam.AddCommandBuffer(CameraEvent.BeforeForwardAlpha,commands);
                 cam.Render();
                 RenderTexture.active = target;
-                read.ReadPixels(new Rect(0,0,W,H),0,0,false);
+                read.ReadPixels(new Rect(0,0,target.width,target.height),0,0,false);
                 read.Apply(false,false);
                 File.WriteAllBytes(Path.Combine(output,name+".png"),read.EncodeToPNG());
                 return read.GetPixels32();

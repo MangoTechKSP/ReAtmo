@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.3.92
+
+- Refresh terrain lighting and wind separately. Gusts no longer rebuild the solar horizon or re-upload unchanged basin fog, and sun motion preserves the existing cloud ascent signal.
+- Add a Unity editor ditching sequence for Kerbin and Earth. Each camera view has a matching empty-water control.
+
 ## 1.3.91
 
 - Keep near-camera water from overwriting the far camera through cleared depth. Skip the atmospheric march for submerged views.

@@ -20,6 +20,7 @@ namespace ReAtmo
         CelestialBody owner;
         Texture2D texture,fogTexture;
         bool fogDirty;
+        Color32[] fogMask;
         Vector3 center, east, north;
         int frame=-1;
         float refresh;
@@ -79,7 +80,8 @@ namespace ReAtmo
             if(body.pqsController==null || pv.CameraPosKm.magnitude-pv.RadiusKm>32f) return;
             // Water, snow and basin fog need static relief even with shadows off.
             // A pending patch may still bind the previous, unshaded texture.
-            if(!pv.TerrainShadows) directionalReady=false;
+            // B may contain a lee deficit instead of ascent after a toggle.
+            if(!pv.TerrainShadows && directionalReady) directionalReady=liftReady=false;
             if(!pv.TerrainLift) liftReady=false;
             var local=pv.WorldToBody;
             Vector3 pos=local.MultiplyVector(pv.CameraPosKm);
@@ -122,14 +124,19 @@ namespace ReAtmo
                 var sun=local.MultiplyVector(pv.SunDir);
                 var air=local.MultiplyVector(wind).normalized;
                 float speed=pv.TerrainLift ? Mathf.Min(wind.magnitude,35) : 0;
-                if(refresh==0 || pv.TerrainShadows!=directionalReady || pv.TerrainLift!=liftReady ||
-                    (pv.TerrainShadows && (sun-oldSun).sqrMagnitude>0.0001f) ||
-                    (air-oldWind).sqrMagnitude>0.005f || Mathf.Abs(speed-lastSpeed)>.75f)
+                bool shadeChanged=refresh==0 || (pv.TerrainShadows &&
+                    (!directionalReady || (sun-oldSun).sqrMagnitude>0.0001f));
+                bool flowChanged=refresh==0 || pv.TerrainShadows!=directionalReady ||
+                    pv.TerrainLift!=liftReady || (air-oldWind).sqrMagnitude>0.005f ||
+                    Mathf.Abs(speed-lastSpeed)>.75f;
+                if(shadeChanged || flowChanged)
                 {
                     directionalReady=pv.TerrainShadows;
                     liftReady=pv.TerrainLift;
-                    lastSpeed=speed;
-                    oldSun=sun;oldWind=air;
+                    // Measure cumulative motion from the last actual update
+                    // of each channel, even during a sequence of gusts.
+                    if(shadeChanged) oldSun=sun;
+                    if(flowChanged) { oldWind=air; lastSpeed=speed; }
                     Vector2 light=new Vector2(Vector3.Dot(east,sun),Vector3.Dot(north,sun));
                     Vector2 lee=new Vector2(-Vector3.Dot(east,air),-Vector3.Dot(north,air));
                     float slope=Cell*Mathf.Max(0,Vector3.Dot(sun,center.normalized))/Mathf.Max(0.01f,light.magnitude);
@@ -137,7 +144,15 @@ namespace ReAtmo
                     for(int k=0;k<N*N;k++)
                     {
                         float h=heights[k];
-                        float shade=directionalReady ? Ridge(k,light,slope,Cell*Cell/(2*pv.RadiusKm)) : 0;
+                        if(shadeChanged)
+                        {
+                            float shade=directionalReady ? Ridge(k,light,slope,Cell*Cell/(2*pv.RadiusKm)) : 0;
+                            Color32 value=new Color((h-relief.y)/relief.x,Mathf.Clamp01((shade-relief.y)/relief.x),0,1);
+                            value.a=depths[k];
+                            value.b=mask[k].b;
+                            mask[k]=value;
+                        }
+                        if(!flowChanged) continue;
                         float barrier=directionalReady ? Ridge(k,lee,0.09f) : 0;
                         float deficit=Mathf.Clamp01((barrier-h-0.4f)*0.45f);
                         // Approximate w = horizontal wind dot terrain gradient.
@@ -151,13 +166,10 @@ namespace ReAtmo
                             float climb=-speed*(lee.x*dx+lee.y*dy)/(2*Cell);
                             deficit=-Mathf.SmoothStep(0,1,Mathf.InverseLerp(.24f,4.5f,climb));
                         }
-                        Color32 value=new Color((h-relief.y)/relief.x,Mathf.Clamp01((shade-relief.y)/relief.x),
-                            (128+deficit*127)/255,1);
-                        value.a=depths[k];
-                        mask[k]=value;
+                        mask[k].b=(byte)Mathf.RoundToInt(128+deficit*127);
                     }
                     texture.SetPixels32(mask); texture.Apply(false,false);
-                    fogDirty=true;
+                    fogDirty|=shadeChanged;
                     shownGround=groundCenter; shownCenter=center; shownEast=east; shownNorth=north; published=true;
                 }
                 refresh=Time.realtimeSinceStartup+1;
@@ -191,8 +203,15 @@ namespace ReAtmo
             }
             if(fogDirty)
             {
-                for(int k=0;k<N*N;k++) mask[k].b=(byte)Mathf.RoundToInt(128-127*shelter[k]);
-                fogTexture.SetPixels32(mask); fogTexture.Apply(false,false);
+                // Preserve cloud B for sun-only updates. Fog needs the same
+                // shadow in G but its shelter depends only on static terrain.
+                if(fogMask==null) fogMask=new Color32[N*N];
+                for(int k=0;k<N*N;k++)
+                {
+                    fogMask[k]=mask[k];
+                    fogMask[k].b=(byte)Mathf.RoundToInt(128-127*shelter[k]);
+                }
+                fogTexture.SetPixels32(fogMask); fogTexture.Apply(false,false);
                 fogDirty=false;
             }
             pv.FogTerrain=fogTexture;
