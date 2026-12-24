@@ -6,7 +6,7 @@ namespace ReAtmo
 {
     public static class BuildInfo
     {
-        public const string Version = "1.3.88";
+        public const string Version = "1.3.89";
 
 #if DEBUG
         public const bool IsDebug = true;

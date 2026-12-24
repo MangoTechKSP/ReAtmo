@@ -13,6 +13,8 @@ namespace ReAtmo
         readonly WeatherAudio audio=new WeatherAudio();
         ChoiceSetting mode,airflowPrecision,waterQuality,waterRange,waterResponse;
         readonly TerrainPatch patch=new TerrainPatch();
+        readonly Avalanche avalanche = new Avalanche();
+        BoolSetting avalanches;
         readonly CloudWake wake=new CloudWake();
         readonly Aerodynamics flight=new Aerodynamics(), preview=new Aerodynamics();
         readonly SurfacePatch surface=new SurfacePatch();
@@ -119,6 +121,7 @@ namespace ReAtmo
             trailSmoke=b.Bool("trailSmoke",true);
             contrails=b.Bool("contrails",true);
             snowCover=b.Bool("snowCover",true);
+            avalanches=b.Bool("avalanches",true);
             lens=b.Bool("lens",true);
             sound=b.Bool("sound",true);
             if(!SettingsStore.Has("environment.waterQuality"))
@@ -151,6 +154,7 @@ namespace ReAtmo
             wake.Clear(); audio.Clear(); flight.Clear(); preview.Clear(); patch.Clear(); surface.Clear();
             engines.Clear(); flightTrails.Clear(); stormField.Clear(); wheels.Clear(); waterTrail.Clear();
             Blasts.Sync(false);
+            avalanche.Clear();
             plasmaHull.Clear();
             heatMarks.Clear();
             owner=climateBody=stormOwner=null; floating=null; seaReady=false; simulating=false; vapour=particles=0;
@@ -181,6 +185,8 @@ namespace ReAtmo
             if(!run || !weather.Value) { stormField.Clear(); stormOwner=null; }
             else if(!snowCover.Value) stormField.ReleaseSnow();
             UpdateStormFeedback(run && weather.Value);
+            if (!run || !weather.Value || !snowCover.Value || !avalanches.Value || !FlightGlobals.ready)
+                avalanche.Clear();
             if(!run) wheels.Clear();
             else if(!wetGrip.Value || !weather.Value || !ReAtmoScene.LocalPassActive) wheels.ReleaseGrip();
             if(!run || previousMode!=mode.Value || !FlightGlobals.ready) ReleaseFlight();
@@ -731,6 +737,9 @@ namespace ReAtmo
             if (flightTrails.HasOwner && !pv.BelowWater)
                 flightTrails.Fill(pv, body, camera, body.scaledBody != null ? body.scaledBody.transform.rotation : body.transform.rotation,
                     trailSmoke.Value && !externalTrails, contrails.Value);
+            if (avalanches.Value && snowCover.Value && pv.StormLayer != null && pv.UnitsToKm <= 0.001f &&
+                !pv.BelowWater && HighLogic.LoadedSceneIsFlight && FlightGlobals.ready)
+                avalanche.Populate(pv,body,camera,FlightGlobals.ActiveVessel);
         }
 
         private void PopulateEnvironment(PlanetView pv,CelestialBody body,PlanetAssets a,Vector3 camera,Camera renderCamera)

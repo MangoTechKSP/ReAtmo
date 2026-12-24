@@ -278,6 +278,8 @@ namespace ReAtmo.UI
                 "Strömungsraster am Fahrzeug", "Grille d’écoulement autour du véhicule", "Cuadrícula de flujo alrededor del vehículo", "Grade de fluxo ao redor do veículo", "Griglia del flusso attorno al veicolo"),
             ["set_environment_airWash"] = Text("Low-flying aircraft disturb the sea", "低空飞机下洗扰动海面", "低空飛機的下洗氣流擾動海面", "Воздушный поток от низколетящих самолётов возмущает воду", "低空飛行機の吹き下ろしが水面に波を起こす",
                 "Tief fliegende Flugzeuge bewegen die Wasseroberfläche", "Les avions volant bas perturbent la surface de l’eau", "Los aviones a baja altura agitan la superficie del agua", "Aeronaves em voo baixo agitam a superfície da água", "Gli aerei a bassa quota perturbano la superficie dell’acqua"),
+            ["set_environment_avalanches"] = Text("Avalanches on snowy slopes", "积雪陡坡上的雪崩", "積雪陡坡上的雪崩", "Лавины на заснеженных склонах", "雪の斜面での雪崩",
+                "Lawinen auf verschneiten Hängen", "Avalanches sur les pentes enneigées", "Avalanchas en laderas nevadas", "Avalanches em encostas nevadas", "Valanghe sui pendii innevati"),
             ["set_environment_contrails"] = Text("Aircraft contrails", "飞机凝结尾迹", "飛機凝結尾跡", "Конденсационные следы самолётов", "飛行機雲",
                 "Kondensstreifen", "Traînées de condensation", "Estelas de condensación", "Esteiras de condensação", "Scie di condensazione"),
             ["set_environment_evaporation"] = Text("Ocean evaporation and condensation", "海面蒸发与水汽凝结", "海面蒸發與水氣凝結", "Испарение и конденсация над океаном", "海面の蒸発と凝結",
