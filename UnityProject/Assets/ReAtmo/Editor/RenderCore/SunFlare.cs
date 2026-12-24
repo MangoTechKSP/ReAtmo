@@ -41,10 +41,13 @@ namespace ReAtmo.RenderCore
         private static readonly int sensor = Shader.PropertyToID("_RL_Sensor");
         private static readonly int cloudMask = Shader.PropertyToID("_RL_CloudMask");
 
-        public static bool Project(Camera cam, Vector3 direction, out Vector2 ndc)
+        public static bool Project(Camera cam, Vector3 direction, out Vector2 ndc) =>
+            Project(cam.worldToCameraMatrix, cam.projectionMatrix, direction, out ndc);
+
+        internal static bool Project(Matrix4x4 view, Matrix4x4 projection, Vector3 direction, out Vector2 ndc)
         {
-            Vector3 local = cam.worldToCameraMatrix.MultiplyVector(direction);
-            Vector4 clip = cam.projectionMatrix * new Vector4(local.x, local.y, local.z, 0);
+            Vector3 local = view.MultiplyVector(direction);
+            Vector4 clip = projection * new Vector4(local.x, local.y, local.z, 0);
             ndc = clip.w > 0.0001f ? new Vector2(clip.x, clip.y) / clip.w : Vector2.zero;
             return clip.w > 0.0001f;
         }
@@ -113,7 +116,13 @@ namespace ReAtmo.RenderCore
         {
             if (lens == null || view.Style == null || view.Visibility <= 0 ||
                 !Project(cam, view.Direction, out Vector2 ndc)) return;
-            float weight = controls.Intensity * view.Style.Intensity * view.Brightness * EdgeFade(ndc);
+            DrawProjected(cb, lens, flat, volume, view, cam, settings, controls, ndc, EdgeFade(ndc));
+        }
+
+        internal static void DrawProjected(CommandBuffer cb, Material lens, Material flat, Material volume,
+            SunFlareView view, Camera cam, PassSettings settings, FlareSettings controls, Vector2 ndc, float edge)
+        {
+            float weight = controls.Intensity * view.Style.Intensity * view.Brightness * edge;
             if (weight <= 0.0001f) return;
 
             bool masked = (volume != null || flat != null) && view.Clouds.Count > 0;
