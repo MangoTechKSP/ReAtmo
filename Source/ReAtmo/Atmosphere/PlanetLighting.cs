@@ -59,33 +59,48 @@ namespace ReAtmo.Atmosphere
             CelestialBody reflector = null;
             Vector3d reflectedDirection = Vector3d.zero;
             float angularRadius = 0;
-            foreach (var binding in BodyRegistry.All)
+            var bodies = BodyRegistry.All;
+            for (int i = 0, count = bodies.Count; i < count; i++)
             {
-                CelestialBody candidate = binding.Body;
+                CelestialBody candidate = bodies[i].Body;
                 if (candidate == null || candidate == planet || candidate == star || candidate.Radius < 100 || candidate.gravParameter <= 0)
                     continue;
                 Vector3d offset = candidate.position-observer;
-                double range = offset.magnitude;
-                if (range <= candidate.Radius) continue;
+                double range2 = offset.sqrMagnitude, radius2 = candidate.Radius * candidate.Radius;
+                if (range2 <= radius2) continue;
+                double albedo = candidate.albedo > 0 && candidate.albedo <= 1 ? candidate.albedo : 0.12;
+                // Reflected irradiance can gain up to four times the local sunlight.
+                // The uncorrected angular area alone is not an upper bound.
+                const double maxGain = 4;
+                double limit = Math.Max(best, 8e-9);
+                if (maxGain * albedo * radius2 <= limit * range2) continue;
+                double range = Math.Sqrt(range2);
                 Vector3d bearing = offset/range;
                 float altitude = (float)Vector3d.Dot(bearing,up) + (float)dip;
                 if (altitude <= 0) continue;
                 double angular = candidate.Radius/range;
-                double albedo = candidate.albedo > 0 && candidate.albedo <= 1 ? candidate.albedo : 0.12;
-                double maxFlux = albedo * angular * angular;
-                if (maxFlux < Math.Max(best, 8e-9)) continue;
                 Vector3d lightToStar = star.position-candidate.position;
-                double distanceToStar = lightToStar.magnitude;
-                if (distanceToStar < star.Radius) continue;
-                double sourceRatio = starDistance/distanceToStar;
-                double phaseCosine = -Vector3d.Dot(lightToStar/distanceToStar,bearing);
-                double flux = maxFlux * Math.Min(4,sourceRatio*sourceRatio) * PlanetPasses.ReflectorPhase((float)phaseCosine);
+                double sourceRange2 = lightToStar.sqrMagnitude;
+                if (sourceRange2 < star.Radius*star.Radius) continue;
+                double flux = albedo * angular * angular * Math.Min(maxGain, toStar.sqrMagnitude/sourceRange2);
                 flux *= Mathf.SmoothStep(0,1,Mathf.InverseLerp(0f,0.11f,altitude));
-                if (flux <= Math.Max(best, 8e-9)) continue;
+                if (flux <= limit) continue;
+                double distanceToStar = Math.Sqrt(sourceRange2);
+                Vector3d illumination = lightToStar / distanceToStar;
+                flux *= PlanetPasses.ReflectorPhase((float)-Vector3d.Dot(illumination,bearing));
+                if (flux <= limit) continue;
                 bool refracts = false;
-                float visible = eclipses ? StarVisibility(candidate.position, star, candidate, out refracts) : 1;
-                flux *= Mathf.Lerp(refracts ? 0.012f : 0, 1f, visible);
-                if (flux <= best) continue;
+                float visible = 1;
+                if (eclipses)
+                {
+                    // The return path may be occulted independently of the star.
+                    // Only the illumination path contributes refracted umbra light.
+                    flux *= DiscVisibility(observer, candidate, planet, bearing, range, out _);
+                    if (flux <= limit) continue;
+                    visible = DiscVisibility(candidate.position, star, candidate, illumination, distanceToStar, out refracts);
+                    flux *= Mathf.Lerp(refracts ? 0.012f : 0, 1f, visible);
+                    if (flux <= best) continue;
+                }
                 best = flux;
                 reflector = candidate;
                 reflectedDirection = bearing;
@@ -103,21 +118,22 @@ namespace ReAtmo.Atmosphere
                 (float)reflectedDirection.z,angularRadius);
         }
 
-        internal static float StarVisibility(Vector3d observer, CelestialBody star, CelestialBody exclude) =>
-            StarVisibility(observer, star, exclude, out _);
-
-        static float StarVisibility(Vector3d observer, CelestialBody star, CelestialBody exclude, out bool refracts)
+        internal static float StarVisibility(Vector3d observer, CelestialBody star, CelestialBody exclude)
         {
-            refracts = false;
             Vector3d toStar = star.position - observer;
             double distance = toStar.magnitude;
-            if (distance <= star.Radius) return 1f;
-            Vector3d axis = toStar / distance;
-            double starSin = Math.Min(1, star.Radius/distance);
-            double starRadius = Math.Asin(starSin);
+            return distance <= star.Radius ? 1f : DiscVisibility(observer, star, exclude, toStar / distance, distance, out _);
+        }
+
+        static float DiscVisibility(Vector3d observer, CelestialBody source, CelestialBody exclude,
+            Vector3d axis, double distance, out bool refracts)
+        {
+            refracts = false;
+            double sourceSin = Math.Min(1, source.Radius/distance);
+            double sourceRadius = Math.Asin(sourceSin);
             // A blocker can meet the cone when transverse*cos(alpha) <=
             // radius + along*sin(alpha). Pad only this rejection test.
-            double coneSin = Math.Min(1, starSin + 1e-8);
+            double coneSin = Math.Min(1, sourceSin + 1e-8);
             double coneCos2 = 1 - coneSin*coneSin;
             float clear = 1f;
             int first = -1;
@@ -126,7 +142,7 @@ namespace ReAtmo.Atmosphere
             for (int i = 0, count = bodies.Count; i < count; i++)
             {
                 CelestialBody blocker = bodies[i].Body;
-                if (blocker == null || blocker == star || blocker == exclude || blocker.Radius < 10 || blocker.gravParameter <= 0)
+                if (blocker == null || blocker == source || blocker == exclude || blocker.Radius < 10 || blocker.gravParameter <= 0)
                     continue;
                 Vector3d offset = blocker.position-observer;
                 double along = Vector3d.Dot(axis,offset);
@@ -138,7 +154,7 @@ namespace ReAtmo.Atmosphere
                 double range = offset.magnitude;
                 double angle = Math.Atan2(Math.Sqrt(across2),along);
                 double radius = Math.Asin(Math.Min(1,blocker.Radius/Math.Max(1,range)));
-                float candidate = SunFlarePass.DiscVisibility(angle,starRadius,radius);
+                float candidate = SunFlarePass.DiscVisibility(angle,sourceRadius,radius);
                 // Keep the strongest single blocker for the refraction estimate.
                 if (candidate < clear)
                 {
@@ -151,7 +167,7 @@ namespace ReAtmo.Atmosphere
                 if (eclipse == null)
                 {
                     var initial = bodies[first].Body;
-                    eclipse = EclipseUnion.Begin(axis, starRadius);
+                    eclipse = EclipseUnion.Begin(axis, sourceRadius);
                     eclipse.Add(initial.position-observer, initial.Radius);
                 }
                 eclipse.Add(offset, blocker.Radius);

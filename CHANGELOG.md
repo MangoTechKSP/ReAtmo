@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.3.66
+
+- Select reflectors using a conservative bound on distance gain, then account for phase and both light paths. With eclipse lighting enabled, nearer bodies can cover a distant reflector.
+- Restore tracked reflection materials by identity after a variant moves, duplicates or inserts slots. Preserve replacements from other mods and continue yielding to ShineFix.
+
 ## 1.3.65
 
 - Preserve discontinuities in smoke trails and contrails when sampling distant paths at lower resolution. Record continuity as samples arrive so skipped knots need no rescanning.
