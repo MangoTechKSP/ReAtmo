@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.3.47
+
+- Let Kerbin, Laythe, and compatible wet worlds form rare lowland tornadoes when recent storm data and local conditions qualify. Keep Earth regions and rendering intact.
+- Use atmospheric charts for timing and location, including the optional OpenGL storm feedback path.
+
 ## 1.3.46
 
 - Reuse one exponential evaluation for ice trail relaxation and lift, with the original rounding and segment boundaries.

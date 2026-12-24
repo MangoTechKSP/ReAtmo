@@ -61,6 +61,8 @@ The default Unity path used by `build-shaders.ps1` and `test-render.ps1` is `D:\
 
 The DLL has fallback atmosphere profiles for Venus, Earth, Mars, Jupiter, Saturn, Uranus, Neptune, Titan, Triton and Pluto, and for stock Kerbin, Eve, Duna, Jool and Laythe. The built-in profiles scale their lengths to the active system. Other planet packs get automatic scattering from each atmospheric body's pressure curve, atmosphere height and stock scattering tint. Explicit body profiles take priority. Earth shares a seasonal weather field between 3D clouds and orbital shells, including basin-specific tropical cyclone tracks and regional tornado funnels. ReAtmo renders local oceans with short spectral waves, long gravity swell, water interactions and reflections.
 
+Funnel clouds on Kerbin, Laythe, and compatible wet worlds require a recent storm chart, warm lowlands, and clearance below the cloud base. Typed liquid clouds supply a strong-rain signal. The Default Kerbin and Laythe profiles use localized rain and cloud-depth peaks together with modeled wind-speed changes between 10 m and 1 km above ground. On OpenGL Core without asynchronous readback, **OpenGL storm feedback (audio and grip)** supplies the CPU chart when enabled.
+
 **Render budget (%)** defaults to 100 and can be reduced to 50. It scales view and light sampling, reflection buffers, short-wave FFT updates and precipitation draw counts. Actual GPU occupancy also depends on the hardware, the frame rate and rendering outside ReAtmo.
 
 The Overview shows the latest 3D cloud resolution and march settings while the local cloud renderer is active. The FPS target and whole-frame measurement appear when adaptive cloud feedback has a current sample.
