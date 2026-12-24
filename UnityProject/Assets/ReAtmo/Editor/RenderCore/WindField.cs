@@ -9,15 +9,30 @@ namespace ReAtmo.RenderCore
     {
         public static bool Enabled = true;
 
+        // The page, history, cloud pass and shadow mask request the same drift.
+        // Cache only the wind rotation. Each camera still supplies its own body frame.
+        struct RotationCache
+        {
+            public double Time;
+            public float Radius, Mean;
+            public Matrix4x4 Matrix;
+        }
+        [ThreadStatic] static RotationCache last;
+
         public static Matrix4x4 Rotation(double t, float radius, float mean)
         {
             if (!Enabled || mean == 0) return Matrix4x4.identity;
+            if (last.Time == t && last.Radius == radius && last.Mean == mean) return last.Matrix;
             double zonal = mean * (t + 25 * Math.Sin(t * 0.008));
             double cross = mean * 17 * Math.Sin(t * 0.012);
             double deg = 180.0 / (Math.PI * radius);
             var east = Quaternion.AngleAxis((float)(-zonal * deg % 360), Vector3.up);
             var north = Quaternion.AngleAxis((float)(-cross * deg), Vector3.forward);
-            return Matrix4x4.Rotate(east * north);
+            last.Matrix = Matrix4x4.Rotate(east * north);
+            last.Time = t;
+            last.Radius = radius;
+            last.Mean = mean;
+            return last.Matrix;
         }
 
         // Neutral boundary layer, referenced to a 10 metre forecast. The

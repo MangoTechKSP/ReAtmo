@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.3.90
+
+- Reuse the cloud drift rotation across cameras and share the common endpoint of adjacent Earth wind forecasts in both time directions, including the year boundary.
+
 ## 1.3.89
 
 - Add optional powder avalanches on cold, snow-covered slopes during a low flight approach. Follow the slope under local gravity and drift the suspended powder with the wind using the existing trail renderer.
