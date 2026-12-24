@@ -24,6 +24,11 @@ namespace ReAtmo
         /// <summary>Metres per world unit of this camera: 1 for local cameras, the scaled-space factor for the scaled camera.</summary>
         public double UnitsToMeters;
 
+        // The transform uses this camera's units. LocalPosition converts scaled space
+        // once and preserves double precision for body-relative distances.
+        internal Vector3 WorldPosition { get; private set; }
+        internal Vector3d LocalPosition { get; private set; }
+
         /// <summary>The body the camera is closest to (by altitude). May be null.</summary>
         public CelestialBody MainBody;
         public BodyBinding MainBinding;
@@ -52,10 +57,8 @@ namespace ReAtmo
             bool scaled = kind == CameraKind.Scaled && ScaledSpace.Instance != null;
             UnitsToMeters = scaled ? ScaledSpace.ScaleFactor : 1.0;
 
-            // Camera position in local (unscaled) world space, double precision.
-            Vector3d camLocal = scaled
-                ? ScaledSpace.ScaledToLocalSpace(cam.transform.position)
-                : (Vector3d)cam.transform.position;
+            WorldPosition = cam.transform.position;
+            LocalPosition = scaled ? ScaledSpace.ScaledToLocalSpace(WorldPosition) : (Vector3d)WorldPosition;
 
             MainBody = null;
             MainBinding = null;
@@ -70,7 +73,7 @@ namespace ReAtmo
                 {
                     CelestialBody b = bodies[i];
                     if (b == null) continue;
-                    Vector3d rel = b.position - camLocal;
+                    Vector3d rel = b.position - LocalPosition;
                     double alt = rel.magnitude - b.Radius;
                     if (alt < best)
                     {
@@ -88,7 +91,7 @@ namespace ReAtmo
             Sun sun = Sun.Instance;
             if (sun != null && sun.sun != null)
             {
-                Vector3d toSun = sun.sun.position - camLocal;
+                Vector3d toSun = sun.sun.position - LocalPosition;
                 if (toSun.sqrMagnitude > 0.0)
                 {
                     SunDirection = (Vector3)toSun.normalized;

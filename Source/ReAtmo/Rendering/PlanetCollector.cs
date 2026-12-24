@@ -120,7 +120,7 @@ namespace ReAtmo.Rendering
                 pv.Luts = a.LutsReady ? a.Luts : null;
                 pv.UnitsToKm = pv.RadiusKm / radiusUnits;
                 pv.AtmosphereFrame = mp.AtmosphereFrame;
-                pv.CameraPosKm = (cam.transform.position - renderer.bounds.center) * pv.UnitsToKm;
+                pv.CameraPosKm = (rc.Frame.WorldPosition - renderer.bounds.center) * pv.UnitsToKm;
                 pv.SunDir = MenuScene.SunLight != null ? -MenuScene.SunLight.transform.forward : cam.transform.up;
                 pv.SunDiscRadius = 0.0192f;
                 pv.WorldToBody = Matrix4x4.Rotate(Quaternion.Inverse(renderer.transform.rotation));
@@ -144,7 +144,7 @@ namespace ReAtmo.Rendering
         {
             if (ScaledSpace.Instance == null) return;
             Camera cam = rc.Camera;
-            Vector3d camLocal = ScaledSpace.ScaledToLocalSpace(cam.transform.position);
+            Vector3d camLocal = rc.Frame.LocalPosition;
             bool localDrawsMain = ReAtmoScene.LocalPassActive;
             bool drawFlat = FeatureRegistry.Get<FlatCloudFeature>().CanDraw;
 
@@ -268,7 +268,7 @@ namespace ReAtmo.Rendering
 
             PlanetView pv = Rent(e, a);
             pv.Luts = a.LutsReady ? a.Luts : null;
-            SetBodyPosition(pv, b.Body, rc.Camera.transform.position);
+            SetBodyPosition(pv, b.Body, rc.Frame.LocalPosition);
             SetBodySun(pv, b.Body);
             pv.WorldToBody = BodyRotation(b);
             pv.Time = rc.Frame.UniversalTime;
@@ -283,14 +283,14 @@ namespace ReAtmo.Rendering
             }
             var atmosphere = FeatureRegistry.Get<Atmosphere.AtmosphereFeature>();
             if (atmosphere != null && atmosphere.IsRunning)
-                atmosphere.Lighting.Apply(pv,b.Body,rc.Camera.transform.position,atmosphere.ReflectedLightGain,atmosphere.EclipseLighting);
+                atmosphere.Lighting.Apply(pv,b.Body,rc.Frame.LocalPosition,atmosphere.ReflectedLightGain,atmosphere.EclipseLighting);
             var env = FeatureRegistry.Get<EnvironmentFeature>();
             if (env != null && env.IsRunning && b.AuroraOnly == null)
             {
-                try { env.Populate(pv, b.Body, a, rc.Camera.transform.position, rc.Camera); }
+                try { env.Populate(pv, b.Body, a, rc.Frame.WorldPosition, rc.Camera); }
                 catch (System.Exception ex) { env.Faulted=true; Log.Exception("environment",ex); }
             }
-            FeatureRegistry.Get<CryogenicEffects>()?.AddVents(pv,b.Body,rc.Camera);
+            FeatureRegistry.Get<CryogenicEffects>()?.AddVents(pv,b.Body,rc.Frame.WorldPosition);
             // When the local scene is split across two cameras, the far one handles the sky and everything
             // without local geometry; the near one only treats what it drew itself.
             pv.ApplyBackground = rc.Kind == CameraKind.LocalFar || !ReAtmoScene.FarCameraActive;

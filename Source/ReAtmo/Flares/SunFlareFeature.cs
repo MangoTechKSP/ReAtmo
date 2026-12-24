@@ -171,8 +171,7 @@ namespace ReAtmo.Flares
                 return;
             }
 
-            Vector3d position = local || ScaledSpace.Instance == null ? (Vector3d)camera.transform.position
-                : ScaledSpace.ScaledToLocalSpace(camera.transform.position);
+            Vector3d position = context.Frame.LocalPosition;
             CelestialBody sunBody = Planetarium.fetch?.Sun;
             CelestialBody home = FlightGlobals.GetHomeBody();
             var bodies = BodyRegistry.All;
