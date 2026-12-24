@@ -78,7 +78,7 @@ namespace ReAtmo
                 ShaderLibrary.Reloaded += FeatureRegistry.ShadersReloaded;
 
                 ConfigDatabase.Load(false);
-                ConfigDatabase.Changed += OnConfigsChanged;
+                ConfigDatabase.ActiveConfigsChanged += OnConfigsChanged;
 
                 FeatureRegistry.Register(new FlatCloudFeature());
                 FeatureRegistry.Register(new VolumeCloudFeature());

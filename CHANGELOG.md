@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.3.49
+
+- Keep atmosphere tables and cloud resources cached when a profile selection resolves to the same active configurations.
+
 ## 1.3.48
 
 - Read engine identity once for each engine with a visible tracked exhaust port and skip identity reads for other ports.
