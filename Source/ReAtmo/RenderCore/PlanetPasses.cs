@@ -286,7 +286,7 @@ namespace ReAtmo.RenderCore
                     VolumeCloudLayer layer = pv.Volumes[n];
                     if (!layer.CoverageReady || layer.Coverage == null) continue;
                     PrepareMask();
-                    VolumeCloudPass.FillLayer(block, pv, layer, vs);
+                    VolumeCloudPass.FillDensityLayer(block, pv, layer, vs);
                     cb.DrawProcedural(Matrix4x4.identity, volume, 4, MeshTopology.Triangles, 3, 1, block);
                 }
             }

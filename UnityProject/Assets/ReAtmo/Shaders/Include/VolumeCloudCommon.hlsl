@@ -536,34 +536,36 @@ float ResolvedDensity(float3 p, float r, float footprint, float2 fade, bool deta
         // Erode the outer shell. Keep the expected loss constant as individual
         // scales become subpixel, so zooming out does not erase the cloud.
         float carve = 0.18;
-        if (detailed)
+        // Rows deep in a billow have no rim or fray contribution.
+        // Keep the mean erosion and interval integral outside this branch.
+        UNITY_BRANCH if (detailed && d < 0.18)
         {
-            float3 uv = p * _RV_Noise.y + _RV_Offset.xyz * 2.7 + float3(shape, column, bend) * 0.47;
-            uv += shear * (_RV_Noise.y / max(_RV_Noise.x, 1e-4));
             float contour=1-smoothstep(0.04,0.23,abs(d-0.035));
-            // The step along the ray is not the projected silhouette width.
-            // Use the camera footprint for curls; keep shadows prefiltered.
             float detailSpan=(shaped && pixelSpan>0 ? max(pixelSpan,0.17*footprint) : projected)*_RV_Noise.y;
-            float rolls = tex3Dlod(_RV_DetailTex,float4(uv,log2(max(1,72*detailSpan)))).r-0.46;
-            float fineWeight = (1-smoothstep(0.010,0.048,detailSpan))*contour;
-            float fine = 0.0;
-            if (fineWeight > 0.0)
-            {
-                float3 fineUV = reflect(uv.zxy, axis) * 4.16 + rolls * 0.44;
-                fineUV+=float3(column-0.55,bend,rolls)*1.35;
-                fine = tex3Dlod(_RV_DetailTex,float4(fineUV,log2(max(1,240*detailSpan)))).r-0.46;
-            }
-            if (edgeDetail && d < 0.20)
-                wisps = Fray(uv, rolls, fine, d, width) * _RV_CovSize.z * (shaped ? 0.62 : 0.24);
-            // Carve a fibrous rim. The face keeps broad lobes; the edge
-            // breaks into strands instead of a soft leaf.
             float rim = contour * (1.0 - smoothstep(0.02, 0.16, d));
             float gate = fade.y * smoothstep(-0.055,0.074,d) * rim;
             if (shaped) gate *= (0.28 + 0.72 * contour) * (1 - smoothstep(0.012, 0.060, detailSpan));
-            float curls = rolls * 0.78 + fine * (0.36 * fineWeight);
-            float cells=(rolls*0.34+fine*(0.28*fineWeight))*gate;
-            d += cells*(0.70+0.30*crest)*(1-smoothstep(0.16,0.34,d));
-            carve += lerp(curls, -curls, smoothstep(0.0, 0.22, height)) * gate;
+            bool fray = edgeDetail && d > -0.038;
+            UNITY_BRANCH if (gate > 0 || fray)
+            {
+                float3 uv = p * _RV_Noise.y + _RV_Offset.xyz * 2.7 + float3(shape, column, bend) * 0.47;
+                uv += shear * (_RV_Noise.y / max(_RV_Noise.x, 1e-4));
+                float rolls = tex3Dlod(_RV_DetailTex,float4(uv,log2(max(1,72*detailSpan)))).r-0.46;
+                float fineWeight = (1-smoothstep(0.010,0.048,detailSpan))*contour;
+                float fine = 0.0;
+                if (fineWeight > 0.0)
+                {
+                    float3 fineUV = reflect(uv.zxy, axis) * 4.16 + rolls * 0.44;
+                    fineUV+=float3(column-0.55,bend,rolls)*1.35;
+                    fine = tex3Dlod(_RV_DetailTex,float4(fineUV,log2(max(1,240*detailSpan)))).r-0.46;
+                }
+                if (fray)
+                    wisps = Fray(uv, rolls, fine, d, width) * _RV_CovSize.z * (shaped ? 0.62 : 0.24);
+                float curls = rolls * 0.78 + fine * (0.36 * fineWeight);
+                float cells=(rolls*0.34+fine*(0.28*fineWeight))*gate;
+                d += cells*(0.70+0.30*crest)*(1-smoothstep(0.16,0.34,d));
+                carve += lerp(curls, -curls, smoothstep(0.0, 0.22, height)) * gate;
+            }
         }
         d -= max(carve, 0.0) * _RV_Noise.z * saturate(1.0 - d / 0.35);
     }
@@ -608,35 +610,32 @@ float Density(float3 p, float r, float footprint, float2 fade, bool detailed, fl
     // Liquid, lenticular, ice and mean-column density are all zero below
     // MinimumDensityCover. Cloud streets amplify coverage by at most 1.27.
     UNITY_BRANCH if (weather.x <= MinimumDensityCover / 1.272) return 0;
-    // Broken cover needs this displacement for the streets. Overcast
-    // samples use it in the mean column or the resolved cloud below.
-    float3 windWarp = WindWarp(p);
-    if (_RV_Stream.x > 0.5)
-    {
-        // Rows of cumulus follow the wind. Gaps between the rows stay open.
-        // A solid deck stays joined; only broken cover is sorted into rows.
-        float wind = saturate(abs(_RV_Stream.y)) * ZonalWeight(p / r);
-        float broken = 1.0 - smoothstep(0.42, 0.80, weather.x);
-        if (wind * broken > 0.0)
-        {
-            float street = WindStreet(p, windWarp);
-            float row = smoothstep(0.34, 0.62, street);
-            weather.x = saturate(weather.x * lerp(1.0, 0.22 + 1.05 * row, wind * broken));
-        }
-    }
-    UNITY_BRANCH if (weather.x <= MinimumDensityCover) return 0;
-
-    // Once a pixel spans several lobes, sample the mean column instead of
-    // thresholding one arbitrary 3D peak. The latter creates sparkles in
-    // satellite views, even with very fine coverage textures.
+    // Once a pixel spans several lobes, use the mean column. Its cover
+    // starts at 0.23. Mixed intervals still need the lower resolved cutoff.
     float span = max(pixelSpan, footprint * 0.54) * _RV_Noise.x;
-    // A long march step averages the column over its interval just as a wide
-    // pixel does. Without this, coarse grazing steps pick arbitrary members of
-    // the unresolved 3D field and adjacent columns tear apart at the edge.
     float stepSpan = spacing / max(_RV_Shell.y - _RV_Shell.x, 1e-4);
     float stepBlend = smoothstep(0.06, 0.28, stepSpan);
     float blend = _RV_Stream.x > 0 ? max(smoothstep(0.003, 0.018, span), stepBlend)
                 : _RV_Morphology > 0 ? max(smoothstep(0.005, 0.030, span), stepBlend) : 0;
+    float cutoff = blend >= 1 ? 0.23 : MinimumDensityCover;
+    float rows = 0;
+    if (_RV_Stream.x > 0.5)
+    {
+        float wind = saturate(abs(_RV_Stream.y)) * ZonalWeight(p / r);
+        rows = wind * (1.0 - smoothstep(0.42, 0.80, weather.x));
+    }
+    // Even the brightest street can only multiply cover by 1 + 0.27*rows.
+    // Leave rounding room before skipping the warp and five street taps.
+    UNITY_BRANCH if (weather.x * (1.0 + 0.272 * rows) <= cutoff - 1e-6) return 0;
+    float3 windWarp = WindWarp(p);
+    UNITY_BRANCH if (rows > 0)
+    {
+        float street = WindStreet(p, windWarp);
+        float row = smoothstep(0.34, 0.62, street);
+        weather.x = saturate(weather.x * lerp(1.0, 0.22 + 1.05 * row, rows));
+    }
+    UNITY_BRANCH if (weather.x <= cutoff) return 0;
+
     float mean = 0;
     if (blend > 0)
     {

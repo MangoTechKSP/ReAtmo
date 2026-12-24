@@ -170,7 +170,7 @@ namespace ReAtmo.RenderCore
             var target=snow[next];
             if(!target.IsCreated() && !target.Create()) { ReleaseSnow(); return; }
             bake.Clear();
-            VolumeCloudPass.FillLayer(bake,view,layer,bakeSettings);
+            VolumeCloudPass.FillDensityLayer(bake,view,layer,bakeSettings);
             bake.SetMatrix("_RW_ToLayer",PlanetPasses.LayerMatrix(view,layer.Flat)*view.WorldToBody.transpose);
             bake.SetVector("_RW_Centre",new Vector4(0,0,0,view.RadiusKm));
             bake.SetVector("_RE_Season",view.Season);
@@ -235,7 +235,7 @@ namespace ReAtmo.RenderCore
                 }
 
                 bake.Clear();
-                VolumeCloudPass.FillLayer(bake,view,layer,bakeSettings);
+                VolumeCloudPass.FillDensityLayer(bake,view,layer,bakeSettings);
                 Matrix4x4 bodyToLayer=PlanetPasses.LayerMatrix(view,layer.Flat)*view.WorldToBody.transpose;
                 bake.SetMatrix("_RW_ToLayer",bodyToLayer);
                 bake.SetVector("_RW_Centre",new Vector4(centre.x,centre.y,centre.z,view.RadiusKm));
