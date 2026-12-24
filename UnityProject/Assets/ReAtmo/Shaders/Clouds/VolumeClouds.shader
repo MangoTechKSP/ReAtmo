@@ -158,6 +158,31 @@ Shader "ReAtmo/Clouds/Volume"
                 #else
                     float farRaw = max(max(d0, d1), max(d2, d3));
                 #endif
+                    // A near camera owns geometry only. Ignore clear corners
+                    // on a mixed ridge pixel; the full-resolution pass clips it.
+                    UNITY_BRANCH if(_RA_Flags.y<0.5)
+                    {
+                        float4 raw=float4(d0,d1,d2,d3);
+                    #if defined(UNITY_REVERSED_Z)
+                        if(!any(raw>0))
+                        {
+                            if(_RV_Light.z<=2.0) discard;
+                            raw=SAMPLE_DEPTH_TEXTURE_LOD(_CameraDepthTexture,float4(uv,0,0));
+                            if(raw.x<=0) discard;
+                        }
+                        raw=raw>0 ? raw : 1;
+                        farRaw=min(min(raw.x,raw.y),min(raw.z,raw.w));
+                    #else
+                        if(!any(raw<1))
+                        {
+                            if(_RV_Light.z<=2.0) discard;
+                            raw=SAMPLE_DEPTH_TEXTURE_LOD(_CameraDepthTexture,float4(uv,0,0));
+                            if(raw.x>=1) discard;
+                        }
+                        raw=raw<1 ? raw : 0;
+                        farRaw=max(max(raw.x,raw.y),max(raw.z,raw.w));
+                    #endif
+                    }
                     float farEye = SceneEyeDepth(farRaw);
                     float3 viewDir = ViewDirection(ScreenNdc(i));
                     ray.geometry = farEye < 1e19;
@@ -353,12 +378,23 @@ Shader "ReAtmo/Clouds/Volume"
                     }
                     prevDensity = density;
                     if (density <= 0.0) continue;
-                    if (_RV_East.w > 0 && _RV_TerrainShadows>0)
+                    float terrainLight=1;
+                    UNITY_BRANCH if (_RV_East.w > 0 && _RV_TerrainShadows>0)
                     {
                         float2 uv = TerrainUV(relative);
-                        float4 ridge = tex2Dlod(_RV_Terrain, float4(uv,0,0));
-                        float blend = 1.0 - smoothstep(0.39,0.50,max(abs(uv.x-0.5),abs(uv.y-0.5)));
-                        density *= lerp(1.0, (1.0 - ridge.b) * smoothstep(0,0.18,r-_RA_Radii.x-ridge.r*16),blend);
+                        float edge=TerrainEdge(uv);
+                        UNITY_BRANCH if(edge<0.5)
+                        {
+                            float4 ridge = tex2Dlod(_RV_Terrain, float4(uv,0,0));
+                            float blend = 1.0 - smoothstep(0.39,0.50,edge);
+                            float agl=r-_RA_Radii.x-GroundHeight(ridge.r);
+                            float lee=_RV_Relief.x>0 ? saturate((ridge.b*255-128)/127)*0.63 : ridge.b;
+                            float margin=0.035+_RV_Relief.x*(0.5/255);
+                            density *= lerp(1.0,(1-lee)*smoothstep(margin,margin+0.18,agl),blend);
+                            if(density<=0) continue;
+                            terrainLight=1-(1-smoothstep(0.4,0.5,edge))*
+                                smoothstep(0.025,0.22,GroundHeight(ridge.g)-(r-_RA_Radii.x));
+                        }
                     }
                     // Towards the sun: how much cloud the light had to cross to get here.
                     float depth = 0.0;
@@ -374,7 +410,7 @@ Shader "ReAtmo/Clouds/Volume"
                     if (w < 0.00001) continue;
                     float sunlight = PlanetShadow(r, horizon);
                     float occlusion = sunlight > 0.0
-                        ? UpperLight(ray.origin + relative) * TerrainLight(relative, r - _RA_Radii.x) : 0.0;
+                        ? UpperLight(ray.origin + relative) * terrainLight : 0.0;
                     float remaining=w*occlusion*sunlight;
                     float facing=0;
                     // Early out for night, terrain, opaque decks and negligible

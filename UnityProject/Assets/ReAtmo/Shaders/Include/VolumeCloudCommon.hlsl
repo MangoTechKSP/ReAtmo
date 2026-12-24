@@ -89,6 +89,15 @@ float LayerCoverage(float3 dirLayer, float footprint)
 
 sampler2D _RV_Terrain;
 float _RV_TerrainShadows;
+float4 _RV_Relief; // height span, floor, peak, cold-air pooling
+float GroundHeight(float encoded)
+{
+    return _RV_Relief.x>0 ? encoded*_RV_Relief.x+_RV_Relief.y : encoded*16.0;
+}
+float TerrainEdge(float2 uv)
+{
+    return max(abs(uv.x-0.5),abs(uv.y-0.5));
+}
 float4 _RV_East, _RV_North;  // tangent axes per km, UV at the camera
 float4 _RV_WakeBounds;
 float4 _RV_WakeNodes[12];  // camera-relative km, with radius in w
@@ -147,8 +156,9 @@ float TerrainLight(float3 rel, float altitude)
 {
     if (_RV_East.w <= 0.0 || _RV_TerrainShadows<=0) return 1.0;
     float2 uv = TerrainUV(rel);
-    float edge = max(abs(uv.x - 0.5), abs(uv.y - 0.5));
-    float height = tex2Dlod(_RV_Terrain, float4(uv, 0, 0)).g * 16.0;
+    float edge = TerrainEdge(uv);
+    UNITY_BRANCH if(edge>=0.5) return 1;
+    float height = GroundHeight(tex2Dlod(_RV_Terrain, float4(uv, 0, 0)).g);
     return 1.0 - (1.0 - smoothstep(0.4, 0.5, edge)) * smoothstep(0.025, 0.22, height - altitude);
 }
 

@@ -149,9 +149,11 @@ namespace ReAtmo.RenderCore
         public VolumeCloudLayer ShadowLayer;
         public VolumeSettings ShadowSettings;
         public float ShaftStrength;
-        public Texture Terrain;
+        public Texture Terrain, FogTerrain;
         public bool TerrainShadows=true;
         public Vector4 TerrainEast, TerrainNorth;
+        // Height span, floor, highest basin and fog switch. Zero span denotes legacy maps.
+        public Vector4 TerrainRelief;
         public const int WakeCapacity=12;
         public readonly Vector4[] WakeNodes=new Vector4[WakeCapacity];
         public readonly Vector4[] WakeMotion=new Vector4[WakeCapacity]; // span axis and age in seconds

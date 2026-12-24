@@ -89,6 +89,7 @@ namespace ReAtmo.EditorTools
                     OpticalViews();
                     if (only == "detail") CryogenicViews();
                 }
+                else if (only == "basin") BasinViews();
                 else if (only == "fogbow")
                 {
                     TestFlatCloudBounds();
@@ -3303,6 +3304,85 @@ namespace ReAtmo.EditorTools
             {
                 drawFlare = oldFlare;
             }
+        }
+
+        private static void BasinViews()
+        {
+            var cam=NewCamera(0.12f,300000f);
+            cam.fieldOfView=48;
+            cam.transform.rotation=Quaternion.Euler(1,0,0);
+            bool saved=drawFlare;
+            drawFlare=false;
+            var map=new Texture2D(24,24,TextureFormat.RGBA32,false,true)
+                { filterMode=FilterMode.Bilinear,wrapMode=TextureWrapMode.Clamp };
+            try
+            {
+                foreach(bool earth in new[]{false,true})
+                {
+                    if(earth)
+                    {
+                        luts.Release();
+                        medium=new AtmosphereMedium
+                        {
+                            GroundRadius=6371,Height=125,RayleighScaleHeight=8,MieScaleHeight=1.2f,
+                            RayleighScattering=new Vector3(.0464f,.1085f,.2648f)/8f,
+                            MieScattering=Vector3.one*.013f/1.2f,MieExtinction=Vector3.one*.015f/1.2f,
+                            Absorption=new Vector3(.00975f,.0282f,.0013f)/15,AbsorptionCenter=25,AbsorptionHalfWidth=15
+                        };
+                        luts=new AtmosphereLuts();
+                        luts.Build(lutMaterial,medium);
+                    }
+                    float floor=earth ? 4.2f : 2.4f;
+                    var v=new PlanetView { Name=earth ? "Earth" : "Kerbin",RadiusKm=medium.GroundRadius,
+                        Medium=medium,Luts=luts,ApplyBackground=true,SunDir=new Vector3(.71f,-.023f,.704f).normalized,
+                        CameraPosKm=Vector3.up*(medium.GroundRadius+floor+.088f),RadiationFog=.6f,
+                        Terrain=map,TerrainEast=new Vector4(1f/30,0,0,.5f),TerrainNorth=new Vector4(0,0,1f/30,.5f),
+                        TerrainRelief=new Vector4(2,floor,floor+.1f,0) };
+                    void Map(bool enclosed)
+                    {
+                        for(int y=0;y<24;y++)for(int x=0;x<24;x++)
+                        {
+                            float wall=Mathf.SmoothStep(0,1,Mathf.InverseLerp(1.8f,4.5f,Mathf.Abs(x-11.5f)));
+                            map.SetPixel(x,y,new Color(wall,wall,enclosed ? (1+127*wall)/255f : 128f/255f,0));
+                        }
+                        map.Apply(false,false);
+                    }
+                    Color32[] Capture(string suffix,float enabled)
+                    {
+                        v.TerrainRelief.w=enabled;
+                        Color32[] pixels=null;
+                        Render("dynamic-basin-"+v.Name+"-"+suffix,cam,v,capture:p=>pixels=p);
+                        return pixels;
+                    }
+                    int Diff(Color32[] a,Color32[] b)
+                    {
+                        int count=0;
+                        for(int i=0;i<a.Length;i++)
+                            if(Math.Abs(a[i].r-b[i].r)+Math.Abs(a[i].g-b[i].g)+Math.Abs(a[i].b-b[i].b)>3)count++;
+                        return count;
+                    }
+                    Map(true);
+                    var clear=Capture("off",0);
+                    int wet=Diff(clear,Capture("inversion",1));
+                    var eye=v.CameraPosKm;
+                    var orientation=cam.transform.rotation;
+                    v.CameraPosKm=Vector3.up*(medium.GroundRadius+floor+10);
+                    cam.transform.rotation=Quaternion.Euler(90,0,0);
+                    int overhead=Diff(Capture("overhead",1),Capture("overhead-off",0));
+                    Debug.Log($"[ReAtmoTest] {v.Name} overhead pool={overhead}");
+                    if(overhead<80) throw new Exception("High camera skipped thin basin fog");
+                    v.CameraPosKm=eye;
+                    cam.transform.rotation=orientation;
+                    v.RadiationFog=0;
+                    int wind=Diff(Capture("windy",1),Capture("windy-off",0));
+                    v.RadiationFog=.6f;
+                    Map(false);
+                    int exposed=Diff(Capture("exposed",1),Capture("exposed-off",0));
+                    Debug.Log($"[ReAtmoTest] {v.Name} basin fog inversion={wet}, windy={wind}, exposed={exposed}");
+                    if(wet<100 || wind>0 || exposed>0) throw new Exception("Basin fog controls failed");
+                }
+            }
+            finally { drawFlare=saved; UnityEngine.Object.DestroyImmediate(map); }
         }
 
         private static void FogBowViews()

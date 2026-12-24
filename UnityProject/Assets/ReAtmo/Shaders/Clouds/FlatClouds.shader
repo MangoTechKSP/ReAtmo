@@ -99,7 +99,7 @@ Shader "ReAtmo/Clouds/Flat"
                 float3 color = 0.0;
 
                 float c0, c1;
-                if (background && RaySphere(ray.origin, ray.dir, rc, c0, c1))
+                if (RaySphere(ray.origin, ray.dir, rc, c0, c1))
                 {
                     bool below = ray.originRadius < rc;
                     float tc = below ? c1 : c0;

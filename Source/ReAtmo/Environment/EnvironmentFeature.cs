@@ -25,7 +25,7 @@ namespace ReAtmo
         BoolSetting glStormFeedback;
         readonly WheelWeather wheels=new WheelWeather();
         readonly WaterTrail waterTrail=new WaterTrail();
-        BoolSetting jetWind,optics,haze,rainbow,moonBow,fogBow,evaporation,wetGrip,airWash,shipFoam,lens,tornadoes,reentryPlasma;
+        BoolSetting jetWind,optics,haze,basinFog,rainbow,moonBow,fogBow,evaporation,wetGrip,airWash,shipFoam,lens,tornadoes,reentryPlasma;
         Vector4 tornado;
         int tornadoFrame = -1;
         double tornadoSampleTime = double.NaN;
@@ -87,6 +87,7 @@ namespace ReAtmo
             jetWind=b.Bool("jetWind",true);
             optics=b.Bool("optics",true);
             haze=b.Bool("haze",true);
+            basinFog=b.Bool("basinFog",true);
             rainbow=b.Bool("rainbow",true);
             moonBow=b.Bool("moonBow",true);
             fogBow=b.Bool("fogBow",true);
@@ -162,7 +163,7 @@ namespace ReAtmo
             if(!run) wheels.Clear();
             else if(!wetGrip.Value || !weather.Value || !ReAtmoScene.LocalPassActive) wheels.ReleaseGrip();
             if(!run || previousMode!=mode.Value || !FlightGlobals.ready) ReleaseFlight();
-            if(!run || (!terrain.Value && owner?.ocean!=true && !(weather.Value && snowCover.Value))) patch.Clear();
+            if(!run || (!terrain.Value && !(haze.Value && basinFog.Value) && owner?.ocean!=true && !(weather.Value && snowCover.Value))) patch.Clear();
             if(!run || !ReAtmoScene.LocalPassActive || !ripples.Value) surface.Clear();
             audio.Trim(run && ReAtmoScene.LocalPassActive && weather.Value && sound.Value);
             if(!run || !ReAtmoScene.LocalPassActive)
@@ -417,7 +418,7 @@ namespace ReAtmo
                 climateTime=view.Time;
                 if(reset) vapour=particles=0;
                 bool craftNearby=craft!=null && (craft.GetWorldPos3D()-(Vector3d)camera).sqrMagnitude<9000000;
-                double ground=craftNearby ? craft.terrainAltitude : body.pqsController!=null && altitude<12
+                double ground=craftNearby ? craft.terrainAltitude : body.pqsController!=null && altitude<=32
                     ? body.TerrainAltitude(body.GetLatitude(camera),body.GetLongitude(camera),true) : 0;
                 float land=body.ocean && ground<=0 ? 0 : 1;
                 groundHeightKm=Mathf.Max(0,(float)ground*0.001f);
@@ -434,7 +435,7 @@ namespace ReAtmo
                 particles=Mathf.Clamp01(particles+dt*(dust*0.026f+(1-land)*wind*0.0006f-particles*sink));
                 climate.y*=land>0 ? 0.56f : 1;
                 radiationFog = body.bodyName=="Kerbin" || body.bodyName=="Earth"
-                    ? BoundaryAir.RadiationFog(temp,wind,amount,Vector3.Dot(up,view.SunDir),land,vapour) : 0;
+                    ? BoundaryAir.RadiationFog(groundTemperature,wind,amount,Vector3.Dot(up,view.SunDir),land,vapour) : 0;
             }
             view.RadiationFog=haze.Value ? radiationFog : 0;
             view.FogBow = fogBow.Value && haze.Value ? liquidFog : 0;
@@ -695,7 +696,8 @@ namespace ReAtmo
             PopulatePlasma(pv,craft,camera,a,inv);
             flightTrails.Fill(pv, body, camera, body.scaledBody != null ? body.scaledBody.transform.rotation : body.transform.rotation,
                 trailSmoke.Value && !externalTrails, contrails.Value);
-            if(alt<9 || (rainy && alt<12) || craft!=null) PopulateOptics(pv,body,craft,camera,up,air,alt,column);
+            bool basins=haze.Value && basinFog.Value && (body.bodyName=="Kerbin" || body.bodyName=="Earth");
+            if(alt<9 || (rainy && alt<12) || (basins && alt<=32) || craft!=null) PopulateOptics(pv,body,craft,camera,up,air,alt,column);
             // Always pin the precipitation lattice to this camera, even when
             // the weather deck is overhead. A stale anchor glued drops to the
             // cockpit and hid the backward stream of forward flight.
@@ -714,6 +716,14 @@ namespace ReAtmo
             }
             bool localEffects=alt<=18;
             bool drawOcean=pv.UnitsToKm<=0.001f && body.ocean && body.pqsController!=null && body.pqsController.isActive;
+            // Terrain can rise above the local weather cutoff in rescaled systems.
+            bool fogPatch=basins && pv.RadiationFog>0;
+            pv.TerrainShadows=terrain.Value && alt<=32;
+            if(alt<=32 && (fogPatch || pv.TerrainShadows || (localEffects && (drawOcean || (rainy && snowCover.Value)))))
+            {
+                patch.Sample(pv,body,air);
+                if(fogPatch) patch.BindFog(pv);
+            }
             if(!localEffects && !drawOcean)
             {
                 if(seaReady) PlanetPasses.ReleaseWater();
@@ -721,8 +731,6 @@ namespace ReAtmo
                 UpdateLens(pv,renderCamera,0,0,false);
                 return;
             }
-            pv.TerrainShadows=localEffects && terrain.Value;
-            if(localEffects && (terrain.Value || drawOcean || (rainy && snowCover.Value))) patch.Sample(pv,body,air);
             Vector3 offset=craft!=null ? (Vector3)(craft.GetWorldPos3D()-(Vector3d)camera)*0.001f : Vector3.zero;
             if(interaction.Value && craft!=null && offset.sqrMagnitude<225 && WithinWakeAltitude(a,(float)craft.altitude*0.001f))
             {

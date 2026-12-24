@@ -121,6 +121,7 @@ namespace ReAtmo.RenderCore
                     bake.SetVector("_RW_HeightX",new Vector4(tx.x,tx.y,tx.z,view.TerrainEast.w+Vector3.Dot(centre-eye,tx)));
                     bake.SetVector("_RW_HeightY",new Vector4(ty.x,ty.y,ty.z,view.TerrainNorth.w+Vector3.Dot(centre-eye,ty)));
                     bake.SetTexture("_RV_Terrain",view.Terrain);
+                    bake.SetVector("_RV_Relief",view.TerrainRelief);
                 }
                 bake.SetVector("_RE_Season",view.Season);
                 bake.SetVector("_RW_Thermal",new Vector4(view.Terrain!=null?1:0,view.SnowSurface.w,

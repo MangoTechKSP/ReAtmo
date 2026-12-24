@@ -148,7 +148,8 @@ float3 ThroughWater(PlanetRay ray,float3 off,float3 up,float3 transmitted,float3
             float z=SceneEyeDepth(SAMPLE_DEPTH_TEXTURE_LOD(_CameraDepthTexture,float4(uv,0,0)));
             float3 q=(off+transmitted*(travel*0.001))*(min(z,eye+190)/eye);
             float3 diff=q-off;
-            float depth=-dot(diff,up);
+            // Convert the camera-relative offset from km for the 1.5 to 16 cm surface fade.
+            float depth=-1000*dot(diff,up);
             float edge=saturate(20*min(min(uv.x,uv.y),min(1-uv.x,1-uv.y)));
             float weight=edge*smoothstep(0.015,0.16,depth)*(1-smoothstep(0.22,0.67,abs(z-eye)/max(1,travel)));
             weight*=1-smoothstep(0.13,0.24,ray.surfaceT);

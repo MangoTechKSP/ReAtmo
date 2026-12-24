@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.3.60
+
+- Add switchable valley fog for Kerbin and Earth. Integrate the sheltered inversion relative to the basin floor, including steep views from above the local fog layer. Retain independent rain shadows.
+- Encode the measured height range instead of truncating peaks at 16 km. Reuse the terrain lookup for cloud clearance and lighting, and keep near-camera cloud coverage on mixed-depth ridges.
+- Correct the shallow-water refraction fade to use metres and retain foreground, sky and depth rejection.
+
 ## 1.3.59
 
 - Reuse overlapping terrain samples on the same tangent grid and keep the last valid height, shadow and bathymetry map bound during incremental refreshes. Rebase for curvature, reject distant maps and never reuse them across bodies.
