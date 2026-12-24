@@ -69,6 +69,13 @@ namespace ReAtmo.Config
 
         /// <summary>Raised when the loaded configs or the active profile selection change.</summary>
         public static event Action Changed;
+        internal static event Action ActiveConfigsChanged;
+
+        private static void NotifyChanged(bool activeConfigsChanged)
+        {
+            if (activeConfigsChanged) ActiveConfigsChanged?.Invoke();
+            Changed?.Invoke();
+        }
 
         // ---------------------------------------------------------------- loading
 
@@ -164,7 +171,7 @@ namespace ReAtmo.Config
                 + byBody.Count + " bodies, " + profiles.Count + " profiles [" + string.Join(", ", profileOrder.ToArray()) + "]");
             foreach (string p in Problems) Log.Warn("config: " + p);
 
-            if (Changed != null) Changed();
+            NotifyChanged(true);
         }
 
         private const string ImportedUrlPrefix = "ReAtmo/Imported/";
@@ -321,8 +328,20 @@ namespace ReAtmo.Config
             get { return SettingsStore.GetString(GlobalKey, Auto); }
             set
             {
-                SettingsStore.SetString(GlobalKey, string.IsNullOrEmpty(value) ? Auto : value);
-                if (Changed != null) Changed();
+                string current = GlobalProfile;
+                string next = string.IsNullOrEmpty(value) ? Auto : value;
+                bool activeConfigsChanged = false;
+                if (current != next)
+                    foreach (string body in byBody.Keys)
+                    {
+                        if (Get(body, GetBodyOverride(body)) != null) continue;
+                        if (ReferenceEquals(ResolveWithoutOverride(body, current), ResolveWithoutOverride(body, next))) continue;
+                        activeConfigsChanged = true;
+                        break;
+                    }
+
+                SettingsStore.SetString(GlobalKey, next);
+                NotifyChanged(activeConfigsChanged);
             }
         }
 
@@ -334,9 +353,10 @@ namespace ReAtmo.Config
 
         public static void SetBodyOverride(string body, string profile)
         {
+            BodyConfig previous = Resolve(body);
             if (string.IsNullOrEmpty(profile)) SettingsStore.Remove(BodyKeyPrefix + body);
             else SettingsStore.SetString(BodyKeyPrefix + body, profile);
-            if (Changed != null) Changed();
+            NotifyChanged(!ReferenceEquals(previous, Resolve(body)));
         }
 
         internal static BodyConfig ResolveForBody(CelestialBody body)
@@ -409,10 +429,12 @@ namespace ReAtmo.Config
         /// </summary>
         public static BodyConfig Resolve(string body)
         {
-            BodyConfig cfg = Get(body, GetBodyOverride(body));
-            if (cfg != null) return cfg;
+            return Get(body, GetBodyOverride(body)) ?? ResolveWithoutOverride(body, GlobalProfile);
+        }
 
-            string global = GlobalProfile;
+        private static BodyConfig ResolveWithoutOverride(string body, string global)
+        {
+            BodyConfig cfg;
             if (global != Auto)
             {
                 cfg = Get(body, global);
