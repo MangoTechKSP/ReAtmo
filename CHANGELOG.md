@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.3.78
+
+- Exclude deployed and reefed ModuleParachute canopies from reentry and bow shock fitting, including multiple canopies on one part. Keep the rigid housing in the fit.
+- Skip periodic hull mesh scans during pause while retaining immediate updates on staging, craft or control-frame changes.
+
 ## 1.3.77
 
 - Advance the shallow-water patch once per simulation time across near and far cameras. Rebind the sampled waterline as each eye moves without uploading another texture.

@@ -11,9 +11,18 @@ namespace ReAtmo
         float nextFit;
         bool valid;
         Bounds bounds;
+        readonly System.Collections.Generic.List<Transform> canopies = new System.Collections.Generic.List<Transform>(2);
+
+        bool IsCanopy(Transform model)
+        {
+            for (int i = 0; i < canopies.Count; i++)
+                if (model.IsChildOf(canopies[i])) return true;
+            return false;
+        }
 
         internal void Clear()
         {
+            canopies.Clear();
             vessel = null;
             reference = null;
             valid = false;
@@ -24,7 +33,8 @@ namespace ReAtmo
         {
             Transform frame = craft.ReferenceTransform;
             float now = Time.realtimeSinceStartup;
-            if (craft != vessel || frame != reference || partCount != craft.parts.Count || now >= nextFit)
+            if (craft != vessel || frame != reference || partCount != craft.parts.Count ||
+                (now >= nextFit && Time.timeScale > 0))
             {
                 vessel = craft;
                 reference = frame;
@@ -35,6 +45,18 @@ namespace ReAtmo
                 foreach (Part part in craft.parts)
                 {
                     if (part == null) continue;
+                    // The canopy trails the capsule. Keep its housing but exclude
+                    // the fabric and suspension lines from the rigid hull.
+                    var modules = part.Modules;
+                    for (int i = 0; i < modules.Count; i++)
+                    {
+                        var chute = modules[i] as ModuleParachute;
+                        if (chute == null || string.IsNullOrEmpty(chute.canopyName) ||
+                            (chute.deploymentState != ModuleParachute.deploymentStates.SEMIDEPLOYED &&
+                             chute.deploymentState != ModuleParachute.deploymentStates.DEPLOYED)) continue;
+                        Transform canopy = part.FindModelTransform(chute.canopyName);
+                        if (canopy != null) canopies.Add(canopy);
+                    }
                     foreach (MeshFilter filter in part.FindModelComponents<MeshFilter>())
                     {
                         if (filter == null || !filter.gameObject.activeInHierarchy || filter.sharedMesh == null) continue;
@@ -44,6 +66,7 @@ namespace ReAtmo
 
                         Bounds mesh = filter.sharedMesh.bounds;
                         Transform model = filter.transform;
+                        if (IsCanopy(model)) continue;
                         Vector3 center = inverse * (model.TransformPoint(mesh.center) - frame.position);
                         Vector3 ext = mesh.extents;
                         Vector3 span = Abs(inverse * model.TransformVector(Vector3.right * ext.x))
@@ -60,6 +83,7 @@ namespace ReAtmo
                         }
                         valid = true;
                     }
+                    canopies.Clear();
                 }
             }
             worldCenter = frame.position + frame.rotation * bounds.center;
