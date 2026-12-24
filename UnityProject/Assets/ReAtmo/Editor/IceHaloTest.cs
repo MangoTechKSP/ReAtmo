@@ -43,11 +43,11 @@ namespace ReAtmo.EditorTools
                 resources.Add(m);
                 return m;
             }
-            RenderTexture Target(int w, int h, int depth)
+            RenderTexture Target(int w, int h, int depth, RenderTextureFormat format = RenderTextureFormat.ARGBHalf)
             {
-                var rt = new RenderTexture(w, h, depth, RenderTextureFormat.ARGBHalf, RenderTextureReadWrite.Linear);
+                var rt = new RenderTexture(w, h, depth, format, RenderTextureReadWrite.Linear);
                 resources.Add(rt);
-                if (!rt.Create() || rt.format != RenderTextureFormat.ARGBHalf) throw new Exception("Need ARGBHalf");
+                if (!rt.Create() || rt.format != format) throw new Exception("Need " + format);
                 return rt;
             }
             try
@@ -83,7 +83,8 @@ namespace ReAtmo.EditorTools
                 cam.transform.SetPositionAndRotation(Vector3.up * 200, Quaternion.Euler(-43, 0, 0));
                 var target = Target(W, H, 24);
                 var light = Target(W, H, 0);
-                var moments = nativeBuffers ? Target(W, H, 0) : null;
+                var moments = nativeBuffers ? Target(W, H, 0,
+                    VolumeCloudPass.MomentFormat(SystemInfo.SupportsRenderTextureFormat(RenderTextureFormat.RGHalf))) : null;
                 cam.targetTexture = target;
                 var reader = new Texture2D(W, H, TextureFormat.RGBAHalf, false, true);
                 resources.Add(reader);

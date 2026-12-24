@@ -51,11 +51,8 @@ float3 OctDecode(float2 uv)
 // footprint = angular size of the area being asked about.
 float2 LayerWeather(float3 dirLayer, float footprint)
 {
-    float texel = 2.2 / _RV_CovSize.x;
-    float lod = clamp(log2(max(footprint / texel, 1.0)), 0.0, _RV_CovSize.y);
-    // Stay half a texel inside the square: the map does not wrap like an ordinary texture.
-    float2 uv = clamp(OctEncode(dirLayer), 0.5 / _RV_CovSize.x, 1.0 - 0.5 / _RV_CovSize.x);
-    float2 amount = tex2Dlod(_RV_CoverageMap, float4(uv, 0.0, lod)).rg;
+    float2 amount = 0;
+    float blend = 0;
     UNITY_BRANCH if (_RV_TileActive>0 && footprint<0.0011)
     {
         float3 q=mul((float3x3)_RV_TileFrame,dirLayer);
@@ -70,11 +67,24 @@ float2 LayerWeather(float3 dirLayer, float footprint)
         float edge=max(abs(tc.x),abs(tc.y));
         if((_RV_Page.z>0 || q.z>0.97) && edge<0.5)
         {
-            float pitch = _RV_Page.z>0 ? _RV_Page.w : 7447.27;
-            float2 fine=tex2Dlod(_RV_Tile,float4(tc+0.5,0,max(0.0,log2(max(footprint*pitch,1.0))))).rg;
-            float blend=(1-smoothstep(0.31,0.49,edge))*(1-smoothstep(0.00055,0.0011,footprint));
-            amount=lerp(amount,fine,blend);
+            blend=(1-smoothstep(0.31,0.49,edge))*(1-smoothstep(0.00055,0.0011,footprint));
+            UNITY_BRANCH if (blend > 0)
+            {
+                float pitch = _RV_Page.z>0 ? _RV_Page.w : 7447.27;
+                amount=tex2Dlod(_RV_Tile,float4(tc+0.5,0,max(0.0,log2(max(footprint*pitch,1.0))))).rg;
+            }
         }
+    }
+    // Only the transition needs both textures. Inside the page the global
+    // projection and trilinear fetch contribute nothing to the result.
+    UNITY_BRANCH if (blend < 1)
+    {
+        float texel = 2.2 / _RV_CovSize.x;
+        float lod = clamp(log2(max(footprint / texel, 1.0)), 0.0, _RV_CovSize.y);
+        // Stay half a texel inside the square: the map does not wrap like an ordinary texture.
+        float2 uv = clamp(OctEncode(dirLayer), 0.5 / _RV_CovSize.x, 1.0 - 0.5 / _RV_CovSize.x);
+        float2 coarse = tex2Dlod(_RV_CoverageMap, float4(uv, 0.0, lod)).rg;
+        amount = lerp(coarse, amount, blend);
     }
     float threshold = 1.0 - _RV_Shell.z;
     amount.x += _RV_Regime.z;

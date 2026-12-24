@@ -135,6 +135,56 @@ namespace ReAtmo.EditorTools
                 File.WriteAllBytes(Path.Combine(output, "cloud-uniforms.rgba16f"), batch[0]);
                 File.WriteAllBytes(Path.Combine(output, "cloud-mask.rgba8"), batch[1]);
                 Debug.Log("[ReAtmoTest] cloud-uniforms: exact colour and flare mask, controls passed");
+                if (VolumeCloudPass.MomentFormat(false) != RenderTextureFormat.ARGBHalf ||
+                    VolumeCloudPass.MomentFormat(true) != RenderTextureFormat.RGHalf)
+                    throw new Exception("Cloud moment format fallback");
+                if (SystemInfo.SupportsRenderTextureFormat(RenderTextureFormat.RGHalf))
+                {
+                    // Compare the actual march pass on both MRT layouts. The far
+                    // layer must be attenuated by the near fragment's source alpha.
+                    var light = Target(241, 137, RenderTextureFormat.ARGBHalf, Color.black);
+                    var wide = Target(241, 137, VolumeCloudPass.MomentFormat(false), Color.black);
+                    var compact = Target(241, 137, VolumeCloudPass.MomentFormat(true), Color.black);
+                    var vs = new VolumeSettings { Steps = 36, Downscale = 1, LightSteps = 2 };
+                    tiled.LocalTile = null;
+                    low.Coverage = high.Coverage = 1;
+                    plain.Density = tiled.Density = 1.5f;
+                    byte[] March(RenderTexture target, bool far, bool near)
+                    {
+                        cb.Clear();
+                        PlanetPasses.SetCamera(cb, cam, s);
+                        PlanetPasses.FillCommon(pv, cam, s);
+                        cb.SetRenderTarget(new RenderTargetIdentifier[] { light, target }, light);
+                        cb.ClearRenderTarget(false, true, Color.black);
+                        void Draw(VolumeCloudLayer layer)
+                        {
+                            VolumeCloudPass.FillLayer(PlanetPasses.block, pv, layer, vs);
+                            cb.DrawProcedural(Matrix4x4.identity, volume, 1, MeshTopology.Triangles, 3, 1, PlanetPasses.block);
+                        }
+                        if (far) Draw(plain);
+                        if (near) Draw(tiled);
+                        cb.SetRenderTarget(BuiltinRenderTextureType.CameraTarget);
+                        cam.AddCommandBuffer(CameraEvent.BeforeForwardAlpha, cb);
+                        try { cam.Render(); }
+                        finally { cam.RemoveCommandBuffer(CameraEvent.BeforeForwardAlpha, cb); }
+                        return Read(target, TextureFormat.RGBAHalf);
+                    }
+                    var farOnly = March(wide, true, false);
+                    var nearOnly = March(wide, false, true);
+                    var both = March(wide, true, true);
+                    var packed = March(compact, true, true);
+                    int mixed = 0;
+                    for (int i = 0; i < both.Length; i += 8)
+                    {
+                        for (int j = i; j < i + 4; j++)
+                            if (both[j] != packed[j]) throw new Exception("RGHalf cloud moment mismatch at byte " + j);
+                        if (BitConverter.ToUInt16(nearOnly, i + 2) > 0 && BitConverter.ToUInt16(farOnly, i + 2) > 0 &&
+                            BitConverter.ToUInt16(both, i + 2) > BitConverter.ToUInt16(nearOnly, i + 2) &&
+                            BitConverter.ToUInt16(nearOnly, i + 6) < 0x3c00) mixed++;
+                    }
+                    if (mixed < 100) throw new Exception("Insufficient overlapping cloud fragments: " + mixed);
+                    Debug.Log("[ReAtmoTest] cloud moments exact, mixed pixels=" + mixed);
+                }
                 cam.targetTexture = null;
             }
             finally
