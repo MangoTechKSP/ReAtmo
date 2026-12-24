@@ -117,6 +117,12 @@ namespace ReAtmo.Rendering
 
         public static Dictionary<string, PlanetAssets>.ValueCollection All { get { return byBody.Values; } }
 
+        internal static bool HasReadyAtmosphere(string body)
+        {
+            return body != null && byBody.TryGetValue(body, out var assets)
+                && assets.Medium != null && !assets.Medium.IsVacuum && assets.LutsReady;
+        }
+
         /// <returns>Null when no config covers the body or the config has nothing drawable.</returns>
         public static PlanetAssets Get(string body, double radiusM, double atmosphereHeightM)
         {

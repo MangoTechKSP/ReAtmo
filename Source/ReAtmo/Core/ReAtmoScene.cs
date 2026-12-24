@@ -123,7 +123,7 @@ namespace ReAtmo
             if (!running) return;
             StockSuppressor.UpdateSun();
             var air = FeatureRegistry.Get<AtmosphereFeature>();
-            if (air != null) air.Lighting.UpdateLocal(Active && LocalPassActive && air.IsRunning,
+            if (air != null) air.Lighting.UpdateLocal(Active && LocalPassActive && air.CanReplaceSky,
                 air.ReflectedLightGain, air.EclipseLighting, air.MoonShadows);
         }
 
@@ -163,7 +163,7 @@ namespace ReAtmo
 
             var atmosphere = FeatureRegistry.Get<AtmosphereFeature>();
             atmosphere?.SyncEntry(Active);
-            StockSuppressor.Sync(Active && atmosphere != null && atmosphere.IsRunning, Active && flare != null && flare.IsRunning);
+            StockSuppressor.Sync(Active && atmosphere?.CanReplaceSky == true, Active && flare?.CanReplaceFlare == true);
         }
 
         private Camera RenderingCamera(CameraKind kind)

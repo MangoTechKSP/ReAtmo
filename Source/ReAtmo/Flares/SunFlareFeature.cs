@@ -68,7 +68,8 @@ namespace ReAtmo.Flares
         private BoolSetting diffraction, fineRings, irisHalo, sensorBloom, clouds, exhaustFlare;
         private Material lens, flatClouds, volumetricClouds;
         private readonly SunFlareView emitter = new SunFlareView();
-        internal bool NeedsEngineSnapshot => IsRunning && exhaustFlare.Value && lens != null && ReAtmoScene.LocalPassActive;
+        internal bool CanReplaceFlare => IsRunning && lens != null;
+        internal bool NeedsEngineSnapshot => CanReplaceFlare && exhaustFlare.Value && ReAtmoScene.LocalPassActive;
         private readonly SunFlareStyle nozzleLens = new SunFlareStyle
         {
             Color = new Color(1, 0.64f, 0.39f), Glow = 0.82f, Size = 0.48f,
@@ -90,6 +91,7 @@ namespace ReAtmo.Flares
 
         public override void Create()
         {
+            if (!PlatformCaps.FloatRenderTargets) return;
             lens = ShaderLibrary.CreateMaterial(SunFlarePass.FlareShader);
             flatClouds = ShaderLibrary.CreateMaterial(PlanetPasses.FlatCloudShader);
             volumetricClouds = ShaderLibrary.CreateMaterial(VolumeCloudPass.ShaderName);
@@ -100,6 +102,7 @@ namespace ReAtmo.Flares
             UnityEngine.Object.Destroy(lens);
             UnityEngine.Object.Destroy(flatClouds);
             UnityEngine.Object.Destroy(volumetricClouds);
+            lens = flatClouds = volumetricClouds = null;
             emitter.Clouds.Clear();
             SunFlareStyles.Clear();
         }

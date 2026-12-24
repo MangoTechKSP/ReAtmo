@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.3.55
+
+- Keep stock and Mirage atmosphere visuals visible until the replacement lookup tables are ready on each body. Restore them when shader resources change.
+- Keep the stock sun flare when the lens pass cannot run, and skip unsupported shader materials.
+
 ## 1.3.54
 
 - Copy overlapping shallow-water grid rows when the interaction field moves and keep new boundary cells at rest.
