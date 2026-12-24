@@ -46,7 +46,11 @@ namespace ReAtmo.Clouds
 
         /// <returns>Null when the layer has nothing to draw from (no PROCEDURAL node and no usable coverage map).</returns>
         public static FlatCloudLayer Build(CloudLayerConfig cfg, string owner, double radiusM, double atmosphereHeightM)
+            => Build(cfg, owner, radiusM, atmosphereHeightM, out _);
+
+        internal static FlatCloudLayer Build(CloudLayerConfig cfg, string owner, double radiusM, double atmosphereHeightM, out float bottomKm)
         {
+            bottomKm = 0;
             ConfigNode node = cfg.Node;
             ConfigNode procedural = node.GetNode("PROCEDURAL");
             Texture map = ResolveMap(cfg, owner);
@@ -56,7 +60,32 @@ namespace ReAtmo.Clouds
             double h = atmosphereHeightM > 0.0 ? atmosphereHeightM : radiusM * 0.1;
             double altitudeM = MediumBuilder.LengthOr(node, "altitude", (cfg.Volumetric ? 0.02 : 0.07) * h, radiusM, h);
             double thicknessM = MediumBuilder.LengthOr(node, "thickness", (cfg.Volumetric ? 0.05 : 0.02) * h, radiusM, h);
-            if (cfg.Volumetric) altitudeM += thicknessM * 0.5;
+            // Translated layers describe vertical extent on each type.
+            // Use their union when no explicit thickness overrides it.
+            var types = cfg.Volumetric ? node.GetNode("TYPES") : null;
+            if (types != null && !node.HasValue("thickness"))
+            {
+                double low = double.PositiveInfinity, high = 0.0;
+                foreach (var item in types.GetNodes("TYPE"))
+                {
+                    double lo = MediumBuilder.LengthOr(item, "bottom", 0, radiusM, h);
+                    double hi = MediumBuilder.LengthOr(item, "top", 0, radiusM, h);
+                    if (hi <= lo) continue;
+                    low = System.Math.Min(low, lo);
+                    high = System.Math.Max(high, hi);
+                }
+                if (high > low)
+                {
+                    altitudeM = low;
+                    thicknessM = high - low;
+                }
+            }
+            // Derive the proxy, weather frequencies and wind radius from the same shell.
+            if (cfg.Volumetric)
+            {
+                bottomKm = (float)(altitudeM / 1000.0);
+                altitudeM += thicknessM * 0.5;
+            }
             double shellM = radiusM + altitudeM;
 
             var layer = new FlatCloudLayer

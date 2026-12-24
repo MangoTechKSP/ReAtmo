@@ -9,7 +9,7 @@ namespace ReAtmo.Clouds
     {
         public static VolumeCloudLayer Build(CloudLayerConfig cfg, string owner, double radiusM, double atmosphereHeightM)
         {
-            FlatCloudLayer flat = FlatLayerBuilder.Build(cfg, owner, radiusM, atmosphereHeightM);
+            FlatCloudLayer flat = FlatLayerBuilder.Build(cfg, owner, radiusM, atmosphereHeightM, out float bottomKm);
             if (flat == null) return null;
 
             double h = atmosphereHeightM > 0.0 ? atmosphereHeightM : radiusM * 0.1;
@@ -20,31 +20,10 @@ namespace ReAtmo.Clouds
                 Name = cfg.Name,
                 Flat = flat,
                 Regime = flat.WeatherTypes ? CloudForms.Regime(node.GetValue("form")) : Vector4.zero,
-                BottomKm = flat.AltitudeKm - 0.5f * flat.ThicknessKm,
+                BottomKm = bottomKm,
                 ThicknessKm = flat.ThicknessKm,
                 ShadowStrength = flat.ShadowStrength
             };
-            // Translated layers describe vertical extent on each type.
-            // Use their union when no explicit thickness overrides it.
-            var types = node.GetNode("TYPES");
-            if (types != null && !node.HasValue("thickness"))
-            {
-                double low = double.PositiveInfinity, high = 0.0;
-                foreach (var item in types.GetNodes("TYPE"))
-                {
-                    double lo = MediumBuilder.LengthOr(item, "bottom", 0, radiusM, h);
-                    double hi = MediumBuilder.LengthOr(item, "top", 0, radiusM, h);
-                    if (hi <= lo) continue;
-                    low = System.Math.Min(low, lo);
-                    high = System.Math.Max(high, hi);
-                }
-                if (high > low)
-                {
-                    layer.BottomKm = (float)(low * 0.001);
-                    flat.ThicknessKm = layer.ThicknessKm = (float)((high - low) * 0.001);
-                    flat.AltitudeKm = layer.BottomKm + layer.ThicknessKm * 0.5f;
-                }
-            }
             layer.Density = Mathf.Max(0f, MediumBuilder.Float(node.GetValue("density"), layer.Density));
             if (volume != null)
             {
