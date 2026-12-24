@@ -132,13 +132,23 @@ float3 ThroughWater(PlanetRay ray,float3 off,float3 up,float3 transmitted,float3
     float surfaceAltitude = SeaAltitude(off,up,_RA_Radii.x,_RE_Origin.z*0.001);
     float receiverAltitude = SeaAltitude(endpoint,up,_RA_Radii.x,_RE_Origin.z*0.001);
     float drop = surfaceAltitude-receiverAltitude;
-    if (drop < -0.04) return WaterTransmission(bed,deep,opticalPath,turbidity);
+    // A rising ray can enter a crest and hit a submerged wing above
+    // the entry point. Check the actual surface only on that uncommon path.
+    // Refracting down to a higher receiver has no solution, so keep the
+    // original sample and attenuate over the segment behind the crest.
+    float path=max(0,drop)/max(0.19,-dot(transmitted,up));
+    UNITY_BRANCH if (drop < 0)
+    {
+        float clearance=1;
+        UNITY_BRANCH if(ray.sceneT<0.19)
+            clearance=WaterDistance(endpoint,up,east,north,_RE_Origin.z*0.001);
+        if(clearance<0) path=direct*smoothstep(0,0.04,-drop);
+        else if(drop < -0.04) return WaterTransmission(bed,deep,opticalPath,turbidity);
+    }
 
     // A nearby submerged vessel is a short water path in a deep ocean.
-    // Only the specular field and the search offset depend on viewing range.
-    float path=max(0,drop)/max(0.19,-dot(transmitted,up));
     float3 target=scene;
-    UNITY_BRANCH if(ray.surfaceT<0.24 && path>0.06)
+    UNITY_BRANCH if(drop>0 && ray.surfaceT<0.24 && path>0.06)
     {
         float travel=path;
         float eye;
@@ -162,7 +172,7 @@ float3 ThroughWater(PlanetRay ray,float3 off,float3 up,float3 transmitted,float3
         }
     }
     float3 source=TargetToLinear(target);
-    UNITY_BRANCH if(path<32 && sun!=0)
+    UNITY_BRANCH if(drop>0 && path<32 && sun!=0)
     {
         float depth=max(0,1000*dot(off-endpoint,up));
         float3 light=WaterSun(up);
@@ -170,6 +180,15 @@ float3 ThroughWater(PlanetRay ray,float3 off,float3 up,float3 transmitted,float3
         float focus=FocusedLight(_RE_Origin.xy+OceanPlane(intercept,east,north));
         source*=1+(focus-1)*sun*smoothstep(0,0.5,depth)*(1-smoothstep(12,32,path));
     }
-    opticalPath = path;
-    return WaterTransmission(source,deep,path,turbidity);
+    float3 result=WaterTransmission(source,deep,path,turbidity);
+    // At grazing angles the vertical drop can still be small at the
+    // search limit. Fade both radiance and its depth-dependent tint.
+    UNITY_BRANCH if(direct>150)
+    {
+        float fade=smoothstep(150,180,direct);
+        result=lerp(result,WaterTransmission(bed,deep,opticalPath,turbidity),fade);
+        path=lerp(path,opticalPath,fade);
+    }
+    opticalPath=path;
+    return result;
 }

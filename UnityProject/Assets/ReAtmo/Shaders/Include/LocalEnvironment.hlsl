@@ -428,6 +428,9 @@ void DistantSnow(PlanetRay ray,float3 hit,float localSnow,float blend,inout floa
 void ApplyEnvironment(FullscreenVaryings i,inout float3 scene,inout float3 lum,inout float3 trans,inout float shadow)
 {
     PlanetRay ray=BuildPlanetRay(i);
+    // Submerged cameras bypass MarchAtmosphere. Preserve the far pass
+    // wherever the near camera cleared depth but retained its colour.
+    if(!ray.geometry && _RA_Flags.y<0.5) discard;
     float3 up=normalize(ray.origin);
     float3 east=_RE_East.xyz,north=cross(up,east);
     float sun=smoothstep(-0.032,0.28,dot(up,_RA_SunDir.xyz));
@@ -452,6 +455,7 @@ void ApplyEnvironment(FullscreenVaryings i,inout float3 scene,inout float3 lum,i
         waterT=IntersectSea(ray,up,east,north,eye,waterT,submerged);
     UNITY_BRANCH if(submerged)
     {
+        if(BehindBody(ray.worldDir)) discard;
         scene=SubmergedView(ray,up,east,north,_RE_WaterClearance,waterT,sun,scene);
         trans=1;lum=0;shadow=1;
         return;

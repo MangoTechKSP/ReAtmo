@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.3.91
+
+- Keep near-camera water from overwriting the far camera through cleared depth. Skip the atmospheric march for submerged views.
+- Preserve submerged wings behind rising crests, fading transmission at the edge of the receiver search to avoid a hard pop.
+
 ## 1.3.90
 
 - Reuse the cloud drift rotation across cameras and share the common endpoint of adjacent Earth wind forecasts in both time directions, including the year boundary.
