@@ -48,6 +48,29 @@ namespace ReAtmo.RenderCore
 
         // Weather maps store coverage and convective development separately.
         public bool WeatherTypes, Cirrus, AnnualWeather, SurfaceClimate;
+        // Native RG atlases carry the low and ice decks together. Imported
+        // weather charts retain their coverage/development convention.
+        public bool NativeAtlas;
+        public double YearSeconds = EarthWeather.Year;
+        public double YearPhase(double time)
+        {
+            double phase = time % YearSeconds / YearSeconds;
+            return phase < 0 ? phase + 1 : phase;
+        }
+        public double ForecastTime(double time) => NativeAtlas ? YearPhase(time) * EarthWeather.Year : time;
+
+        public Matrix4x4 Drift(double time)
+        {
+            if (AnnualWeather) return Matrix4x4.identity;
+            if (!NativeAtlas) return WindField.Rotation(time, ShellRadiusM, WindSpeed);
+            if (!WindField.Enabled || WindSpeed == 0) return Matrix4x4.identity;
+            // Close the trajectory at the orbital seam. Round to a whole
+            // number of turns, keeping the wind close to its configured speed.
+            double turns = System.Math.Round(YearSeconds * WindSpeed / (2 * System.Math.PI * ShellRadiusM));
+            double phase = YearPhase(time);
+            double angle = turns * phase + 0.006 * System.Math.Sin(phase * 26 * System.Math.PI);
+            return Matrix4x4.Rotate(Quaternion.AngleAxis((float)(-360 * (angle % 1)), Vector3.up));
+        }
         public bool VolumeProxy;
         public float ShellRadiusM;
         public Texture SurfaceColor;

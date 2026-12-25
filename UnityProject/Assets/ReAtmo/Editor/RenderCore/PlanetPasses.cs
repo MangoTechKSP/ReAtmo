@@ -307,6 +307,7 @@ namespace ReAtmo.RenderCore
             // Annual weather is advected by the geographic wind map. A second
             // global rotation here would drag the storm tracks across land.
             if (layer.AnnualWeather) return pv.WorldToBody;
+            if (layer.NativeAtlas) return layer.Drift(pv.Time) * pv.WorldToBody;
             float shell = pv.RadiusKm + layer.AltitudeKm;
             return WindField.Rotation(pv.Time, shell * 1000f, layer.WindSpeed) * pv.WorldToBody;
         }
@@ -321,16 +322,19 @@ namespace ReAtmo.RenderCore
             target.SetVector(ShaderIds.CloudShape, new Vector4(layer.Bands, layer.Erosion, (float)phase, 0f));
 
             bool hasMap = layer.CoverageMap != null;
-            bool surface = layer.SurfaceClimate && layer.SurfaceColor != null && !hasMap;
+            bool surface = layer.SurfaceClimate && layer.SurfaceColor != null && (!hasMap || layer.NativeAtlas);
             target.SetVector(ShaderIds.CloudClimate, new Vector4(layer.WeatherTypes ? 1 : 0, layer.Cirrus ? 1 : 0,
                 surface ? layer.SurfaceColor.width : 0, layer.AnnualWeather ? 1 : 0));
             if (surface)
             {
                 target.SetVector("_RC_SurfaceUV", layer.SurfaceUV);
-                target.SetMatrix("_RC_ToBody", WindField.Rotation(time, layer.ShellRadiusM, layer.WindSpeed).transpose);
+                target.SetMatrix("_RC_ToBody", layer.Drift(time).transpose);
+                // Stock surface climate and Earth's wind never run together.
+                if (layer.NativeAtlas) target.SetTexture("_RW_Wind", layer.SurfaceColor);
             }
-            if (layer.AnnualWeather) EarthWeather.Bind(target, time);
-            target.SetVector(ShaderIds.CloudMap, new Vector4(hasMap ? 1f : 0f, hasMap ? layer.CoverageMap.width : 1f, layer.MapLongitudeOffset, layer.MapGain));
+            if (layer.AnnualWeather) EarthWeather.Bind(target, layer.ForecastTime(time));
+            target.SetVector(ShaderIds.CloudMap, new Vector4(layer.NativeAtlas ? 2f : hasMap ? 1f : 0f,
+                hasMap ? layer.CoverageMap.width : 1f, layer.MapLongitudeOffset, layer.MapGain));
             target.SetVector(ShaderIds.CloudMapChannel, layer.MapChannel);
             target.SetTexture(ShaderIds.CloudCoverageMap, hasMap ? layer.CoverageMap : surface ? layer.SurfaceColor : Texture2D.blackTexture);
         }
@@ -343,9 +347,11 @@ namespace ReAtmo.RenderCore
             Vector4 cells=Vector4.zero;
             if(active)
             {
-                double cycle=System.Math.Floor(pv.Time/17);
-                cells=new Vector4(Mathf.Clamp(Mathf.Round(pv.RadiusKm/65),32,128),
-                    (float)(pv.Time-17*cycle),(float)(cycle-65536*System.Math.Floor(cycle/65536)),layer.WeatherTypes?1:0);
+                double cycle=System.Math.Floor(pv.Time/12);
+                float resolution = layer.NativeAtlas ? (layer.AnnualWeather ? 98 : 32) :
+                    Mathf.Clamp(Mathf.Round(pv.RadiusKm/65),32,128);
+                cells=new Vector4(resolution,
+                    (float)(pv.Time-12*cycle),(float)(cycle-65536*System.Math.Floor(cycle/65536)),layer.WeatherTypes?1:0);
                 Vector4 stroke=pv.CloudStroke;
                 if(stroke.w>0)
                 {

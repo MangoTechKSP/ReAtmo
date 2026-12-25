@@ -64,7 +64,7 @@ float3 FlatDrift(float3 p)
 float FlatOpacity(float3 p, float footprint, float2 weather, out float relief)
 {
     relief = 0;
-    if (_RC_Jets > 0.5 || _RC_Shape.y <= 0)
+    if (_RC_Jets > 0.5 || _RC_Shape.y <= 0 || (_RC_Map.x > 1.5 && _RC_Climate.y > 0.5))
         return CloudOpacity(p,footprint,true,weather.x);
 
     float strength = saturate(1.85 * _RC_Shape.y);

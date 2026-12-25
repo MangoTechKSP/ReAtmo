@@ -9,7 +9,11 @@ namespace ReAtmo
         GameObject node;
         AudioSource rain, thunder;
         int updated=-1;
-        double played=double.NaN;
+        // Thunder can arrive several flash intervals later.
+        readonly double[] arrival=new double[8];
+        readonly float[] volume=new float[8];
+        double scheduled=double.NaN, lastTime;
+        int next;
         float quietSince;
 
         static AudioClip Synthesize(bool storm)
@@ -45,16 +49,38 @@ namespace ReAtmo
             clip.SetData(samples,0);
             return clip;
         }
-        public void Tick(float amount,double strike,float age,float distanceKm,float strikeStrength)
+        public void Tick(float amount,double strike,float age,float distanceKm,float strikeStrength,double time)
         {
             updated=Time.frameCount;
-            if((amount<=0.005f && strikeStrength<=0.52f) || Time.timeScale==0)
+            if(time<lastTime) Clear();
+            lastTime=time;
+            if(strikeStrength>0 && scheduled!=strike && age>=0 && age<1)
+            {
+                scheduled=strike;
+                arrival[next]=time-age+distanceKm/0.343;
+                volume[next]=0.84f/(1+distanceKm*0.26f);
+                next=(next+1)%arrival.Length;
+            }
+            float rumble=0;
+            bool pending=false;
+            for(int i=0;i<arrival.Length;i++)
+            {
+                if(volume[i]<=0) continue;
+                if(time<arrival[i] || Time.timeScale==0)
+                {
+                    pending=true;
+                    continue;
+                }
+                if(time-arrival[i]<0.55) rumble=Mathf.Max(rumble,volume[i]);
+                volume[i]=0;
+            }
+            if((amount<=0.005f && rumble<=0) || Time.timeScale==0)
             {
                 if(node!=null)
                 {
                     rain.volume=0;
                     if(Time.timeScale==0) thunder.Stop();
-                    if(Time.realtimeSinceStartup-quietSince>6) Clear();
+                    if(!pending && Time.realtimeSinceStartup-quietSince>6) Clear();
                 }
                 return;
             }
@@ -68,13 +94,10 @@ namespace ReAtmo
             }
             float gain=Mathf.Clamp01(GameSettings.SHIP_VOLUME);
             rain.volume=amount*0.52f*gain;
-            float delay=distanceKm/0.343f;
-            if(strikeStrength>0.52f && played!=strike && age>=delay && age<delay+0.55f)
+            if(rumble>0)
             {
-                played=strike;
                 if(thunder.clip==null) thunder.clip=Synthesize(true);
-                thunder.volume=0.84f*gain/(1+distanceKm*0.26f);
-                thunder.Play();
+                thunder.PlayOneShot(thunder.clip,rumble*gain);
             }
         }
 
@@ -84,6 +107,8 @@ namespace ReAtmo
         }
         public void Clear()
         {
+            scheduled=double.NaN;
+            System.Array.Clear(volume,0,volume.Length);
             if(node==null) return;
             rain.Stop(); thunder.Stop();
             Object.Destroy(rain.clip);

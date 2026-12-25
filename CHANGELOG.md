@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.4.2
+
+- Add native 16,384 × 8,192 vector charts for Earth, Kerbin and Laythe. Earth's large-scale cloud distribution uses NASA Aqua/MODIS climatology. The stock worlds share an independently generated chart.
+- Give clear skies an extensive, low-opacity ice layer with wave trains and isolated wisps. Its coverage is independent of rain and storm formation.
+- Repeat cloud motion over the planet's orbital year and scale the decks with radius. Keep Earth's seasonal tropical cyclone tracks and delayed thunder.
+- Vary nearby lightning frequency with liquid precipitation intensity. Allow stronger storms to flash more often and vary the timing of distant cloud illumination.
+
 ## 1.4.1
 
 - Scan installed plugins at startup. Block competing Scatterer and EVE runtimes, warn about TUFX and overlapping effects, and show automatic handoffs in Overview. Yield flight loads to FAR without changing saved settings.

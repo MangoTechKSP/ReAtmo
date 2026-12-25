@@ -14,6 +14,11 @@ $files = [ordered]@{
     'LICENSE' = Join-Path $root 'LICENSE'
     'THIRD_PARTY_NOTICES.md' = Join-Path $root 'THIRD_PARTY_NOTICES.md'
 }
+foreach ($atlas in 'Earth','Stock') {
+    $path = Join-Path $PSScriptRoot "local-clouds/atlas/$atlas.rav"
+    if (!(Test-Path -LiteralPath $path)) { throw 'Build the public atlases with build/build-atlas.py first.' }
+    $files["PluginData/Weather/$atlas.rav"] = $path
+}
 $targets = @{
     StandaloneWindows64 = 'reatmo-windows.bundle'
     StandaloneLinux64 = 'reatmo-linux.bundle'

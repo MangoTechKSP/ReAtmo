@@ -159,6 +159,19 @@ namespace ReAtmo.Clouds
         // inputs across scene loads on machines with sufficient graphics memory.
         private static readonly Dictionary<string, Texture2D> vectorMaps = new Dictionary<string, Texture2D>();
 
+        internal static Texture2D Atlas(string body)
+        {
+            string path = "ReAtmo/PluginData/Weather/" + (body == "Earth" ? "Earth" : "Stock") + ".rav";
+            if (reported.Contains(path)) return null;
+            try { return Source(path, null); } // RAV2 goes directly into vectorMaps.
+            catch (System.Exception e)
+            {
+                reported.Add(path);
+                Log.Warn("Using procedural weather for " + path + ": " + e.Message);
+                return null;
+            }
+        }
+
         public static void ClearMaps(bool changingScene = false)
         {
             foreach (Texture tex in owned)

@@ -56,11 +56,12 @@ float LightningPulse(float3 n, float footprint)
     float2 uv = (face.xy * 0.5 + 0.5) * _RL_Cells.x;
     uint cell = (uint)face.z * 65536u + (uint)uv.y * 256u + (uint)uv.x;
     uint h = StormBits(cell);
-    float phase = _RL_Cells.y + float(h & 65535u) * (17.0 / 65536.0);
+    float phase = _RL_Cells.y + float(h & 65535u) * (12.0 / 65536.0);
     uint tick = (uint)_RL_Cells.z;
-    if (phase >= 17) { phase -= 17; tick++; }
-    if (phase >= 0.61) return nearby;
+    if (phase >= 12) { phase -= 12; tick++; }
     uint bits = StormBits(h + (tick & 65535u) * 131071u);
+    phase -= float((bits >> 25) & 127u) * (6.0/127.0);
+    if (phase < 0 || phase >= 0.61) return nearby;
     float2 centre = 0.32 + float2(bits & 255u,(bits >> 8) & 255u) * (0.36 / 255.0);
     float2 delta = frac(uv) - centre;
     float d2 = dot(delta,delta);

@@ -21,6 +21,48 @@ namespace ReAtmo.RenderCore
 
         /// <summary>Extinction per kilometre where the cloud is fully dense.</summary>
         public float Density = 9f;
+
+        // Default lengths are authored in metres, embedded profiles in H or R.
+        // Keep angular extent and integrated extinction fixed under rescaling.
+        public FlatCloudLayer ApplyAtlas(string body, Texture atlas, double radius, double height,
+            double year, bool embedded)
+        {
+            bool earth = body == "Earth", moon = body == "Laythe";
+            double reference = earth ? 6371000 : moon ? 500000 : 600000;
+            float scale = (float)(radius / reference);
+            float vertical = embedded ? (float)(radius / reference * (earth ? 140000 : moon ? 50000 : 70000)
+                / System.Math.Max(1, height)) : scale;
+            BottomKm *= vertical;
+            ThicknessKm *= vertical;
+            Density /= scale;
+            ShapeSizeKm *= embedded && earth ? vertical : scale;
+            DetailSizeKm *= embedded && earth ? vertical : scale;
+            Flat.ThicknessKm = ThicknessKm;
+            Flat.AltitudeKm = BottomKm + ThicknessKm * 0.5f;
+            Flat.ShellRadiusM = (float)radius + 1000 * Flat.AltitudeKm;
+            Flat.BaseFrequency = earth ? 6 : moon ? 5.95f : 3.3f;
+            Flat.DetailFrequency = earth ? 345 : moon ? 74 : 65;
+            Flat.AnnualWeather = earth;
+            Flat.SurfaceClimate = !earth;
+            Flat.WeatherTypes = Flat.NativeAtlas = true;
+            Flat.CoverageMap = atlas;
+            Flat.MapLongitudeOffset = moon ? 0.317f : 0;
+            Flat.YearSeconds = year > 0 && !double.IsInfinity(year) ? year :
+                earth ? EarthWeather.Year : moon ? 104661432 : 9203545;
+            float iceKm = Mathf.Max((earth ? 11.8f : moon ? 8.6f : 10.8f) * scale,
+                BottomKm + ThicknessKm + 1.2f * scale);
+            return new FlatCloudLayer
+            {
+                Name = body + "Cirrus", NativeAtlas = true, CoverageMap = atlas,
+                AnnualWeather = earth, Cirrus = true, WeatherTypes = true,
+                YearSeconds = Flat.YearSeconds, MapLongitudeOffset = Flat.MapLongitudeOffset,
+                AltitudeKm = iceKm, ShellRadiusM = (float)radius + iceKm * 1000,
+                ThicknessKm = 0.85f * scale, Coverage = 0.90f, Opacity = 0.16f,
+                Tint = new Color(0.97f, 0.985f, 1), ShadowStrength = 0.08f,
+                DetailFrequency = earth ? 790 : 116, Seed = moon ? 4.73f : 8.42f,
+                WindSpeed = 29, Erosion = 0.31f, Warp = 0.85f
+            };
+        }
         /// <summary>Distance after which the large billows and the fine edge detail repeat, kilometres.</summary>
         public float ShapeSizeKm = 9f;
         public float DetailSizeKm = 1.8f;
@@ -236,8 +278,8 @@ namespace ReAtmo.RenderCore
 
         public static double Phase(FlatCloudLayer layer, double time)
         {
-            if (layer.AnnualWeather)
-                return 2.0 * System.Math.Sin(time % EarthWeather.Year / EarthWeather.Year * (2 * System.Math.PI * 37));
+            if (layer.AnnualWeather || layer.NativeAtlas)
+                return 2.0 * System.Math.Sin(layer.YearPhase(time) * (2 * System.Math.PI * 37));
             return (time * layer.Evolution * 2e-5) % 4096.0;
         }
 
@@ -255,7 +297,8 @@ namespace ReAtmo.RenderCore
         {
             if (material == null || layer.Flat == null) return;
             size = Mathf.Clamp(Mathf.ClosestPowerOfTwo(size), 256, Mathf.Min(8192, SystemInfo.maxTextureSize));
-            double phase = layer.Flat.CoverageMap != null && !layer.Flat.AnnualWeather ? 0.0 : Phase(layer.Flat, time);
+            double phase = layer.Flat.CoverageMap != null && !layer.Flat.AnnualWeather && !layer.Flat.NativeAtlas
+                ? 0.0 : Phase(layer.Flat, time);
 
             bool exists = layer.Coverage != null && layer.Coverage.IsCreated() && layer.Coverage.width == size;
             if (exists && !double.IsNaN(layer.BakedPhase))
@@ -427,8 +470,8 @@ namespace ReAtmo.RenderCore
 
             // The fine noise drifts slowly through the pattern so individual clouds keep changing shape.
             // Closed path keeps oblique and non-integer noise scales continuous through the wrap.
-            double phase = flat.AnnualWeather
-                ? pv.Time % EarthWeather.Year / EarthWeather.Year * (2 * System.Math.PI * System.Math.Round(flat.Evolution * 502))
+            double phase = flat.AnnualWeather || flat.NativeAtlas
+                ? flat.YearPhase(pv.Time) * (2 * System.Math.PI * System.Math.Round(flat.Evolution * 502))
                 : (pv.Time * flat.Evolution * 0.0001) % (2.0 * System.Math.PI);
             float drift = (float)System.Math.Sin(phase);
             float cross = (float)(1.0 - System.Math.Cos(phase));

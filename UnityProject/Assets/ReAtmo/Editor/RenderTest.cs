@@ -152,6 +152,7 @@ namespace ReAtmo.EditorTools
                 else if (only == "dynamic-trails") OpticalViews(trailsOnly: true);
                 else if (only == "orbital-clouds") OrbitalCloudViews();
                 else if (only == "orbital-lightning") OrbitalCloudViews(null,"-storm");
+                else if (only == "atlas") AtlasViews();
                 else if (only == "cloud-decks") CloudDeckViews();
                 else if (only == "cloud-density") CloudDensityViews();
                 else if (only == "cryogenic") CryogenicViews();
@@ -315,7 +316,7 @@ namespace ReAtmo.EditorTools
         {
             // Test meshes use Unity's own Standard material. Keep every game
             // shader on the strict bundle-only path during packaged tests.
-            bool fixture = shader=="Standard" || shader=="Hidden/ReAtmo/Test/WindContinuity";
+            bool fixture = shader=="Standard" || shader=="Hidden/ReAtmo/Test/WindContinuity" || shader=="Hidden/ReAtmo/Test/Atlas";
             Shader s = bundledShaders==null || fixture ? Shader.Find(shader)
                 : Array.Find(bundledShaders, item=>item!=null && item.name==shader);
             if (s == null || !s.isSupported) throw new Exception("Unity shader unavailable: " + shader);
@@ -1142,6 +1143,221 @@ namespace ReAtmo.EditorTools
                 if(blocked!=0) throw new Exception("Steam visible through a foreground wall");
             }
             finally { drawFlare=old; floor.SetActive(false); sun.enabled=false; }
+        }
+
+        private static void AtlasViews()
+        {
+            var material = Mat("Hidden/ReAtmo/Test/Atlas");
+            var cam = NewCamera(0.3f, 600000);
+            cam.depthTextureMode = DepthTextureMode.Depth;
+            cam.transform.position = Vector3.up * 160;
+            cam.transform.rotation = Quaternion.Euler(-34, 0, 0);
+            cam.fieldOfView = 65;
+            var sun = NewLight();
+            Vector3 light = Quaternion.Euler(-38, 86, 0) * Vector3.forward;
+            sun.transform.rotation = Quaternion.LookRotation(-light);
+            const int w = 1536, h = 768;
+            foreach (string body in new[] { "Kerbin", "Earth" })
+            {
+                bool earth = body == "Earth";
+                string path = Path.Combine(Application.dataPath, "../../build/local-clouds/atlas",
+                    earth ? "Earth.rav" : "Stock.rav");
+                var map = VectorWeatherMap.Decode(File.ReadAllBytes(path), body);
+                if (map.width != 16384 || map.height != 8192) throw new Exception("Atlas resolution");
+                var deck = new VolumeCloudLayer { Flat = new FlatCloudLayer { WindSpeed = 14.5f } };
+                if (!earth)
+                {
+                    deck = new VolumeCloudLayer {
+                        Name="KerbinTradeWinds", BottomKm=1.52f, ThicknessKm=3.96f, Density=4.15f,
+                        ShapeSizeKm=12.2f, DetailSizeKm=1.06f, Erosion=0.45f, MinTop=0.23f,
+                        Brightness=0.79f, Ambient=1.15f, Wisps=0.19f, Shafts=0.94f, ShadowStrength=0.57f,
+                        Flat=new FlatCloudLayer { Name="KerbinTradeWinds", WindSpeed=14.5f, Evolution=0.65f,
+                            Coverage=0.389f, Bands=0.88f, Warp=1.05f, Erosion=0.46f, Seed=2.37f,
+                            ShadowStrength=0.57f, Opacity=0.88f }
+                    };
+                }
+                double radius = earth ? 6371000 : 600000;
+                var ice = deck.ApplyAtlas(body, map, radius, 70000, 0, false);
+                var quarter = new VolumeCloudLayer { Flat = new FlatCloudLayer(), BottomKm=deck.BottomKm,
+                    ThicknessKm=deck.ThicknessKm, Density=deck.Density };
+                var small = quarter.ApplyAtlas(body, map, radius/4, 70000, ice.YearSeconds/8, false);
+                if (Mathf.Abs(small.AltitudeKm*4-ice.AltitudeKm)>1e-5 ||
+                    Mathf.Abs(quarter.ThicknessKm*quarter.Density-deck.ThicknessKm*deck.Density)>1e-5 ||
+                    ice.Drift(0) != ice.Drift(ice.YearSeconds) ||
+                    small.YearPhase(small.YearSeconds/4) != ice.YearPhase(ice.YearSeconds/4))
+                    throw new Exception("Rescaled atlas mismatch");
+                var block = new MaterialPropertyBlock();
+                var rt = RenderTexture.GetTemporary(w, h, 0, RenderTextureFormat.ARGB32, RenderTextureReadWrite.Linear);
+                var preview = new Texture2D(w, h, TextureFormat.RGB24, false, true);
+                var old = RenderTexture.active;
+                Color32[] initial = null;
+                foreach (string view in new[] { "initial", "year", "drift", "poles", "waves", "patches" })
+                {
+                    double time = view=="year" ? ice.YearSeconds : view=="drift" ? ice.YearSeconds*0.17 : 0;
+                    bool zoom = view=="waves" || view=="patches";
+                    block.SetFloat("_Poles", view=="poles" ? 1 : 0);
+                    block.SetFloat("_Zoom", zoom ? 11f/ice.DetailFrequency : 0);
+                    PlanetPasses.FillField(block, ice, VolumeCloudPass.Phase(ice, time), time);
+                    block.SetVector("_RC_Shell", new Vector4(ice.ShellRadiusM/1000, ice.ThicknessKm, ice.Coverage, ice.Opacity));
+                    var rotation = view=="waves" ? Quaternion.Euler(0,243,96) : Quaternion.Euler(0,54,65);
+                    block.SetMatrix("_RC_WorldToLayer", zoom ? ice.Drift(time)*Matrix4x4.Rotate(rotation) : ice.Drift(time));
+                    using (var cb = new CommandBuffer())
+                    {
+                        cb.SetRenderTarget(rt);
+                        cb.DrawProcedural(Matrix4x4.identity, material, 0, MeshTopology.Triangles, 3, 1, block);
+                        Graphics.ExecuteCommandBuffer(cb);
+                    }
+                    RenderTexture.active = rt;
+                    preview.ReadPixels(new Rect(0,0,w,h),0,0);
+                    preview.Apply();
+                    if (view=="poles" || zoom)
+                    {
+                        File.WriteAllBytes(Path.Combine(outDir,body+"-"+view+".png"),preview.EncodeToPNG());
+                        continue;
+                    }
+                    var pixels = preview.GetPixels32();
+                    if (time == 0)
+                    {
+                        initial = pixels;
+                        double clear = 0, covered = 0, alpha = 0;
+                        for (int k=0; k<pixels.Length; k++)
+                        {
+                            if (pixels[k].r > 72) continue;
+                            double weight = Math.Sin(Math.PI * (k/w+0.5)/h);
+                            clear += weight;
+                            if (pixels[k].b >= 8) covered += weight;
+                            alpha += weight*pixels[k].b/255*ice.Opacity;
+                        }
+                        Debug.Log($"[ReAtmoTest] {body} 16K clear columns ice coverage={covered/clear:P2} mean alpha={alpha/clear:P2}");
+                        if (clear <= 0 || covered/clear < 0.78 || alpha/clear > 0.08)
+                            throw new Exception("Clear sky ice coverage or opacity");
+                        for (int c=0;c<2;c++)
+                        {
+                            var grey = new Color32[pixels.Length];
+                            for (int k=0;k<pixels.Length;k++)
+                            {
+                                byte value = c==0 ? pixels[k].r : pixels[k].g;
+                                grey[k] = new Color32(value,value,value,255);
+                            }
+                            preview.SetPixels32(grey);
+                            preview.Apply();
+                            File.WriteAllBytes(Path.Combine(outDir,body+(c==0 ? "-low.png" : "-ice.png")),preview.EncodeToPNG());
+                        }
+                    }
+                    else
+                    {
+                        int moved=0;
+                        for(int k=0;k<pixels.Length;k++) if(pixels[k].b!=initial[k].b) moved++;
+                        if(time==ice.YearSeconds ? moved!=0 : moved<w*h/5) throw new Exception("Ice motion or year seam");
+                    }
+                }
+                RenderTexture.active=old;
+                RenderTexture.ReleaseTemporary(rt);
+                UnityEngine.Object.DestroyImmediate(preview);
+                // The volume bake and the proxy must agree at both ends of
+                // the year. Exercise the physical weather path, not just ice.
+                Color32[] start = null;
+                foreach (double time in new[] { 0, ice.YearSeconds*0.17, ice.YearSeconds })
+                {
+                    VolumeCloudPass.EnsureCoverage(volumeMaterial,deck,time,512);
+                    var data = new Texture2D(512,512,TextureFormat.RGBA32,false,true);
+                    RenderTexture.active=deck.Coverage;
+                    data.ReadPixels(new Rect(0,0,512,512),0,0);
+                    data.Apply();
+                    RenderTexture.active=old;
+                    var sample=data.GetPixels32();
+                    UnityEngine.Object.DestroyImmediate(data);
+                    if (time==0) { start=sample; continue; }
+                    int changed=0;
+                    for(int i=0;i<sample.Length;i++)
+                        if(start[i].r!=sample[i].r || start[i].g!=sample[i].g) changed++;
+                    if(time==ice.YearSeconds ? changed!=0 : changed<sample.Length/5)
+                        throw new Exception("Low deck motion or year seam on "+body);
+                }
+                deck.Release();
+                if (earth && Environment.GetEnvironmentVariable("REATMO_ATLAS_CHARTS_ONLY") != "1")
+                {
+                    var mie = Vector3.one * (0.009f / 1.2f);
+                    var air = new AtmosphereMedium {
+                        GroundRadius=6371, Height=140, RayleighScaleHeight=8, MieScaleHeight=1.2f,
+                        RayleighScattering=new Vector3(0.0464f,0.1085f,0.2648f)/8, MieScattering=mie,
+                        MieExtinction=mie*2.1f, MieAnisotropy=0.8f, GroundAlbedo=Vector3.one*0.3f,
+                        AbsorptionCenter=25, AbsorptionHalfWidth=15,
+                        Absorption=new Vector3(0.00975f,0.0282f,0.0013f)/15
+                    };
+                    var earthLuts = new AtmosphereLuts();
+                    try
+                    {
+                        earthLuts.Build(lutMaterial, air);
+                        var pv = new PlanetView { Name=body, CameraPosKm=Vector3.up*(air.GroundRadius+0.16f),
+                            RadiusKm=air.GroundRadius, WorldToBody=Matrix4x4.Rotate(Quaternion.Euler(0,243,96)),
+                            UnitsToKm=0.001f, SunDir=light, UseDepth=true, ApplyBackground=true, Medium=air, Luts=earthLuts };
+                        pv.Clouds.Add(ice);
+                        pv.SunOccluders.Add(ice);
+                        Render("Earth-clear",cam,pv);
+                        pv.Time=1100;
+                        Render("Earth-drift",cam,pv);
+                    }
+                    finally { earthLuts.Release(); }
+                }
+                if (!earth && Environment.GetEnvironmentVariable("REATMO_ATLAS_CHARTS_ONLY") != "1")
+                {
+                    var pv = new PlanetView { Name=body, CameraPosKm=Vector3.up*(medium.GroundRadius+0.16f),
+                        RadiusKm=medium.GroundRadius, WorldToBody=Matrix4x4.Rotate(Quaternion.Euler(0,183,88)),
+                        UnitsToKm=0.001f, SunDir=light, UseDepth=true, ApplyBackground=true, Medium=medium, Luts=luts };
+                    Color32[] clear = null;
+                    Render("clear-control",cam,pv,capture: pixels => clear=pixels);
+                    pv.Clouds.Add(ice);
+                    pv.SunOccluders.Add(ice);
+                    Render("clear-ice",cam,pv,capture: pixels =>
+                    {
+                        int changed=0;
+                        for(int i=0;i<pixels.Length;i++)
+                            if(Math.Abs(pixels[i].r-clear[i].r)>1) changed++;
+                        Debug.Log("[ReAtmoTest] visible high ice pixels="+changed);
+                        if(changed < pixels.Length/20) throw new Exception("Missing ice against clear sky");
+                    });
+                    pv.Time=1100;
+                    Render("clear-drift",cam,pv);
+                    pv.Time=0;
+                    pv.WorldToBody=Matrix4x4.Rotate(Quaternion.Euler(0,243,96));
+                    Render("clear-waves",cam,pv);
+                    var forward = cam.transform.rotation;
+                    cam.transform.rotation = Quaternion.Euler(-48,90,0);
+                    Render("clear-waves-side",cam,pv);
+                    cam.transform.rotation = Quaternion.Euler(-62,-90,0);
+                    Render("clear-waves-backlit",cam,pv);
+                    cam.transform.rotation = forward;
+                    pv.WorldToBody=Matrix4x4.Rotate(Quaternion.Euler(0,63,92));
+                    Render("clear-waves-west",cam,pv);
+                    pv.WorldToBody=Matrix4x4.Rotate(Quaternion.Euler(0,54,65));
+                    Render("clear-patches",cam,pv);
+                    pv.WorldToBody=Matrix4x4.identity;
+                    Render("clear-polar",cam,pv);
+                    cam.transform.rotation=Quaternion.Euler(-30,35,0);
+                    foreach (int elevation in new[] { 12, 4, -2 })
+                    {
+                        pv.SunDir=Quaternion.Euler(-elevation,66,0)*Vector3.forward;
+                        sun.transform.rotation=Quaternion.LookRotation(-pv.SunDir);
+                        pv.WorldToBody=Matrix4x4.Rotate(Quaternion.Euler(0,243,96));
+                        Render("ice-sun-"+elevation,cam,pv);
+                    }
+                    pv.Volumes.Add(deck);
+                    pv.SunOccluders.Add(deck.Flat);
+                    foreach (int yaw in new[] { 243, 183, 54, 98, 141, 292 })
+                    {
+                        pv.SunDir=Quaternion.Euler(yaw<180 ? -28 : -7,66,0)*Vector3.forward;
+                        sun.transform.rotation=Quaternion.LookRotation(-pv.SunDir);
+                        pv.WorldToBody=Matrix4x4.Rotate(Quaternion.Euler(0,yaw,96));
+                        Render("mixed-sky-"+yaw,cam,pv);
+                    }
+                    deck.Release();
+                    cam.transform.rotation=forward;
+                    sun.transform.rotation=Quaternion.LookRotation(-light);
+                }
+                UnityEngine.Object.DestroyImmediate(map);
+            }
+            TestWeatherYear();
         }
 
         private static void GroundViews(string only)

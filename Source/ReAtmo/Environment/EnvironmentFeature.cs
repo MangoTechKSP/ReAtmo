@@ -239,7 +239,7 @@ namespace ReAtmo
                 {
                     float equivalent = assets.RadiusM > 0 ? (float)(6371000.0 / assets.RadiusM) : 1f;
                     Vector3 position = frame.transpose.MultiplyVector(up);
-                    return frame.MultiplyVector(EarthWeather.Sample(position,time,height*equivalent,agl*equivalent,overWater));
+                    return frame.MultiplyVector(EarthWeather.Sample(position,layer.ForecastTime(time),height*equivalent,agl*equivalent,overWater));
                 }
                 if (preferred == null && !layer.Cirrus) preferred = layer;
             }
@@ -405,9 +405,11 @@ namespace ReAtmo
             float snow=view.FreezeFraction;
             float ceiling=view.PrecipitationCeilingKm;
             float falling=column.x*(1-Mathf.SmoothStep(0,1,Mathf.InverseLerp(ceiling-0.1f,ceiling+0.25f,altitude)));
-            double cycle=System.Math.Floor(view.Time/23.7);
-            float seed=Mathf.Repeat((float)((cycle*0.618033989)%1),1);
-            float age=(float)(view.Time-cycle*23.7)-seed*6;
+            // Ten opportunities per minute. Use distinct draws for the
+            // location, timing and probability of a discharge.
+            double cycle=System.Math.Floor(view.Time/6);
+            float seed=StrikeDraw(cycle,0);
+            float age=(float)(view.Time-cycle*6)-StrikeDraw(cycle,1)*4.8f;
             Vector3 east=view.WaterEast, north=Vector3.Cross(up,east);
             if(cycle!=strikeCycle)
             {
@@ -426,11 +428,12 @@ namespace ReAtmo
                         strikePosition=candidate.normalized*view.RadiusKm;
                     }
                 }
+                if(!HasStrike(cycle,strikeStrength)) strikeStrength=0;
             }
             Vector3 target=view.WorldToBody.transpose.MultiplyVector(strikePosition)-view.CameraPosKm;
             Vector2 plane=new Vector2(Vector3.Dot(target,east),Vector3.Dot(target,north));
             float range=Mathf.Max(0.12f,plane.magnitude);
-            float flash=strikeStrength>0.52f && age>=0 && age<1
+            float flash=strikeStrength>0 && age>=0 && age<1
                 ? Mathf.Exp(-age*10f)+0.48f*Mathf.Exp(-Mathf.Abs(age-0.19f)*31f) : 0;
             view.Strike=new Vector4(plane.x/range,plane.y/range,range,seed);
             view.Weather=new Vector4(falling*(1-snow),falling*snow,flash,clock);
@@ -439,7 +442,26 @@ namespace ReAtmo
                 Vector3 n=strikePosition.normalized;
                 view.CloudStroke=new Vector4(n.x,n.y,n.z,flash*strikeStrength);
             }
-            if(sound.Value) audio.Tick(view.Weather.x,cycle,age,range,strikeStrength);
+            if(sound.Value) audio.Tick(view.Weather.x,cycle,age,range,strikeStrength,view.Time);
+        }
+
+        internal static bool HasStrike(double slot, float liquid)
+        {
+            float core=Mathf.InverseLerp(0.45f,1,liquid);
+            return core>0 && StrikeDraw(slot,2)<0.10f+0.90f*core*core;
+        }
+
+        static float StrikeDraw(double slot, int draw)
+        {
+            unchecked
+            {
+                uint bits=(uint)(long)slot*3u+(uint)draw+1u;
+                bits^=bits>>16;
+                bits*=0x7feb352du;
+                bits^=bits>>15;
+                bits*=0x846ca68bu;
+                return ((bits^(bits>>16))>>8)*(1f/16777216f);
+            }
         }
 
         float radiationFog, liquidFog;
@@ -707,7 +729,7 @@ namespace ReAtmo
             view.TornadoMotion = new Vector4(tilt.x,tilt.y,tilt.z,funnel.z*fade);
         }
 
-        void PopulateTornado(PlanetView view, CelestialBody body, Vector3 camera, Vector3 air, bool rainy)
+        void PopulateTornado(PlanetView view, CelestialBody body, Vector3 camera, Vector3 air, bool rainy, double forecast)
         {
             if (!tornadoes.Value || body.bodyName != "Earth" || body.pqsController == null ||
                 view.CameraPosKm.magnitude - view.RadiusKm > 11f) return;
@@ -720,7 +742,7 @@ namespace ReAtmo
                     tornadoSampleTime = view.Time;
                     Vector3d position = camera;
                     tornado = Vector4.zero;
-                    if (EarthWeather.TryTornado(view.Time, (float)body.GetLatitude(position),
+                    if (EarthWeather.TryTornado(forecast, (float)body.GetLatitude(position),
                         (float)body.GetLongitude(position), out var candidate))
                     {
                         funnelGround = body.TerrainAltitude(candidate.x, candidate.y, true);
@@ -768,12 +790,13 @@ namespace ReAtmo
             // Ocean state is only bound near the surface. The weather chart
             // also follows orbital cameras and must have its own body identity.
             CelestialBody weatherBody = rainy ? body : null;
-            if(stormOwner!=weatherBody) { stormField.Clear(); stormOwner=weatherBody; strikeCycle=double.NaN; }
+            if(stormOwner!=weatherBody) { stormField.Clear(); audio.Clear(); stormOwner=weatherBody; strikeCycle=double.NaN; }
             if(rainy) stormField.Prepare(a.VolumeLayers[0], pv.Time, Time.realtimeSinceStartup);
             Vector4 column=rainy && alt<12 ? stormField.Sample(pv.WorldToBody.MultiplyVector(pv.CameraPosKm)) : Vector4.zero;
             bool oceanSurface=body.ocean && (craft==null ? groundHeightKm<=0 : craft.terrainAltitude<=0);
             var air=LocalWind(a,inv,up,pv.Time,10,10,oceanSurface);
-            if (body.bodyName == "Earth") PopulateTornado(pv,body,camera,air,rainy);
+            if (body.bodyName == "Earth") PopulateTornado(pv,body,camera,air,rainy,
+                a.VolumeLayers.Count > 0 ? a.VolumeLayers[0].Flat.ForecastTime(pv.Time) : pv.Time);
             else if (tornadoes.Value && rainy && alt <= 11)
                 PopulateWetFunnel(pv, body, camera, air, a, inv);
             Vector3? vesselAir = null;

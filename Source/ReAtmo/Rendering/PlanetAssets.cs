@@ -144,22 +144,50 @@ namespace ReAtmo.Rendering
             a.Medium = MediumBuilder.Build(cfg.Atmosphere, radiusM, atmosphereHeightM, problems);
             double depth = a.Medium != null ? a.Medium.Height * 1000.0 : atmosphereHeightM;
 
+            FlatCloudLayer ice = null;
             foreach (CloudLayerConfig layer in cfg.CloudLayers)
             {
                 if (layer.Volumetric)
                 {
                     VolumeCloudLayer volume = VolumeLayerBuilder.Build(layer, cfg.Id, radiusM, depth);
                     if (volume == null) continue;
+                    // Explicit coverage, imported presets and unrelated planets
+                    // must never be replaced by a bundled weather atlas.
+                    bool native = cfg.Profile == "Default" && (
+                        body == "Earth" && layer.Name == "EarthTradeWinds" ||
+                        body == "Kerbin" && layer.Name == "KerbinTradeWinds" ||
+                        body == "Laythe" && layer.Name == "LaytheSeaClouds") ||
+                        cfg.Profile == "Stock" && (body == "Kerbin" && layer.Name == "KerbinClouds" ||
+                            body == "Laythe" && layer.Name == "LaytheClouds") ||
+                        cfg.Profile == "SolarSystem" && body == "Earth" && layer.Name == "TradeWinds";
+                    if (native && layer.Coverage?.IsValid != true && ice == null)
+                    {
+                        Texture2D atlas = FlatLayerBuilder.Atlas(body);
+                        if (atlas != null)
+                        {
+                            var planet = binding?.Body;
+                            if (body == "Laythe") planet = planet?.referenceBody;
+                            double year = planet?.orbit?.period ?? 0;
+                            ice = volume.ApplyAtlas(body, atlas, radiusM, depth, year, cfg.Profile != "Default");
+                        }
+                    }
                     a.VolumeLayers.Add(volume);
                     a.MenuLayers.Add(volume.Flat);
                 }
                 else
                 {
+                    if (ice != null && cfg.Profile == "SolarSystem" && layer.Name == "EarthCirrus" &&
+                        layer.Coverage?.IsValid != true) continue;
                     FlatCloudLayer flat = FlatLayerBuilder.Build(layer, cfg.Id, radiusM, depth);
                     if (flat == null) continue;
                     a.FlatLayers.Add(flat);
                     a.MenuLayers.Add(flat);
                 }
+            }
+            if (ice != null)
+            {
+                a.FlatLayers.Add(ice);
+                a.MenuLayers.Add(ice);
             }
 
             a.BindSurface(binding?.ScaledRenderer);

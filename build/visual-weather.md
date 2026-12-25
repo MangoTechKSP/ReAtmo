@@ -16,12 +16,14 @@
 - `morphology = weather`：`stratus`、`stratocumulus`、`humilis`、`mediocris`、`congestus`、`cumulonimbus`、`nimbostratus`、`altocumulus`、`altostratus`、`lenticular`、`anvil`。
 - `morphology = cirrus`：`cirrus`、`cirrocumulus`、`cirrostratus`。另有夜光云和辐射雾，不是 `form` 值。
 
-`climate = surface` 用 Kerbin 的行星颜色图调制生成场。`climate = earth` 用地球云图和按游戏 UT 循环的 365.2422 天合成风场、季节变化及热带气旋，不是逐日卫星实况。16K、32K、64K 是经向采样尺度；64K 使用一张随视角移动的 2048² 页实现，不是原生 64K 数据。地图视图用薄层近似，飞行视图在云体中积分太阳光遮蔽。
+`climate = surface` 用行星颜色图调制天气。`climate = earth` 使用地球云图、合成风场、季节变化和热带气旋。1.4.2 的原生云层跟随实际公转周期循环，Laythe 使用 Jool 的公转周期。星球半径变化时，云高、厚度和云体尺寸按比例变化。16K 矢量底图与渲染缓存分别控制。32K 和 64K 是局部采样尺度。
+
+高云覆盖由独立随机场生成，按球面 128 个等面积区平衡平均值。底图不含波纹。着色器比较局部云量和周围的平均云量，在大片云层中绘制平缓波纹，孤立小云保持轻薄。高云由二维云开关控制，不产生降水或闪电。
 
 ## 重建和验证
 
-在项目根目录运行。仅在本机原始 DDS 变化后运行 `python build\vectorize-earth.py`（需要 Pillow）。两张 RAV2 是等值线矢量路径，加载时重绘成 16384 × 8192 的双通道纹理，含 mip 约 683 MiB。缺失时地球低云退回程序生成，高云跳过。DDS、预览图和矢量衍生物只限本机，不随模组分发。
+从 [README](../README.md#cloud-map-sources) 下载原始 NASA GeoTIFF，在项目根目录运行 `python build\build-atlas.py <GeoTIFF路径>`。需要 numpy 和 opencv-python-headless。生成的 Earth.rav 和 Stock.rav 各包含低云与高云覆盖，按需重绘成 16384 × 8192 的双通道纹理，含 mip 每张约 341 MiB。旧的 `vectorize-earth.py` 和本地 DDS 衍生物仍仅用于本机实验，不进入发布包。
 
 1. `.\build\test-render.ps1` 离线测试；可用 `-Only snow-`、`-Only local-dual`、`-Only orbit-shadow`、`-Only aurora-` 分项复查。`snow-bake-*` 是天气场冷暖循环；`snow-clear/fall/settled/parallax` 是独立指定覆盖量的合成测试，不是 Parallax 联机测试。
 2. `.\build\build-shaders.ps1` 构建着色器。不要同时启动两个 Unity 构建。
-3. 确认游戏已关闭后，`.\build\deploy.ps1 -Configuration Release -LocalEarth` 编译并将插件和本机矢量数据安装到各自目录，不改 `settings.cfg`。
+3. 用 `.\build\test-render.ps1 -Only atlas` 检查云图、极区、年循环和晴空薄云。确认游戏已关闭后，`.\build\deploy.ps1 -Configuration Release` 编译并安装插件和公开云图，保留 `settings.cfg`。

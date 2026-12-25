@@ -7,6 +7,8 @@ license: AGPL-3.0
 ksp_version_min: 1.12.0
 ksp_version_max: 1.12.5
 description: >-
+  Includes 16K vector cloud charts for Kerbin, Laythe and RSS Earth, with
+  drifting high clouds, seasonal weather and storm-dependent lightning.
   Incompatible with Scatterer and EVE, including Blackrack's Volumetric Clouds.
   Do not run a second cloud renderer such as Low End Volumetric Clouds or JebRaymarch
   alongside ReAtmo clouds. TUFX is partially compatible. From 1.4.1 FAR takes
