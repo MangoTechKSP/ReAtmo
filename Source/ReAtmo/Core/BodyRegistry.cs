@@ -43,6 +43,20 @@ namespace ReAtmo
             return name != null && byName.TryGetValue(name, out var body) ? body : null;
         }
 
+        /// <summary>
+        /// Air temperature in kelvin. KSP's own GetFullTemperature(Vector3d) returns only the sun offset, computed
+        /// from an unnormalized sun vector: ten million kelvin at the KSC.
+        /// </summary>
+        internal static double Temperature(CelestialBody body, Vector3d position)
+        {
+            Vector3d up = FlightGlobals.getUpAxis(body, position);
+            CelestialBody star = Planetarium.fetch.Sun;
+            Vector3d sun = ((Vector3d)star.scaledBody.transform.position - ScaledSpace.LocalToScaledSpace(position)).normalized;
+            double altitude = FlightGlobals.getAltitudeAtPos(position, body);
+            body.GetAtmoThermalStats(false, star, sun, Vector3d.Dot(sun, up), up, altitude, out double offset, out _, out _);
+            return body.GetFullTemperature(altitude, offset);
+        }
+
         /// <summary>Rebuilds all bindings. Called on scene start and whenever configs or profile selection change.</summary>
         public static void Rebind()
         {

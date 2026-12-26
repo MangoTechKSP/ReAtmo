@@ -105,7 +105,7 @@ namespace ReAtmo
             Vector3d approach = anchor-local;
             if (approach.sqrMagnitude > 480*480 ||
                 Vector3d.Dot(approach.normalized,inverse*craft.srf_velocity) < 3) return;
-            float kelvin = (float)body.GetFullTemperature(body.position+rotation*anchor);
+            float kelvin = (float)BodyRegistry.Temperature(body, body.position+rotation*anchor);
             if (!(kelvin > 0 && kelvin < 274)) return;
             float x = Height(9,0) - height, z = Height(0,9) - height;
             float grade = Mathf.Sqrt(x*x+z*z)/9;

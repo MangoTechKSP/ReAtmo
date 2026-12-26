@@ -380,7 +380,7 @@ void ApplyAirOptics(FullscreenVaryings i,PlanetRay ray,float3 up,float daylight,
     scene*=1+twinkle;
     // Rays that turn through the hot layer carry an inverted strip of sky.
     // Blend only well beyond local objects.
-    float reflected=mirage*saturate(0.11+daylight)*(1-saturate(rainDepth.x+rainDepth.y));
+    float reflected=saturate(mirage*saturate(0.11+daylight)*(1-saturate(rainDepth.x+rainDepth.y)));
     if(reflected>0.002)
     {
         float eye;
