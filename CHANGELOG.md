@@ -2,7 +2,7 @@
 
 ## 1.5.0
 
-- Fit a detached luminous bow, wing glow, sparks and a tapering plasma trail to the active craft. Add an F7 preview, a speed threshold, layer controls, three starting looks and five named slots. Yield to Firefly or Emberwake.
+- Fit a luminous bow, wing glow and a gently widening plasma trail to the active craft. Vary the colour and brightness of the glow and sparks with temperature. Add an F7 preview, a speed threshold, layer controls, three starting looks and five named slots. Yield to Firefly or Emberwake.
 - Smooth high ice brightness through the layer even with a liquid volume below it. Test the horizon at one-metre intervals through the centre of the ice.
 - Break high ice decks into small rounded cloudlets with gaps between them. Broad patches follow gently curving waves and thin into feathered streaks. The high clouds now have brighter sunward edges and softer shading on the opposite side.
 - Round out the tops of native low clouds, retain the larger billows at medium range and shade the bases in cooler tones.

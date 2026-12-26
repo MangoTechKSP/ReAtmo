@@ -109,7 +109,7 @@ namespace ReAtmo.Rendering
             pv.Entry=null;
             pv.PlasmaProfileCount=0;
             pv.PlasmaPreview=false;
-            pv.PlasmaArea=pv.PlasmaBluntness=pv.PlasmaActualHeat=0;
+            pv.PlasmaSkinK=pv.PlasmaArea=pv.PlasmaBluntness=pv.PlasmaActualHeat=0;
             pv.BowShock = pv.BowFlow = Vector4.zero;
             pv.BowSlope = 0;
             pv.FlightTrails?.Clear();

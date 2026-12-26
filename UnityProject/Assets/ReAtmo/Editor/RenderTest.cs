@@ -6146,6 +6146,7 @@ namespace ReAtmo.EditorTools
                 }
                 // Synthetic wing outline, detached leading arc and short
                 // fragments. Compare each layer at identical time and pose.
+                baseView.PlasmaSkinK=2000;
                 baseView.Entry=new EntryLook { Quality=2, Heat=0.86f };
                 baseView.PlasmaProfileCount=16;
                 baseView.PlasmaArea=212;
@@ -6181,12 +6182,66 @@ namespace ReAtmo.EditorTools
                         if(changed<12 || changed>px.Length*0.75f) throw new Exception("Invalid entry layer "+label);
                     });
                 };
-                compare("sparks",new EntryLook{ Glow=false,Plasma=false,Bow=false,Quality=2,SparkRate=2 });
+                // Hold speed, brightness and geometry constant. Even a bright
+                // gas envelope cannot shed sparks from cold or missing skins.
+                var particles=new EntryLook{ Glow=false,Plasma=false,Bow=false,Quality=2,SparkRate=2 };
+                baseView.Entry=particles;
+                if (PlanetPasses.SparkFraction(float.NaN,1250)!=0 ||
+                    PlanetPasses.SparkFraction(float.PositiveInfinity,1250)!=0 ||
+                    PlanetPasses.SparkFraction(1249,1250)!=0 ||
+                    PlanetPasses.SparkFraction(1500,1600)!=0 ||
+                    PlanetPasses.SparkFraction(1525,1250)!=0.5f ||
+                    PlanetPasses.SparkFraction(1800,1250)!=1)
+                    throw new Exception("Invalid entry spark temperature response");
+                baseView.PlasmaSkinK=particles.SparkThresholdK;
+                Render("entry-cold",cam,baseView,capture:px=>
+                {
+                    for (int k=0;k<px.Length;k++)
+                        if (px[k].r!=bare[k].r || px[k].g!=bare[k].g || px[k].b!=bare[k].b)
+                            throw new Exception("Cold entry emitted sparks");
+                });
+                int cold=baseView.PlasmaSparkCount;
+                baseView.PlasmaSkinK=1400;
+                compare("warming",particles);
+                int warming=baseView.PlasmaSparkCount;
+                baseView.PlasmaSkinK=2000;
+                compare("sparks",particles);
+                int hot=baseView.PlasmaSparkCount;
+                Debug.Log("[ReAtmoTest] spark counts 1250/1400/2000 K = "+cold+"/"+warming+"/"+hot);
+                if (cold!=0 || warming<=0 || hot<=warming || hot>384)
+                    throw new Exception("Entry spark budget did not follow surface temperature");
+                // At a saturated count every fragment keeps its seed, time
+                // and path. Only its incandescence should change.
+                long lastFlux=0;
+                double lastBlue=-1;
+                foreach (int skin in new[]{1850,2400,3000})
+                {
+                    baseView.PlasmaSkinK=skin;
+                    Render("entry-tint-"+skin,cam,baseView,capture:px=>
+                    {
+                        long red=0,green=0,blue=0;
+                        for (int k=0;k<px.Length;k++)
+                        {
+                            red+=Math.Max(0,px[k].r-bare[k].r);
+                            green+=Math.Max(0,px[k].g-bare[k].g);
+                            blue+=Math.Max(0,px[k].b-bare[k].b);
+                        }
+                        long flux=red+green+blue;
+                        double ratio=(double)blue/Math.Max(1L,red);
+                        Debug.Log("[ReAtmoTest] spark tint K="+skin+" count="+baseView.PlasmaSparkCount+
+                            " RGB sum="+flux+" blue/red="+ratio);
+                        if (baseView.PlasmaSparkCount!=hot || flux<=lastFlux || !(ratio>lastBlue))
+                            throw new Exception("Fixed-count spark colour or energy did not follow heat");
+                        lastFlux=flux;
+                        lastBlue=ratio;
+                    });
+                }
+                baseView.PlasmaSkinK=2000;
                 compare("rim",new EntryLook{ Glow=false,Plasma=false,Sparks=false });
                 compare("skirt",new EntryLook{ Glow=false,Bow=false,Sparks=false,Bulb=4 });
                 compare("warm",new EntryLook{ Palette=0,Intensity=1.2f,Trail=180,Gap=1.5f });
                 compare("blue",new EntryLook{ Palette=2,Trail=36,Bulb=4,Width=1.3f });
-                // Include the shoulder, narrowing wake and dim far streak
+                // Include the shoulder, diffusing wake and cooling end
                 // in one shot, with no colour or exposure change in post.
                 cam.transform.position=new Vector3(48,46,-224);
                 cam.transform.LookAt(new Vector3(-37,-70,-10));
@@ -6204,9 +6259,77 @@ namespace ReAtmo.EditorTools
                     int extended=0;
                     for(int k=0;k<px.Length;k++)
                         if(px[k].r-noCore[k].r>3) extended++;
-                    Debug.Log("[ReAtmoTest] entry far core lit pixels="+extended);
-                    if (extended<30 || extended>px.Length/4) throw new Exception("Missing or oversized far entry streak");
+                    Debug.Log("[ReAtmoTest] entry distant trail lit pixels="+extended);
+                    if (extended<30 || extended>px.Length/4) throw new Exception("Missing or oversized distant plasma");
                 });
+                // Inspect the same wake across and nearly along the airflow.
+                // Keep a fixed pose while the phase advances to catch a
+                // detached bright core or a disappearing shoulder in motion.
+                Vector3 upwind=((Vector3)baseView.PlasmaWind).normalized;
+                Vector3 port=wing.transform.right;
+                Vector3 vertical=Vector3.Cross(upwind,port).normalized;
+                foreach (bool side in new[] {true,false})
+                {
+                    cam.transform.position=side ? port*174f-upwind*39f+vertical*37f :
+                        port*46f-upwind*172f+vertical*34f;
+                    cam.transform.LookAt(-upwind*(side ? 77f : 40f),vertical);
+                    baseView.CameraPosKm=Vector3.up*(medium.GroundRadius+82.8f)+cam.transform.position*0.001f;
+                    fromCamera=-cam.transform.position*0.001f;
+                    baseView.PlasmaCenter=new Vector4(fromCamera.x,fromCamera.y,fromCamera.z,0.84f);
+                    if (side)
+                    {
+                        baseView.Entry.Enabled=false;
+                        Render("entry-side-control",cam,baseView);
+                        baseView.Entry.Enabled=true;
+                    }
+                    for(int k=0;k<(side?6:1);k++)
+                    {
+                        baseView.Time=408.76+k/18.0;
+                        Render((side ? "entry-side-" : "entry-aft-")+k,cam,baseView);
+                    }
+                }
+                // A side view perpendicular to the velocity keeps the entire
+                // centreline at constant eye depth. Compare exposure and width
+                // at the same pose, with fragments isolated from the envelope.
+                cam.fieldOfView=22;
+                Vector3 middle=-upwind*180f;
+                cam.transform.position=middle+port*720f;
+                cam.transform.LookAt(middle,vertical);
+                baseView.CameraPosKm=Vector3.up*(medium.GroundRadius+82.8f)+cam.transform.position*0.001f;
+                fromCamera=-cam.transform.position*0.001f;
+                baseView.PlasmaCenter=new Vector4(fromCamera.x,fromCamera.y,fromCamera.z,0.92f);
+                baseView.Entry.Enabled=false;
+                Render("entry-profile-control",cam,baseView);
+                baseView.Entry.Enabled=true;
+                foreach (int skin in new[]{950,1400,2000,2800})
+                {
+                    baseView.PlasmaSkinK=skin;
+                    Render("entry-profile-"+skin,cam,baseView);
+                }
+                // View a long capsule wake from below against the night sky.
+                wing.SetActive(false);
+                ship.transform.rotation=Quaternion.Euler(0,0,-72);
+                ship.transform.localScale=new Vector3(10,24,10);
+                baseView.PlasmaProfileCount=0;
+                baseView.PlasmaFrame=Matrix4x4.Rotate(Quaternion.Inverse(ship.transform.rotation));
+                baseView.PlasmaBounds=new Vector4(0.0052f,0.024f,0.0052f,0);
+                Vector3 heading=ship.transform.up;
+                baseView.PlasmaWind=new Vector4(heading.x,heading.y,heading.z,23);
+                cam.transform.position=new Vector3(-280,-610,-820);
+                cam.transform.LookAt(-heading*272f,Vector3.up);
+                cam.fieldOfView=22;
+                baseView.CameraPosKm=Vector3.up*(medium.GroundRadius+82.8f)+cam.transform.position*0.001f;
+                fromCamera=-cam.transform.position*0.001f;
+                baseView.PlasmaCenter=new Vector4(fromCamera.x,fromCamera.y,fromCamera.z,0.98f);
+                baseView.Entry=new EntryLook {Quality=2};
+                Render("entry-below",cam,baseView);
+                // Hold the hull, flow and time fixed and isolate the gas.
+                baseView.Entry.Sparks=false;
+                foreach (float excitation in new[]{0.24f,0.55f,0.96f})
+                {
+                    baseView.PlasmaCenter.w=excitation;
+                    Render("entry-gas-"+Mathf.RoundToInt(excitation*100),cam,baseView);
+                }
                 baseView.Entry=null;
                 baseView.PlasmaPreview=false;
                 baseView.PlasmaProfileCount=0;

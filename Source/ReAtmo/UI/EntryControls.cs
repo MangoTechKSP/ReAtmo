@@ -15,7 +15,7 @@ namespace ReAtmo
         static int lastFrame = -100;
         static Vessel vessel;
         static bool live;
-        internal static float Area, Length, Bluntness;
+        internal static float Area, Length, Bluntness, SkinK;
         internal static int Sparks;
         internal static bool Fresh => Time.frameCount-lastFrame<=1 && vessel!=null &&
             FlightGlobals.ActiveVessel==vessel && ReAtmoScene.LocalPassActive;
@@ -28,6 +28,7 @@ namespace ReAtmo
             Length=view.PlasmaLength;
             Area=view.PlasmaArea;
             Sparks=view.PlasmaSparkCount;
+            SkinK=view.PlasmaSkinK;
             Bluntness=view.PlasmaBluntness;
             live=!view.PlasmaPreview && Length>0 && view.PlasmaCenter.w>0;
         }
@@ -236,7 +237,7 @@ namespace ReAtmo
         void Library()
         {
             GUILayout.Label(T("套用预设后可继续调整。已保存的外观保持不变。", "Presets replace the current look. Saved looks are kept."));
-            int style = GUILayout.Toolbar(-1, chinese ? new[] { "自然暖色", "紫蓝流光", "冰蓝短焰" } :
+            int style = GUILayout.Toolbar(-1, chinese ? new[] { "自然热色", "紫蓝流光", "冰蓝短焰" } :
                 new[] { "Natural", "Violet", "Ice blue" });
             if (GUILayout.Button(T("重置效果参数", "Reset appearance")))
             {
@@ -336,7 +337,7 @@ namespace ReAtmo
             }
             if (!show || page == 1)
             {
-                Choices("Palette", ref e.Palette, chinese ? new[] { "暖橙", "紫蓝", "冰蓝" } : new[] { "Amber", "Violet", "Ice" });
+                Choices("Palette", ref e.Palette, chinese ? new[] { "随温度", "紫蓝", "冰蓝" } : new[] { "Thermal", "Violet", "Ice" });
                 Flag("Glow", ref e.Glow, T("辉光", "Glow"));
                 Flag("Bow", ref e.Bow, T("弓形激波", "Bow shock"));
                 Flag("Fill", ref e.Fill, T("补光", "Fill light"));
@@ -355,7 +356,7 @@ namespace ReAtmo
                 Flag("Wings", ref e.Wings, T("机翼效果", "Wings"));
                 Range("Trail", ref e.Trail, T("尾迹长度", "Trail length"), 0.5f, 360);
                 Range("Near", ref e.Near, T("近端长度", "Near wake"), 0.4f, 3);
-                Range("Taper", ref e.Taper, T("收束", "Taper"), 0, 2);
+                Range("Taper", ref e.Taper, T("维持长度", "Hold length"), 0, 2);
                 Range("Width", ref e.Width, T("宽度", "Width"), 0.5f, 3);
                 Range("Spread", ref e.Spread, T("扩散", "Spread"), 0, 2);
                 Range("Speed", ref e.Speed, T("流速", "Flow speed"), 0.25f, 3);
@@ -365,6 +366,10 @@ namespace ReAtmo
             if (!show || page == 3)
             {
                 Flag("Sparks", ref e.Sparks, T("火花", "Sparks"));
+                Range("SparkThresholdK", ref e.SparkThresholdK, T("起火花温度 K", "Spark onset K"), 600, 2500);
+                if (show && EntryWake.Fresh && EntryWake.SkinK>0)
+                    GUILayout.Label(T(Preview ? "模拟表面温度 " : "最高外露表面温度 ",
+                        Preview ? "Simulated skin " : "Hottest exposed skin ") + EntryWake.SkinK.ToString("0",Invariant) + " K");
                 Range("SparkRate", ref e.SparkRate, T("产生速率", "Emission rate"), 0, 3);
                 Range("SparkSpeed", ref e.SparkSpeed, T("火花速度", "Spark speed"), 0.25f, 3);
                 Range("Gap", ref e.Gap, T("间距", "Gap"), 0.15f, 3);

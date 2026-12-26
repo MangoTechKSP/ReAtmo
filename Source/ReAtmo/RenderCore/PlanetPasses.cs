@@ -520,6 +520,14 @@ namespace ReAtmo.RenderCore
             return ramp*Mathf.Max(early,PlasmaHeat(speed,mach,density,radius,ambient,gamma));
         }
 
+        // KSP part skins are in kelvin. This is a visual threshold only.
+        // The low-speed cue and the gas temperature cannot ignite particles.
+        public static float SparkFraction(float skinK, float thresholdK)
+        {
+            if (!(skinK > thresholdK) || float.IsInfinity(skinK)) return 0;
+            return Mathf.SmoothStep(0,1,Mathf.Clamp01((skinK-thresholdK)/550f));
+        }
+
         public static void DrawBlast(CommandBuffer cb, Material material, PlanetView view, Camera camera, PassSettings settings)
         {
             if (view.BlastCount == 0 || material == null || view.BelowWater) return;
@@ -666,12 +674,19 @@ namespace ReAtmo.RenderCore
             block.SetVector("_RP_Layers",new Vector4(look.Glow ? look.Wrap : 0,look.Plasma ? 1 : 0,
                 look.Fill ? look.FillLight : 0,look.Intensity));
             block.SetVector("_RP_Air",new Vector4(scale,blunt,incidence,sampled ? 1 : 0));
+            // Keep absolute skin temperature independent of the onset slider.
+            // Gas excitation already accounts for Mach, density and heat flux.
+            float skin=view.PlasmaSkinK;
+            if (!(skin>0) || float.IsInfinity(skin)) skin=0;
+            block.SetVector("_RP_Thermal",new Vector4(Mathf.Min(5000,skin),
+                Mathf.InverseLerp(850,3100,skin),Mathf.Clamp01(view.PlasmaCenter.w),look.Palette==0 ? 1 : 0));
             block.SetVector("_RP_Tone",look.Palette==0 ? new Vector4(1,0.26f,0.052f,0) :
                 look.Palette==2 ? new Vector4(0.12f,0.56f,1,0) : new Vector4(0.55f,0.17f,1,0));
             if(bounded) cb.EnableScissorRect(region);
             if (look.Glow || look.Plasma)
                 cb.DrawProcedural(Matrix4x4.identity,material,0,MeshTopology.Triangles,3,1,block);
             int sparks=look.Sparks ? Mathf.Clamp(Mathf.RoundToInt((40+quality*64)*look.SparkRate*
+                SparkFraction(view.PlasmaSkinK,look.SparkThresholdK)*
                 Mathf.Sqrt(view.PlasmaCenter.w)*settings.WorkScale),0,384) : 0;
             view.PlasmaLength=look.Plasma ? length*1000f : 0;
             view.PlasmaSparkCount=sparks;
@@ -681,9 +696,9 @@ namespace ReAtmo.RenderCore
                 block.SetVector("_RP_Edge",new Vector4(look.Bow ? look.Rim : 0,look.SparkSpeed,
                     support,Mathf.Min(length,0.45f)));
                 block.SetFloat("_RP_Unit",Mathf.Max(view.UnitsToKm,1e-7f));
-                // 16 windward ribs, 16 perimeter arcs, 16 shoulder streaks,
+                // 16 windward ribs, 16 perimeter arcs, 16 curved shoulder streaks of 8 segments,
                 // plus a bounded number of short-lived ballistic fragments.
-                cb.DrawProcedural(Matrix4x4.identity,material,2,MeshTopology.Triangles,(96+sparks)*6,1,block);
+                cb.DrawProcedural(Matrix4x4.identity,material,2,MeshTopology.Triangles,(208+sparks)*6,1,block);
             }
             if(bounded) cb.DisableScissorRect();
         }

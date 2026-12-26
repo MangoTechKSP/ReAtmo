@@ -536,6 +536,20 @@ namespace ReAtmo
             externalTrails = Compat.ConflictDetector.Has("RaymarchedPlumeTrails") || Compat.ConflictDetector.Has("VolumetricSmoke");
         }
 
+        static float HottestExposedSkin(Vessel craft)
+        {
+            double hottest = 0;
+            var parts = craft.parts;
+            for (int i = 0; i < parts.Count; ++i)
+            {
+                Part part = parts[i];
+                if (part == null || part.ShieldedFromAirstream) continue;
+                double kelvin = part.skinTemperature;
+                if (kelvin > hottest && !double.IsInfinity(kelvin)) hottest = kelvin;
+            }
+            return (float)hottest;
+        }
+
         void PopulatePlasma(PlanetView view, Vessel craft, Vector3 camera, PlanetAssets assets, Matrix4x4 bodyToWorld,
             ref Vector3? vesselAir)
         {
@@ -609,6 +623,8 @@ namespace ReAtmo
             }
             if (!(heat > 0)) return;
             view.Entry = entry;
+            // Ignore hot cargo in closed bays. Preview changes visual input only.
+            view.PlasmaSkinK = preview ? Mathf.Lerp(300f, 3000f, heat) : HottestExposedSkin(craft);
             view.PlasmaProfileCount = 0;
             if (fitted && entry.Geometry)
                 view.PlasmaProfileCount = plasmaHull.Profile(upstream, view.PlasmaProfile, entry.Wings,
