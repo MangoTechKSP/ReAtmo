@@ -12,6 +12,7 @@ Shader "Hidden/ReAtmo/Test/Atlas"
             #include "UnityCG.cginc"
             #include "../Shaders/Include/Fullscreen.hlsl"
             #include "../Shaders/Include/AtmosphereCommon.hlsl"
+            #include "../Shaders/Include/PlanetRay.hlsl"
             #include "../Shaders/Include/Noise.hlsl"
             #include "../Shaders/Include/CloudCoverage.hlsl"
             float _Poles;

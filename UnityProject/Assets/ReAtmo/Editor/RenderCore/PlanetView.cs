@@ -209,6 +209,8 @@ namespace ReAtmo.RenderCore
         public float TrailNearClipKm, TrailFarClipKm;
         public float VolumeWeight = 1f;
         public bool FadeVolumeProxies;
+        internal Material ForegroundCloudMaterial;
+        internal FlatCloudLayer ForegroundIce;
         /// <summary>The volumetric layer whose shadow the atmosphere pass draws on the ground, if any.</summary>
         public VolumeCloudLayer ShadowLayer;
         public VolumeSettings ShadowSettings;
@@ -219,6 +221,13 @@ namespace ReAtmo.RenderCore
         // Height span, floor, highest basin and fog switch. Zero span denotes legacy maps.
         public Vector4 TerrainRelief;
         public const int WakeCapacity=12;
+        // Tapered capsules in camera-relative world kilometres. The last
+        // component of each endpoint is its radius in the same units.
+        public const int AircraftShadowCapacity=5;
+        public readonly Vector4[] AircraftShadowA=new Vector4[AircraftShadowCapacity];
+        public readonly Vector4[] AircraftShadowB=new Vector4[AircraftShadowCapacity];
+        public Vector4 AircraftShadowBounds;
+        public int AircraftShadowCount;
         public readonly Vector4[] WakeNodes=new Vector4[WakeCapacity];
         public readonly Vector4[] WakeMotion=new Vector4[WakeCapacity]; // span axis and age in seconds
         public Vector4 WakeBounds;
@@ -243,6 +252,8 @@ namespace ReAtmo.RenderCore
         public bool CloudLightning;
         public Vector4 CloudStroke; // unit vector in the body frame and optical power
         public Vector4 Weather, Surface, WaterOrigin, WaterAxis, WaterEast,Strike,SurfaceAnchor,SeaState,WaveOffset;
+        public Texture InlandMask;
+        public Vector4 InlandEast, InlandNorth, InlandState;
         // Body-space camera velocity (m/s). Used only for streak direction;
         // drop positions stay on the planet lattice through SurfaceAnchor.
         public Vector4 CamMotion, SurfaceFlow, Lens;

@@ -86,13 +86,53 @@ Shader "ReAtmo/Clouds/Volume"
         sampler2D _RV_UpperCoverage;
         float4x4 _RV_UpperFrame;
 
-        float UpperLight(float3 location)
+        float4 _RV_AircraftBounds, _RV_AircraftA[5], _RV_AircraftB[5];
+        int _RV_AircraftCount;
+
+        float AircraftLight(float3 relative, float footprint)
+        {
+            // Only rays inside the projected penumbra reach the capsule loop.
+            float3 delta=_RV_AircraftBounds.xyz-relative;
+            float3 sun=_RA_SunDir.xyz;
+            float t=dot(delta,sun);
+            float aa=max(footprint*0.68,0.00008)+max(0,t)*max(0.003,_RA_SunDir.w);
+            float radius=_RV_AircraftBounds.w;
+            float3 axis=delta-sun*t;
+            if(t<=-radius || t>6+radius || dot(axis,axis)>(radius+aa)*(radius+aa)) return 1;
+            float blocked=0;
+            UNITY_LOOP for(int j=0;j<_RV_AircraftCount;j++)
+            {
+                float4 a=_RV_AircraftA[j], b=_RV_AircraftB[j];
+                float3 v=b.xyz-a.xyz, q=a.xyz-relative;
+                float3 segment=v-sun*dot(v,sun);
+                float u=saturate(-dot(q,segment)/max(1e-12,dot(segment,segment)));
+                q+=v*u;
+                float alongSun=dot(q,sun);
+                if(alongSun<=0) continue;
+                float r=lerp(a.w,b.w,u);
+                float hit=1-smoothstep(r-aa,r+aa,length(q-sun*alongSun));
+                blocked=max(blocked,hit*saturate(1.55*r/aa));
+            }
+            return 1-0.93*blocked*(1-smoothstep(4.5,6,t));
+        }
+
+        float UpperLight(float3 location,float footprint)
         {
             if (_RV_Upper.z <= 0.0 || dot(location, location) > _RV_Upper.x * _RV_Upper.x) return 1.0;
             float a, b;
             if (!RaySphere(location, _RA_SunDir.xyz, _RV_Upper.x, a, b)) return 1.0;
             float3 n = (location + _RA_SunDir.xyz * b) / _RV_Upper.x;
-            float2 uv = OctEncode(mul((float3x3)_RV_UpperFrame, n));
+            float3 chart=mul((float3x3)_RV_UpperFrame, n);
+            UNITY_BRANCH if(_RV_Upper.w<0)
+            {
+                float2 st=GlobeAngles(chart)+float2(0.5+_RV_Upper.y,0.5);
+                float span=max(footprint,b*0.009);
+                float lod=log2(max(1.4,span*(-_RV_Upper.w)/(6.283185*_RV_Upper.x)));
+                float ice=tex2Dlod(_RV_UpperCoverage,float4(st,0,lod)).g;
+                float tau=_RV_Upper.z*(0.029+0.31*ice*ice);
+                return exp(-tau/max(0.32,dot(n,_RA_SunDir.xyz)));
+            }
+            float2 uv = OctEncode(chart);
             float cover = tex2Dlod(_RV_UpperCoverage, float4(uv,0,0)).r + _RV_Upper.y - 1.0;
             float tau = _RV_Upper.w * smoothstep(-0.04, 0.51, cover) / max(dot(n, _RA_SunDir.xyz), 0.2);
             return lerp(1.0, exp(-tau), _RV_Upper.z);
@@ -341,7 +381,12 @@ Shader "ReAtmo/Clouds/Volume"
                 float3 hash = frac(float3(i.positionCS.xyx) * 0.1031);
                 hash += dot(hash, hash.yzx + 33.33);
                 float phaseOffset = frac((hash.x + hash.y) * hash.z + _RV_Temporal.z);
-                float jitterAmount = _RV_Temporal.x > 0.5 ? 0.68 : 0.38;
+                float jitterAmount = _RV_Temporal.x > 0.5 ? 0.68 : lerp(0.38,0.19,orbit);
+                // A near, opaque summit can absorb most of a ray within a
+                // few intervals. Use their full width, not a narrow band
+                // around each midpoint, to avoid concentric terrace lines.
+                float nearTop = _RV_NativeDeck*(1-orbit)*smoothstep(0.05,0.40,-dot(dirL,originL)/ray.originRadius);
+                jitterAmount=lerp(jitterAmount,0.95,nearTop);
 
                 float rayleighMax = max(max(_RA_Rayleigh.r, _RA_Rayleigh.g), max(_RA_Rayleigh.b, 1e-9));
                 float3 skyTint = lerp(float3(1.0, 1.0, 1.0), _RA_Rayleigh.rgb / rayleighMax, 0.6) * step(1e-8, rayleighMax);
@@ -395,6 +440,9 @@ Shader "ReAtmo/Clouds/Volume"
                 // thin deck. The remaining-step floor still bounds grazing work.
                 float orbitalStride = span / max(1e-6, highOrbit * (8.0 - 2.0 * unresolved));
                 bool second = false;
+                float fineStep = 0;
+                int substeps = 0;
+                int edgeBudget = 2;
                 UNITY_LOOP for (int s = 0; s < maxSteps; s++)
                 {
                     if (cursor >= endT - 1e-5) break;
@@ -424,6 +472,8 @@ Shader "ReAtmo/Clouds/Volume"
                         float localStride = max(nominal * stride, nearStep + 0.15 * u * u);
                         spacing = lerp(spacing, min(spacing, localStride), localWeight);
                     }
+                    bool refining = substeps > 0;
+                    if (refining) { spacing = fineStep; substeps--; }
                     float lo = cursor;
                     float hi = min(segmentEnd, cursor + spacing);
                     cursor = hi;
@@ -441,12 +491,15 @@ Shader "ReAtmo/Clouds/Volume"
                     }
                     float dt = hi - lo;
                     if (dt <= 0.0) continue;
-                    float samplePhase = 0.5 + jitterAmount * (phaseOffset - 0.5);
+                    float samplePhase = 0.5 + jitterAmount * (lerp(phaseOffset,frac(phaseOffset+s*0.618034),nearTop) - 0.5);
                     float t = lerp(lo, hi, samplePhase);
 
                     float3 p = originL + dirL * t;
                     float r = length(p);
+                    // The ray covers a whole reduced-buffer texel. Preserve
+                    // the near detail and filter progressively at distance.
                     float footprint = t * _RA_March.z;
+                    footprint *= lerp(1.0,sqrt(max(1.0,_RV_Light.z)),smoothstep(0.002,0.038,footprint*_RV_Noise.x));
                     // Keep density filtering continuous across the wake bound.
                     // Local substeps resolve the displacement without resampling finer noise.
                     // Coarsen the integration intervals under a manual work
@@ -482,6 +535,18 @@ Shader "ReAtmo/Clouds/Volume"
                             density+=mist*smoothstep(0.0,0.17,height)*(1-smoothstep(0.58,0.83,height));
                         }
                     }
+                    // Resolve the leading edge of a dense cell with two
+                    // half steps. The remainder of the ray keeps the same
+                    // budget. An empty ray never enters the finer march.
+                    UNITY_BRANCH if(!refining && edgeBudget>0 && nearTop>0.5 && prevDensity<0.025 && density>0.06 &&
+                        dt*sigma>0.125 && s+4<maxSteps && dt>nearStep*1.1 && wake.x+wake.y==0)
+                    {
+                        cursor=lo;
+                        fineStep=dt*0.5;
+                        substeps=2;
+                        edgeBudget--;
+                        continue;
+                    }
                     density*=cover;
                     prevDensity = density;
                     if (density <= 0.0) continue;
@@ -514,7 +579,10 @@ Shader "ReAtmo/Clouds/Volume"
                     if (w < 0.00001) continue;
                     float sunlight = PlanetShadow(r, horizon);
                     float occlusion = sunlight > 0.0
-                        ? UpperLight(ray.origin + relative) * terrainLight : 0.0;
+                        ? UpperLight(ray.origin + relative,footprint) * terrainLight : 0.0;
+                    UNITY_BRANCH if(_RV_AircraftCount>0 && occlusion>0)
+                        occlusion*=AircraftLight(relative,footprint);
+                    float overhead=_RV_NativeDeck*smoothstep(-0.05,0.36,-dot(dirL,p)/r);
                     float remaining=w*occlusion*sunlight;
                     float facing=0;
                     // Early out for night, terrain, opaque decks and negligible
@@ -535,6 +603,7 @@ Shader "ReAtmo/Clouds/Volume"
                     float thirdSpan = _RV_Morphology > 0.5 && _RV_Morphology < 1.5
                         ? (1.0 - smoothstep(0.025,0.038,footprint * _RV_Noise.x)) *
                           (1.0 - smoothstep(0.35,0.45,density)) : 0.0;
+                    thirdSpan=max(thirdSpan,overhead*(1-smoothstep(0.045,0.21,footprint*_RV_Noise.x)));
                     int lightBudget = min(lightSteps, thirdSpan > 0.0 ? 3 : 2);
                     UNITY_LOOP for (int k = 0; k < lightBudget; k++)
                     {
@@ -550,13 +619,15 @@ Shader "ReAtmo/Clouds/Volume"
                         float localCover=TerrainProbe(relative+_RA_SunDir.xyz*(along+span*.52),q,qr);
                         float blocker;
                         UNITY_BRANCH if(localCover<=0) blocker=0;
-                        else if (k > 0 && _RV_Morphology > 0.5 && _RV_Morphology < 1.5)
+                        else if (k > 0 && _RV_Morphology > 0.5 && _RV_Morphology < 1.5 &&
+                                 !(k==1 && overhead>0.25 && lightSteps>=4 && lightSpan*_RV_Noise.x<0.045))
                             blocker = BroadSolarDensity(q, qr, lightSpan);
                         else
                         {
                             float2 lightFade = NoiseVisibility(lightSpan);
                             blocker = Density(q, qr, lightSpan, lightFade,
-                                detailed && k == 0 && lightFade.y > 0 && lightSpan*_RV_Noise.y < 0.085, 0.0);
+                                detailed && k == 0 && lightFade.y > 0 && lightSpan*_RV_Noise.y < 0.085, 0.0,
+                                nearTop*min(span*0.64,thickness*0.042),sunL);
                         }
                         blocker*=localCover;
                         // Estimate the sun-facing density gradient using the two
@@ -589,7 +660,7 @@ Shader "ReAtmo/Clouds/Volume"
                             0.41*smoothstep(0.4,1.2,tail)*smoothstep(0.0005,0.004,remaining)*
                             (1-smoothstep(1.55,2.8,depth*sigma));
                     }
-                    depth *= sigma * 1.68;
+                    depth *= sigma * (1.68+0.86*overhead);
 
                     // Light scattered once, plus a few rounds standing in for light scattered many times:
                     // each round sees a thinner cloud and scatters more evenly.
@@ -598,7 +669,7 @@ Shader "ReAtmo/Clouds/Volume"
                     // Keep small density peaks from flashing as separate
                     // highlights in low, forward-scattered sunlight.
                     float relief = _RV_Morphology > 0 ? lerp(0.42, 0.78, smoothstep(0.02, 0.28, horizon)) : 1.18;
-                    float facingGain = clamp(0.94 + relief*facing,0.33,1.86);
+                    float facingGain = clamp(0.94 + relief*facing*(1-0.54*nearTop),0.33,1.86);
                     direct *= facingGain;
 
                     float h = saturate((r - rb) / thickness);
@@ -613,6 +684,25 @@ Shader "ReAtmo/Clouds/Volume"
                     indirect *= lerp(1,float3(0.84,0.93,1.08),duskSide * (1-h));
                     indirect+=sun*(0.0048*fill*occlusion)*(0.26+0.74*density);
                     float3 source = sun * occlusion * (direct * _RV_Light.x) + indirect;
+                    // Neutral bright caps, cooler shaded bases. Thin sunward
+                    // rims scatter extra light at grazing incidence only.
+                    if (_RV_NativeDeck > 0)
+                    {
+                        // Compare a sun-facing lobe with its own lee, including
+                        // at the crown where a nearly white cap used to clip.
+                        // Direct light is directional; skylight still reaches
+                        // hollow areas and is noticeably cooler than sunlight.
+                        float rim=smoothstep(-0.29,0.34,facing);
+                        float shade=(1-exp(-0.92*depth))*(0.95-0.4*rim);
+                        float capLight=lerp(0.64,1.13,rim)*(1-0.28*shade);
+                        float3 cool=lerp(float3(1,1,1),float3(0.77,0.88,1.04),shade);
+                        source*=lerp(float3(1,1,1),cool*capLight,overhead);
+                        float exposed = exp(-depth*0.84);
+                        float baseShade = (1-smoothstep(0.05,0.43,h))*(1-exposed);
+                        source *= lerp(float3(1,1,1), float3(0.73,0.81,0.92),baseShade);
+                        float silver = smoothstep(0.46,0.99,cosTheta) * exposed;
+                        source += sun*occlusion*(0.012*silver*saturate(1-density)*saturate(0.5+facing));
+                    }
                     UNITY_BRANCH if (gloryVisible)
                         source += sun * occlusion * glory * (0.46 * smoothstep(0.08,0.32,muSun) *
                             phase.x * attenuation.x * facingGain * _RV_Light.x);

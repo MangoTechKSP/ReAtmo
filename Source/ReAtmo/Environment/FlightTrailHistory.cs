@@ -1,4 +1,3 @@
-using System;
 using ReAtmo.RenderCore;
 using UnityEngine;
 
@@ -13,6 +12,7 @@ namespace ReAtmo
         private Vessel owner;
         internal bool HasOwner => !ReferenceEquals(owner, null);
         private double lastUpdate = double.NegativeInfinity;
+        private double previousUpdate;
 
         private struct Knot
         {
@@ -30,6 +30,11 @@ namespace ReAtmo
             public int Id, Count, Head;
             public bool Ice;
             public double Last;
+            public double LastFed;
+            public Vector3 Course;
+            public int Port;
+            public JetContrail Tip;
+            public bool Provisional;
             public Knot At(int ago) => Knots[(Head + History - 1 - ago) % History];
 
             public bool Expired(int ago, double now)
@@ -50,14 +55,25 @@ namespace ReAtmo
                     Count--;
                 } while (Expired(0, now)); // The oldest retained knot is alive.
                 Last = At(0).Time;
+                Provisional = false;
             }
 
-            public void Add(Knot knot)
+            public void Add(Knot knot, bool continuous, bool provisional)
             {
+                // The newest knot is refreshed at the physics sampling rate.
+                // If the engine stops it stays at the actual end of the trail
+                // instead of losing the final cruise interval.
+                if (continuous && Provisional && Count > 1)
+                {
+                    Head = (Head + History - 1) % History;
+                    Count--;
+                    Last = At(0).Time;
+                }
+                Provisional = provisional;
                 // Test adjacent samples before a distant camera decimates them.
                 // Otherwise several short intervals can hide one engine shutdown.
                 double gap = knot.Time - Last;
-                knot.Continuous = Count != 0 && gap >= 0 && gap <= (Ice ? 3.6 : 0.60)
+                knot.Continuous = continuous && Count != 0 && gap >= 0 && gap <= (Ice ? 3.6 : 0.60)
                     ? Mathf.Min(History - 1, At(0).Continuous + 1) : 0;
                 Knots[Head] = knot;
                 Head = (Head + 1) % History;
@@ -79,8 +95,8 @@ namespace ReAtmo
         public void Retain(bool smoke, bool ice)
         {
             if (ReferenceEquals(owner, null)) return;
-            // After shutdown NeedsSample no longer runs. A rewind in map
-            // view must still invalidate samples from the abandoned future.
+            // A rewind in map view must also invalidate samples from the
+            // abandoned future while physics sampling is suspended.
             double now = Planetarium.GetUniversalTime();
             if ((!smoke && !ice) || now < lastUpdate || now - lastUpdate > 420) { Clear(); return; }
             if (smoke && ice) return;
@@ -97,6 +113,7 @@ namespace ReAtmo
                 body = vessel.mainBody;
             }
             if (time - lastUpdate < 0.11) return false;
+            previousUpdate = lastUpdate;
             lastUpdate = time;
             return true;
         }
@@ -117,6 +134,7 @@ namespace ReAtmo
             channel.Id = id;
             channel.Head = channel.Count = 0;
             channel.Ice = ice;
+            channel.LastFed = double.NegativeInfinity;
             return channel;
         }
 
@@ -128,45 +146,80 @@ namespace ReAtmo
             float kelvin = (float)vessel.atmosphericTemperature;
             float density = (float)vessel.atmDensity;
             float speed = (float)vessel.srf_velocity.magnitude;
-            bool freezing = contrails && body.atmosphereContainsOxygen && body.ocean &&
-                speed > 110 && vessel.radarAltitude > 1400 && TrailMoisture.CanCondense(kelvin, pressure, humidity);
-            float persistent = Mathf.SmoothStep(0, 1, Mathf.InverseLerp(1, 1.18f, humidity));
+            float airspeed = ((Vector3)vessel.srf_velocity - wind).magnitude;
+            bool freezing = contrails && body.atmosphereContainsOxygen && !vessel.Landed && !vessel.Splashed &&
+                JetContrail.CanForm(kelvin, pressure, density, humidity, speed, airspeed);
+            if (!freezing && !smoke) return;
             var inverse = QuaternionD.Inverse(rotation);
             Vector3 gravityUp = (Vector3)(inverse * (Vector3d)vessel.upAxis);
             Vector3d origin = inverse * (vessel.GetWorldPos3D() - body.position);
             Vector3 localWind = (Vector3)(inverse * (Vector3d)wind);
             Vector3 localVelocity = (Vector3)(inverse * vessel.srf_velocity);
+            Vector3 course = freezing ? (localVelocity - localWind).normalized : Vector3.zero;
             for (int j = 0; j < engines.Count; j++)
             {
                 if (!engines.IsOwnerPort(j)) continue;
                 byte fuel = engines.Fuels[j];
                 bool ice = fuel == 2;
                 if (ice ? !freezing : !smoke || fuel != 1 || density < 0.005f) continue;
+                var plume = ice ? new JetContrail(engines.Plumes[j].Thrust, airspeed, humidity, kelvin) : default;
+                if (ice && plume.Opacity <= 0.001f) continue;
                 var stream = Find(engines.PortIds[j], ice, time);
                 if (stream == null) continue;
                 ExhaustJet jet = engines.Jets[j];
-                float spacing = ice ? Mathf.Lerp(0.42f, 2.6f, persistent) : Mathf.Lerp(0.30f, 0.12f, speed / 260f);
-                if (stream.Count > 0 && time - stream.Last < spacing) continue;
-                Vector3 axis = (Vector3)(inverse * (Vector3d)jet.Axis);
-                float tail = ice ? jet.Width * 3 + 10 : Mathf.Clamp(jet.Reach * 0.19f, 2.5f, 14);
-                tail = Mathf.Min(tail, Mathf.Max(0.5f, jet.Impact - jet.Width));
-                Vector3d point = origin + inverse * (Vector3d)jet.Origin + (Vector3d)(axis * tail);
-                float radius = ice ? jet.Width * 1.65f + 1 : jet.Width * 1.25f + 0.3f;
-                Vector3 exit = localVelocity + axis * Mathf.Lerp(14, 41, Mathf.Clamp01(jet.Momentum / 90));
-                if (!ice)
+                // Check every emission tick, including those between stored
+                // knots. A shutdown or a warm pocket breaks the next segment.
+                bool continuous = stream.LastFed == previousUpdate && time - previousUpdate <= 0.60;
+                stream.LastFed = time;
+                bool provisional = false;
+                if (ice)
                 {
+                    stream.Port = j;
+                    stream.Tip = plume;
+                    // Capture a turn or throttle change before the ordinary
+                    // cruise interval elapses. The ring buffer stays bounded.
+                    if (continuous && stream.Count > 0)
+                    {
+                        var anchor = stream.At(stream.Provisional && stream.Count > 1 ? 1 : 0);
+                        provisional = time - anchor.Time < plume.Interval &&
+                            Vector3.Dot(stream.Course, course) > 0.9986f &&
+                            Mathf.Abs(anchor.Opacity - plume.Opacity) < 0.10f;
+                    }
+                    if (!provisional) stream.Course = course;
+                }
+                else if (continuous && stream.Count > 0 &&
+                    time - stream.Last < Mathf.Lerp(0.30f, 0.12f, speed / 260f)) continue;
+                Vector3 axis = (Vector3)(inverse * (Vector3d)jet.Axis);
+                float tail = ice ? plume.Gap : Mathf.Clamp(jet.Reach * 0.19f, 2.5f, 14);
+                tail = LimitGap(jet, tail);
+                Vector3d point = origin + inverse * (Vector3d)jet.Origin + (Vector3d)(axis * tail);
+                float radius = ice ? plume.Radius : jet.Width * 1.25f + 0.3f;
+                Vector3 exit;
+                if (ice)
+                {
+                    // By first condensation most of the engine jet has mixed
+                    // with ambient air. Residual momentum decays rapidly.
+                    exit = localWind + Vector3.ClampMagnitude((localVelocity-localWind)*0.06f,21) +
+                        axis*(3+jet.Width*8);
+                }
+                else
+                {
+                    exit = localVelocity + axis * Mathf.Lerp(14, 41, Mathf.Clamp01(jet.Momentum / 90));
                     float ambientKelvin = Mathf.Max(120, kelvin);
                     float groundLimit = Mathf.Max(1, Mathf.Min(jet.Impact - tail, 1000));
                     MixSmoke(ref exit, ref radius, localWind, gravityUp, density, pressure, ambientKelvin,
                         (float)body.GeeASL * 9.81f, groundLimit);
                 }
 
-                float life = ice ? Mathf.Lerp(11, 245, persistent) : Mathf.Lerp(21, 57, Mathf.Clamp01(density));
-                float opacity = ice ? Mathf.Lerp(0.65f,1.45f,persistent) : Mathf.Lerp(0.70f, 3.1f, Mathf.Clamp01(density));
+                float life = ice ? plume.Lifetime : Mathf.Lerp(21, 57, Mathf.Clamp01(density));
+                float opacity = ice ? plume.Opacity : Mathf.Lerp(0.70f, 3.1f, Mathf.Clamp01(density));
                 stream.Add(new Knot { Origin = point, Wind = localWind, Exit = exit - localWind,
-                    Time = time, Radius = radius, Opacity = opacity, Life = life });
+                    Time = time, Radius = radius, Opacity = opacity, Life = life }, continuous, provisional);
             }
         }
+
+        private static float LimitGap(ExhaustJet jet, float gap) =>
+            Mathf.Min(gap, Mathf.Max(0.5f, jet.Impact - jet.Width));
 
         // The ideal-gas mixture and first entrainment step are adapted from
         // deltaaero's PuffPhysics. Early expansion is integrated at emission,
@@ -197,7 +250,8 @@ namespace ReAtmo
                 velocity -= up * vertical * (1 - groundLimit / 15);
         }
 
-        public void Fill(PlanetView view, CelestialBody planet, Vector3d camera, QuaternionD rotation, bool smoke, bool ice)
+        public void Fill(PlanetView view, CelestialBody planet, Vector3d camera, QuaternionD rotation,
+            bool smoke, bool ice, EngineWind engines)
         {
             view.FlightTrails?.Clear();
             if (body != planet || view.BelowWater || owner == null) return;
@@ -205,15 +259,16 @@ namespace ReAtmo
             int active = 0;
             foreach (var stream in streams)
             {
-                if (stream == null || stream.Count < 2 || (stream.Ice ? !ice : !smoke)) continue;
+                if (stream == null || stream.Count == 0 || (stream.Ice ? !ice : !smoke)) continue;
                 stream.Trim(view.Time);
-                if (stream.Count >= 2) active++;
+                if (stream.Count >= 2 || (stream.Count == 1 && stream.Ice && stream.LastFed == lastUpdate)) active++;
             }
             if (active == 0) return;
-            int allowance = Mathf.Clamp((TrailSegments.Capacity - TrailSegments.VentReserve) / active, 1, 24);
+            int allowance = Mathf.Clamp((TrailSegments.Capacity - TrailSegments.VentReserve -
+                TrailSegments.WingReserve) / active, 1, 24);
             foreach (var stream in streams)
             {
-                if (stream == null || stream.Count < 2 || (stream.Ice ? !ice : !smoke)) continue;
+                if (stream == null || stream.Count == 0 || (stream.Ice ? !ice : !smoke)) continue;
                 view.FlightTrails = view.FlightTrails ?? new TrailSegments();
                 int segments = 0;
                 // The previous end is this span's start, even after a visibility
@@ -221,6 +276,32 @@ namespace ReAtmo
                 int cachedSlot = -1;
                 Vector3 b = default;
                 float rb = 0;
+                // A new span follows the live nozzle between stored knots.
+                // An inactive engine loses only this span, leaving its old
+                // trail in the moving atmosphere. Never join a reused port.
+                int port = stream.Port;
+                if (stream.Ice && stream.LastFed == lastUpdate && view.Time - lastUpdate <= 0.35 &&
+                    engines.Owner == owner && port < engines.Count && engines.PortIds[port] == stream.Id &&
+                    engines.IsOwnerPort(port) && engines.Plumes[port].Transform != null)
+                {
+                    Knot knot = stream.At(0);
+                    float age = (float)(view.Time-knot.Time);
+                    Transform nozzle = engines.Plumes[port].Transform;
+                    float gap = LimitGap(engines.Jets[port], stream.Tip.Gap);
+                    Vector3 tip = ((Vector3)((Vector3d)nozzle.position-camera) + nozzle.forward*gap)*0.001f;
+                    if (age >= 0 && age < 3.6f && tip.sqrMagnitude < 10000)
+                    {
+                        b = Position(knot,age,true,cameraBody,rotation,out rb);
+                        cachedSlot = 0;
+                        float lengthSq = (tip-b).sqrMagnitude;
+                        if (lengthSq > rb*rb*0.16f && lengthSq < 9)
+                        {
+                            view.FlightTrails.Add(tip,b,stream.Tip.Radius*0.001f,rb,
+                                stream.Tip.Opacity,true,0,(stream.Id & 1023)*0.123f);
+                            segments++;
+                        }
+                    }
+                }
                 for (int slot = 0; slot < stream.Count - 1 && segments < allowance;)
                 {
                     Knot young = stream.At(slot);
@@ -265,10 +346,8 @@ namespace ReAtmo
             float relax, lift;
             if (ice)
             {
-                // Match Mathf.Exp's float input and round each decay before use.
-                double halfDecay = Math.Exp((float)(-(double)0.08f * age));
-                relax = (1 - (float)(halfDecay * halfDecay)) / 0.16f;
-                lift = -2.1f * (1 - (float)halfDecay);
+                relax = 0.72f * (1 - Mathf.Exp(-age / 0.72f));
+                lift = -22f * (1 - Mathf.Exp(-age / 15));
             }
             else
             {
@@ -276,7 +355,7 @@ namespace ReAtmo
                 lift = 0.58f * Mathf.Pow(age, 1.12f);
             }
             Vector3 downwind = knot.Wind * age + knot.Exit * relax;
-            radius = (knot.Radius + (ice ? 0.74f * age : 1.25f * Mathf.Sqrt(age))) * 0.001f;
+            radius = (knot.Radius + (ice ? JetContrail.Spread(age) : 1.25f * Mathf.Sqrt(age))) * 0.001f;
             Vector3d center = knot.Origin + (Vector3d)downwind + knot.Origin.normalized * lift;
             return (Vector3)(rotation * (center - camera)) * 0.001f;
         }

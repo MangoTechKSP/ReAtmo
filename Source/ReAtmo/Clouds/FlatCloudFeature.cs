@@ -21,6 +21,7 @@ namespace ReAtmo.Clouds
         private BoolSetting shadows;
         private BoolSetting detail;
         private Material material;
+        private Material noise;
 
         public bool CanDraw { get { return IsRunning && material != null; } }
 
@@ -30,7 +31,11 @@ namespace ReAtmo.Clouds
             detail = settings.Bool("detail", true, false, true, true, true);
         }
 
-        public override void Create() { material = ShaderLibrary.CreateMaterial(PlanetPasses.FlatCloudShader); }
+        public override void Create()
+        {
+            material = ShaderLibrary.CreateMaterial(PlanetPasses.FlatCloudShader);
+            noise = ShaderLibrary.CreateMaterial(CloudNoise.ShaderName);
+        }
 
         public override void OnShadersReloaded()
         {
@@ -41,6 +46,9 @@ namespace ReAtmo.Clouds
         public override void Destroy()
         {
             if (material != null) Object.Destroy(material);
+            if (noise != null) Object.Destroy(noise);
+            CloudNoise.ReleaseIce();
+            noise = null;
             material = null;
         }
 
@@ -68,6 +76,8 @@ namespace ReAtmo.Clouds
             {
                 PlanetView pv = views[i];
                 if (pv.Clouds.Count == 0) continue;
+                foreach (var layer in pv.Clouds)
+                    if (layer.NativeAtlas && layer.Cirrus) { CloudNoise.EnsureIce(noise); break; }
                 if (pv.UseDepth || pv.UseScaledTerrainDepth) rc.RequireDepth();
                 if (cb == null) cb = rc.CameraBuffer(InjectionPoint.AfterOpaque, s);
                 PlanetPasses.DrawClouds(cb, material, pv, rc.Camera, s);

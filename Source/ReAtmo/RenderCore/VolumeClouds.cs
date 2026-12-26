@@ -57,7 +57,7 @@ namespace ReAtmo.RenderCore
                 AnnualWeather = earth, Cirrus = true, WeatherTypes = true,
                 YearSeconds = Flat.YearSeconds, MapLongitudeOffset = Flat.MapLongitudeOffset,
                 AltitudeKm = iceKm, ShellRadiusM = (float)radius + iceKm * 1000,
-                ThicknessKm = 0.85f * scale, Coverage = 0.90f, Opacity = 0.16f,
+                ThicknessKm = 0.85f * scale, Coverage = 0.90f, Opacity = 0.57f,
                 Tint = new Color(0.97f, 0.985f, 1), ShadowStrength = 0.08f,
                 DetailFrequency = earth ? 790 : 116, Seed = moon ? 4.73f : 8.42f,
                 WindSpeed = 29, Erosion = 0.31f, Warp = 0.85f
@@ -146,6 +146,33 @@ namespace ReAtmo.RenderCore
 
         public static RenderTexture Shape { get; private set; }
         public static RenderTexture Detail { get; private set; }
+        public static RenderTexture Ice { get; private set; }
+
+        // Flat ice also runs at the menu and with volume clouds switched off.
+        // Its tiny noise volume has the lifetime of the flat renderer.
+        public static void EnsureIce(Material bake)
+        {
+            if (bake == null || bake.passCount < 3 || (Ice != null && Ice.IsCreated())) return;
+            if (Ice == null) Ice = Create(64, "ReAtmo ice cells", true);
+            if (!Ice.IsCreated() && !Ice.Create()) return;
+            var previous = RenderTexture.active;
+            using (var cb = new CommandBuffer { name = "ReAtmo ice cells" })
+            {
+                try
+                {
+                    Fill(cb, bake, new MaterialPropertyBlock(), Ice, Ice.width, 2);
+                    cb.GenerateMips(Ice);
+                    Graphics.ExecuteCommandBuffer(cb);
+                }
+                finally { RenderTexture.active = previous; }
+            }
+        }
+
+        public static void ReleaseIce()
+        {
+            DestroyTexture(Ice);
+            Ice = null;
+        }
 
         public static bool IsValid
         {
@@ -466,6 +493,27 @@ namespace ReAtmo.RenderCore
             float crown = CrownKm(pv.Volumes, layer);
             float top = bottom + thickness + crown;
             block.SetFloat("_RV_Crown", crown / thickness);
+            if (march)
+            {
+                // Cull each receiving shell independently. A tangent light
+                // ray descends less than a vertical ray over the same span.
+                int count = pv.AircraftShadowCount;
+                if (count > 0)
+                {
+                    Vector3 center = pv.CameraPosKm + (Vector3)pv.AircraftShadowBounds;
+                    float r = center.magnitude;
+                    float reach = 6f * Mathf.Max(0, Vector3.Dot(center.normalized, pv.SunDir));
+                    float pad = pv.AircraftShadowBounds.w + 0.002f;
+                    if (r < bottom-pad || r > top+reach+pad) count=0;
+                }
+                block.SetInt("_RV_AircraftCount",count);
+                block.SetVector("_RV_AircraftBounds",count>0 ? pv.AircraftShadowBounds : Vector4.zero);
+                if (count>0)
+                {
+                    block.SetVectorArray("_RV_AircraftA",pv.AircraftShadowA);
+                    block.SetVectorArray("_RV_AircraftB",pv.AircraftShadowB);
+                }
+            }
             FlatCloudLayer flat = layer.Flat;
 
             // The fine noise drifts slowly through the pattern so individual clouds keep changing shape.
@@ -480,6 +528,7 @@ namespace ReAtmo.RenderCore
             block.SetFloat("_RV_TerrainLift",pv.TerrainLift && pv.TerrainRelief.x>.25f && !flat.Cirrus && flat.Jets<.5f ? 1 : 0);
             block.SetFloat("_RV_TileActive",layer.LocalTile!=null?1:0);
             block.SetFloat("_RV_Morphology", flat.Cirrus ? 2 : flat.WeatherTypes ? 1 : 0);
+            block.SetFloat("_RV_NativeDeck", flat.NativeAtlas && !flat.Cirrus ? 1 : 0);
             // Keep imported and synthetic decks on the same wind field as
             // the main deck, without changing the giant-planet presets.
             bool terrestrial = pv.Name=="Kerbin" || pv.Name=="Earth" || flat.AnnualWeather;
@@ -652,6 +701,20 @@ namespace ReAtmo.RenderCore
                         block.SetMatrix("_RV_UpperFrame", PlanetPasses.LayerMatrix(pv, upper.Flat));
                         block.SetTexture("_RV_UpperCoverage", upper.Coverage);
                     }
+                    else if (s.CloudShadows && layer.Flat.NativeAtlas)
+                    {
+                        // The independent ice field is not a second liquid
+                        // volume. Project its broader patches on the lower deck.
+                        foreach (var ice in pv.Clouds)
+                        {
+                            if (!ice.NativeAtlas || !ice.Cirrus || ice.CoverageMap==null) continue;
+                            block.SetMatrix("_RV_UpperFrame",PlanetPasses.LayerMatrix(pv,ice));
+                            block.SetTexture("_RV_UpperCoverage",ice.CoverageMap);
+                            block.SetVector("_RV_Upper",new Vector4(pv.RadiusKm+ice.AltitudeKm,
+                                ice.MapLongitudeOffset,ice.Opacity,-ice.CoverageMap.width));
+                            break;
+                        }
+                    }
                 }
                 block.SetFloat("_RV_LayerSide", splitShells ? (back ? -1f : 1f) : 0f);
                 cb.DrawProcedural(Matrix4x4.identity, material, 1, MeshTopology.Triangles, 3, 1, block);
@@ -722,6 +785,7 @@ namespace ReAtmo.RenderCore
             PlanetPasses.FillCommon(pv, cam, s);
             FillComposite(pv);
             cb.DrawProcedural(Matrix4x4.identity, material, 2, MeshTopology.Triangles, 3, 1, PlanetPasses.block);
+            PlanetPasses.DrawForegroundIce(cb,pv,cam,s);
             ReleaseBuffers(cb, pv);
         }
 
@@ -737,7 +801,7 @@ namespace ReAtmo.RenderCore
             {
                 var main = pv.Volumes[0];
                 block.SetMatrix("_RV_SkyFrame", PlanetPasses.LayerMatrix(pv, main.Flat));
-                block.SetVector("_RV_SkyIce", new Vector4(main.Flat.SurfaceClimate && !main.Flat.Cirrus &&
+                block.SetVector("_RV_SkyIce", new Vector4(main.Flat.SurfaceClimate && !main.Flat.NativeAtlas && !main.Flat.Cirrus &&
                     main.Regime.w == 0 ? 1 : 0, 1, pv.RadiusKm + 8.8f, pv.RadiusKm + Mathf.Min(83, pv.Medium.Height * 0.86f)));
                 if (!shadow)
                 {

@@ -160,7 +160,11 @@ Shader "ReAtmo/Atmosphere/Composite"
             float fall = saturate((length(tangentPoint + ray.dir * (along + tStart)) - rg - hMin)
                 * (0.55 * _RA_Rayleigh.a));
             float rise = saturate((hB - hMin) * (0.55 * _RA_Rayleigh.a));
-            float jitter = 0.5 + (InterleavedGradientNoise(i.positionCS.xy) - 0.5) * _RA_March.y;
+            // A regular diagonal dither beats against moving cloud rows,
+            // especially for the flat orbital fallback. Decouple the phases.
+            float3 phaseHash=frac(i.positionCS.xyx*float3(0.1031,0.1030,0.0973));
+            phaseHash+=dot(phaseHash,phaseHash.yzx+33.33);
+            float jitter = 0.5 + (frac((phaseHash.x+phaseHash.y)*phaseHash.z)-0.5)*_RA_March.y*0.55;
 
             // Clouds on this pixel: what they add, what they let through, and how far away they are.
             float4 cloud = float4(0.0, 0.0, 0.0, 1.0);

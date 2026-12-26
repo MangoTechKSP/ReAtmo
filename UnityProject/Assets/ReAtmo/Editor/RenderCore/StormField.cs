@@ -150,7 +150,10 @@ namespace ReAtmo.RenderCore
             float now=Time.realtimeSinceStartup;
             double elapsed=view.Time-snowTime;
             bool valid=snowIndex>=0 && elapsed>=0 && snow[snowIndex]!=null && snow[snowIndex].IsCreated();
-            bool reset=!valid || elapsed>MaxTimeJump;
+            // A warp step can invalidate the moving rain chart without
+            // invalidating cold, settled snow. Discard genuinely old seasons.
+            double maxAge=layer.Flat.YearSeconds>0 ? layer.Flat.YearSeconds/8 : 86400;
+            bool reset=!valid || elapsed>Math.Max(MaxTimeJump,maxAge);
             // Share the same map between near and far cameras, including on
             // pause. Bound real-time work even when the clock is accelerated.
             if(valid && (elapsed<12 || (Application.isPlaying && now<nextSnow))) return;
@@ -169,6 +172,10 @@ namespace ReAtmo.RenderCore
             }
             var target=snow[next];
             if(!target.IsCreated() && !target.Create()) { ReleaseSnow(); return; }
+            // The rain map can outlive a disabled or lost snow sheet. Its
+            // old B channel must not override the newly seeded global cover
+            // when the camera returns to the local chart at the same UT.
+            if(reset && current>=0) Invalidate();
             bake.Clear();
             VolumeCloudPass.FillDensityLayer(bake,view,layer,bakeSettings);
             bake.SetMatrix("_RW_ToLayer",PlanetPasses.LayerMatrix(view,layer.Flat)*view.WorldToBody.transpose);
@@ -178,7 +185,7 @@ namespace ReAtmo.RenderCore
             bake.SetVector("_RW_SnowGlobe",new Vector4(light.x,light.y,light.z,target.width));
             // A new chart has no past observations. Seed only active snowfall,
             // then integrate precipitation and thaw in simulation seconds.
-            bake.SetVector("_RW_Bake",new Vector4(reset ? 60 : (float)elapsed,0,reset ? 0 : 1,layer.ThicknessKm));
+            bake.SetVector("_RW_Bake",new Vector4(reset ? 60 : (float)System.Math.Min(600,elapsed),0,reset ? 0 : 1,layer.ThicknessKm));
             if(!reset) bake.SetTexture("_RW_Previous",snow[snowIndex]);
             cb.SetRenderTarget(target);
             cb.DrawProcedural(Matrix4x4.identity,material,7,MeshTopology.Triangles,3,1,bake);
@@ -253,6 +260,8 @@ namespace ReAtmo.RenderCore
                     bake.SetVector("_RV_Relief",view.TerrainRelief);
                 }
                 bake.SetVector("_RE_Season",view.Season);
+                Vector3 light=view.WorldToBody.MultiplyVector(view.SunDir.normalized);
+                bake.SetVector("_RW_SnowGlobe",new Vector4(light.x,light.y,light.z,0));
                 bake.SetVector("_RW_Thermal",new Vector4(view.Terrain!=null?1:0,view.SnowSurface.w,
                     view.GroundKelvin,Mathf.Clamp01(Vector3.Dot(view.SunDir,view.CameraPosKm.normalized))));
                 // Returning from orbit can start a new chart. Seed its cold
@@ -263,6 +272,13 @@ namespace ReAtmo.RenderCore
                 if(seed) bake.SetTexture("_RW_Previous",SnowMap);
                 if(!reset)
                 {
+                    if(move && SnowMap!=null)
+                    {
+                        // Fresh edges of a recentered local chart inherit
+                        // settled snow from the same body-fixed sheet.
+                        bake.SetTexture("_RW_Settled",SnowMap);
+                        bake.SetFloat("_RW_HasSettled",1);
+                    }
                     bake.SetTexture("_RW_Previous",textures[current]);
                     bake.SetVector("_RW_PreviousEast",ChartAxis(oldEast,centre-oldCentre));
                     bake.SetVector("_RW_PreviousNorth",ChartAxis(oldNorth,centre-oldCentre));

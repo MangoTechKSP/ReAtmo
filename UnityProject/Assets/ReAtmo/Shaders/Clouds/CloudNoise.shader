@@ -63,6 +63,25 @@ Shader "ReAtmo/Clouds/NoiseBake"
             }
             ENDCG
         }
+
+        Pass
+        {
+            Name "Ice"
+            CGPROGRAM
+            #pragma vertex FullscreenVert
+            #pragma fragment Frag
+
+            // One seamless brick, shared by every high layer. Keep the
+            // round cell field separate from the three displacement fields.
+            float4 Frag(FullscreenVaryings i) : SV_Target
+            {
+                float3 p = float3(i.uv, _RV_Slice.x);
+                float3 drift = float3(PerlinFbmTile(p,4,3),
+                    PerlinFbmTile(p.yzx + 0.41,4,3), PerlinFbmTile(p.zxy + 0.79,4,3));
+                return float4(0.5 + drift, WorleyFbmTile(p,6));
+            }
+            ENDCG
+        }
     }
     Fallback Off
 }

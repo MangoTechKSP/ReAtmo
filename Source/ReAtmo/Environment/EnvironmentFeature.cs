@@ -13,6 +13,7 @@ namespace ReAtmo
         readonly WeatherAudio audio=new WeatherAudio();
         ChoiceSetting mode,airflowPrecision,waterQuality,waterRange,waterResponse;
         readonly TerrainPatch patch=new TerrainPatch();
+        readonly InlandIce inlandIce=new InlandIce();
         readonly Avalanche avalanche = new Avalanche();
         BoolSetting avalanches;
         readonly CloudWake wake=new CloudWake();
@@ -21,8 +22,12 @@ namespace ReAtmo
         readonly EngineWind engines=new EngineWind();
         internal EngineWind ActiveEngines => engines;
         readonly FlightTrailHistory flightTrails = new FlightTrailHistory();
+        readonly WingVortices wingClouds = new WingVortices();
+        readonly AircraftCloudShadow aircraftShadow = new AircraftCloudShadow();
         readonly PlasmaHull plasmaHull = new PlasmaHull();
-        BoolSetting trailSmoke, contrails;
+        BoolSetting trailSmoke, contrails, wingVapour, tipVortices;
+        bool externalTips;
+        bool DrawTips => tipVortices.Value && !externalTips;
         bool externalTrails, externalBlasts, externalAero, externalContrails, externalWake;
         bool DrawContrails => contrails.Value && !externalContrails;
         bool DrawShipFoam => shipFoam.Value && !externalWake;
@@ -123,6 +128,8 @@ namespace ReAtmo
             bowShock=b.Bool("bowShock",true);
             trailSmoke=b.Bool("trailSmoke",true);
             contrails=b.Bool("contrails",true);
+            wingVapour=b.Bool("wingVapour",true);
+            tipVortices=b.Bool("tipVortices",true);
             snowCover=b.Bool("snowCover",true);
             avalanches=b.Bool("avalanches",true);
             lens=b.Bool("lens",true);
@@ -155,7 +162,10 @@ namespace ReAtmo
         public override void Destroy()
         {
             wake.Clear(); audio.Clear(); flight.Clear(); preview.Clear(); patch.Clear(); surface.Clear();
+            inlandIce.Clear();
             engines.Clear(); flightTrails.Clear(); stormField.Clear(); wheels.Clear(); waterTrail.Clear();
+            wingClouds.Clear();
+            aircraftShadow.Clear();
             Blasts.Sync(false);
             avalanche.Clear();
             plasmaHull.Clear();
@@ -184,6 +194,7 @@ namespace ReAtmo
                 flightTrails.Clear();
             }
             else flightTrails.Retain(trailSmoke.Value && !externalTrails, DrawContrails);
+            if (!run || !FlightGlobals.ready || (!wingVapour.Value && !DrawTips)) wingClouds.Clear();
             if (!run || !FlightGlobals.ready || !weather.Value || !jetHeat.Value) heatMarks.Clear();
             if(!run || !weather.Value) { stormField.Clear(); stormOwner=null; }
             else if(!snowCover.Value) stormField.ReleaseSnow();
@@ -197,6 +208,7 @@ namespace ReAtmo
             // A paused map round trip must not reset drift, FFT foam or the
             // local solver. Retain only this flight's still-live water state.
             bool local=ReAtmoScene.LocalPassActive;
+            if(!run || !local) inlandIce.Clear();
             double age=!local && run && seaReady && HighLogic.LoadedSceneIsFlight && FlightGlobals.ready &&
                 floating!=null && floating==FlightGlobals.ActiveVessel && owner==FlightGlobals.currentMainBody
                 ? Planetarium.GetUniversalTime()-last : double.PositiveInfinity;
@@ -274,12 +286,16 @@ namespace ReAtmo
             bool heat = jetHeat.Value && weather.Value && craft != null && craft.altitude - craft.terrainAltitude < 245;
             UpdateEngines(craft, lensEngines || sharedJets || smoke || DrawContrails || heat, sharedJets);
             if (heat && engines.Count > 0) heatMarks.Record(craft, engines, Planetarium.GetUniversalTime());
-            bool sampleTrails = (smoke || DrawContrails) && engines.Count > 0 && craft.mainBody?.atmosphere == true;
-            double trailTime = sampleTrails ? Planetarium.GetUniversalTime() : 0;
+            bool sampleTrails = (smoke || DrawContrails) && (engines.Count > 0 || flightTrails.HasOwner)
+                && craft?.mainBody?.atmosphere == true;
+            bool wings = wingVapour.Value || DrawTips;
+            double trailTime = (sampleTrails || wings) ? Planetarium.GetUniversalTime() : 0;
             Vector3? trailWind = null;
             // Advance the existing sample cadence even when the active ports leave no trail.
-            if (sampleTrails && flightTrails.NeedsSample(craft, trailTime) &&
-                engines.HasTrailSource(smoke, DrawContrails))
+            bool exhaust = sampleTrails && flightTrails.NeedsSample(craft, trailTime)
+                && engines.HasTrailSource(smoke, DrawContrails);
+            bool sampleWings = wings && wingClouds.NeedsSample(craft, trailTime);
+            if (exhaust || sampleWings)
             {
                 var b = craft.mainBody;
                 Quaternion rotation = b.scaledBody != null ? b.scaledBody.transform.rotation : b.transform.rotation;
@@ -290,7 +306,8 @@ namespace ReAtmo
                 float wave = Mathf.Sin(local.z * 11.9f - local.y * 19.6f + local.x * 4.2f);
                 float jetBand = Mathf.Exp(-12 * Mathf.Pow(Mathf.Abs(local.y) - 0.62f, 2));
                 float humidity = Mathf.Clamp(0.71f + 0.16f * front + 0.12f * wave + 0.17f * jetBand, 0.18f, 1.26f);
-                flightTrails.Record(craft, engines, rotation, drift, humidity, trailTime, smoke, DrawContrails);
+                if (exhaust) flightTrails.Record(craft, engines, rotation, drift, humidity, trailTime, smoke, DrawContrails);
+                if (sampleWings) wingClouds.Record(rotation, drift, humidity, trailTime, wingVapour.Value, DrawTips);
             }
             if(waveForce.Value && seaReady && ReAtmoScene.LocalPassActive && Time.frameCount-waveFrame<=1 &&
                craft!=null && craft==floating && craft.Splashed && !craft.packed && craft.loaded &&
@@ -511,6 +528,7 @@ namespace ReAtmo
         public override void Create()
         {
             externalContrails = Compat.ConflictDetector.Has("Contrails");
+            externalTips = Compat.ConflictDetector.Has("WingtipVortex");
             externalWake = Compat.ConflictDetector.Has("WakeSplashEffects");
             externalAero = Compat.ConflictDetector.Has("FAR");
             externalBlasts = Compat.ConflictDetector.Has("ProceduralPyrotechnics") || Compat.ConflictDetector.Has("VolumetricExplosionFX");
@@ -772,7 +790,9 @@ namespace ReAtmo
             // finishes. Delay trail extraction so submerged cameras can skip it.
             if (flightTrails.HasOwner && !pv.BelowWater)
                 flightTrails.Fill(pv, body, camera, body.scaledBody != null ? body.scaledBody.transform.rotation : body.transform.rotation,
-                    trailSmoke.Value && !externalTrails, DrawContrails);
+                    trailSmoke.Value && !externalTrails, DrawContrails, engines);
+            if ((wingVapour.Value || DrawTips) && !pv.BelowWater && pv.UnitsToKm <= 0.001f)
+                wingClouds.Fill(pv,body,camera,wingVapour.Value,DrawTips);
             if (avalanches.Value && snowCover.Value && pv.StormLayer != null && pv.UnitsToKm <= 0.001f &&
                 !pv.BelowWater && HighLogic.LoadedSceneIsFlight && FlightGlobals.ready)
                 avalanche.Populate(pv,body,camera,FlightGlobals.ActiveVessel);
@@ -819,14 +839,21 @@ namespace ReAtmo
                 pv.Storm=stormField;
                 pv.StormLayer=a.VolumeLayers[0];
                 pv.CloudLightning=cloudLightning.Value;
+                // Use the same tilted north as the rendered terrain and the
+                // snow atlas. TiltEm has already rotated this frame.
                 Vector3 sunBody=pv.WorldToBody.MultiplyVector(pv.SunDir.normalized);
-                pv.Season=new Vector4(sunBody.y,1,alt,0);
+                pv.Season=new Vector4(Mathf.Clamp(sunBody.y,-1,1),1,alt,0);
+                float latitude=pv.WorldToBody.MultiplyVector(up).y;
+                float terrainKm=climateBody==body && alt<=32 ? groundHeightKm : 0;
+                pv.GroundKelvin=SeasonalClimate.SurfaceKelvin(latitude,pv.Season.x,terrainKm);
+                pv.FreezeFraction=SeasonalClimate.Frozen(pv.GroundKelvin);
                 // A scaled or orbital view exits before the local weather work.
                 pv.SnowSurface=new Vector4(snowCover.Value?1:0,Compat.ConflictDetector.Has("Parallax")?1:0,
-                    body.ocean?1:0,groundHeightKm);
+                    body.ocean?1:0,terrainKm);
             }
             bool localEffects=alt<=18;
             bool drawOcean=pv.UnitsToKm<=0.001f && body.ocean && body.pqsController!=null && body.pqsController.isActive;
+            if(drawOcean) inlandIce.Populate(pv,body,alt);
             // Terrain can rise above the local weather cutoff in rescaled systems.
             bool fogPatch=basins && pv.RadiationFog>0;
             pv.TerrainShadows=terrain.Value && alt<=32;
@@ -840,6 +867,9 @@ namespace ReAtmo
                 if(fogPatch) patch.BindFog(pv);
             }
             Vector3 offset=craft!=null ? (Vector3)(craft.GetWorldPos3D()-(Vector3d)camera)*0.001f : Vector3.zero;
+            if(craft!=null && pv.UnitsToKm<=0.001f && offset.sqrMagnitude<64 &&
+                a.VolumeLayers.Count>0 && FeatureRegistry.Get<Clouds.VolumeCloudFeature>()?.CanDraw==true)
+                aircraftShadow.Populate(pv,craft,camera,a.VolumeLayers);
             // Cloud heights come from the active planet pack. Surface and ocean
             // cutoffs do not bound a vessel passing through an upper cloud deck.
             if(interaction.Value && craft!=null && pv.UnitsToKm<=0.001f &&
@@ -928,9 +958,6 @@ namespace ReAtmo
             if(rainy && localEffects)
             {
                 pv.Moisture=air.magnitude;
-                float surfaceTemperature=groundTemperature>0 ? groundTemperature : (float)body.GetFullTemperature((Vector3d)camera);
-                pv.GroundKelvin=surfaceTemperature;
-                pv.FreezeFraction=Mathf.InverseLerp(275,269,surfaceTemperature);
                 if(craft!=null)
                     pv.SnowExclusion=new Vector4(offset.x,offset.y,offset.z,Mathf.Max(0.001f,craft.vesselSize.magnitude*0.00048f));
                 LocalWeather(pv,up,column,alt,clock);

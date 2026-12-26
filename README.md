@@ -32,7 +32,7 @@ ReAtmo targets KSP 1.12.x and is a ground-up visual system spanning rendering th
 - **Parallax Continued** and **KSPCommunityFixes** are recommended. Choose terrain and texture packs that match your planetary system. ReAtmo itself does not require Harmony.
 - ReAtmo scans loaded plugins once on each game launch. Check **Overview** for detected mods, affected controls and automatic handoffs. Restart after changing plugins. The scan leaves your saved settings intact.
 
-| Mod or combination | What happens in 1.4.2 |
+| Mod or combination | What happens in 1.5.0 |
 | --- | --- |
 | **Scatterer**, **Environmental Visual Enhancements (EVE / EVE Redux)**, **Blackrack’s Volumetric Clouds** with those runtimes | **Incompatible.** ReAtmo stays off when it finds Scatterer or the EVE runtime. Remove the competing render plugins, including copies bundled with visual packs. |
 | StockVolumetricClouds, StockScatterConfigs, other EVE or Scatterer packs | Remove any required competing plugins. Configuration files alone are allowed as import sources. Some effects cannot be converted. |
@@ -40,10 +40,12 @@ ReAtmo targets KSP 1.12.x and is a ground-up visual system spanning rendering th
 | **TUFX** | **Partially compatible.** A startup warning leaves ReAtmo running. Disable TUFX post-processing when comparing exposure and image artifacts. |
 | **FAR / FAR Continued** | FAR controls vessel aerodynamics. ReAtmo skips its flight loads and wind forces on the craft. Visual wind, wakes and weather remain available. |
 | **Firefly**, ShineFix, Realistic Volumetric Aurorae | ReAtmo yields reentry plasma, vessel material reflections or auroras respectively. FireflyAPI alone leaves plasma enabled. External auroras also suppress ReAtmo hull arcs. |
-| Raymarched Plume Trails, Volumetric Smoke, Contrails | The first two take over booster smoke. Contrails takes over aircraft condensation trails. Plume flares are independent. |
+| Raymarched Plume Trails, Volumetric Smoke | Either plugin takes over booster smoke. Plume flares are independent. |
+| **Contrails**, **WingtipVortex** | Contrails takes over jet contrails. WingtipVortex takes over wingtip trails. Vapour over the wings stays available with either plugin. |
+| **TiltEm** | ReAtmo reads the Sun's direction in the planet's rotating frame. TiltEm's tilt is already included and needs no second adjustment. |
 | Procedural Pyrotechnics, Volumetric Explosion FX, Wake Splash Effects | The explosion mods take over blasts. Wake Splash Effects takes over ship wakes and foam. ReAtmo keeps its ocean. |
 | Windy, Kerbal Weather Project / Lite, Kerbal Dynamics Suite, Advanced Atmosphere Tools, GroundEffect | Check whether the other mod applies forces. Avoid applying wind or changing lift twice. The scan warns without changing these settings. |
-| PlanetShine, Planet Fall Effects, WingtipVortex, Reentry Particle Effect Renewed | Check reflected celestial light, precipitation, contrails or reentry particles for duplicate effects. |
+| PlanetShine, Planet Fall Effects, Reentry Particle Effect Renewed | Check reflected celestial light, precipitation or reentry particles for duplicate effects. |
 | GroundBlastFx, KerbalFX ImpactPuffs / RoverDust | Check exhaust spray and wheel dust. Other KerbalFX components are independent. |
 | Kopernicus sun flares, replacement stock water textures | ReAtmo can cover the original flare and water. Disable the ReAtmo lens effect to use a Kopernicus flare. |
 | Sol / RSS, Mirage, Parallax | Keep the planetary assets. ReAtmo supplies the atmosphere, clouds and local ocean. Mirage can supply terrain, displacement, city lights and native giant-planet bands. Shader-only terrain displacement can exceed the sampled terrain. |
@@ -72,7 +74,13 @@ The release package places its contents under `GameData/ReAtmo/`. To install:
 
 The default and built-in Earth, Kerbin and Laythe decks follow the actual body radius. Drift repeats over the planet's orbital period, or Jool's year for Laythe. Earth keeps its seasonal cyclone generator. Explicit imported coverage maps keep their own settings.
 
-**High ice clouds.** The green channel stores an independently seeded coverage field. The generator balances its mean over 128 equal-area regions and uses three-dimensional coordinates around both poles. At runtime the shader compares local coverage with the surrounding area. Broad decks develop smooth wave trains and small patches remain thin and irregular. The pattern follows the moving cloud field, fading out where the crests would turn sharply. These clouds cannot trigger precipitation or lightning. Enable 2D clouds to see this upper layer in flight.
+**High ice clouds.** The green channel stores an independently seeded coverage field. The generator balances its mean over 128 equal-area regions and uses three-dimensional coordinates around both poles. At runtime a gently curving wave pattern guides where small cloudlets cluster. Thin patches taper into wisps. A shared 64³ noise texture adds rounded edges and fine strands, with finer detail fading at distance. The sim generates this texture locally. These clouds cannot trigger precipitation or lightning. Enable 2D clouds to see the upper layer even when volumetric clouds are off.
+
+**Low clouds.** With volumetric clouds on, growing cumulus develops smaller billows along the lit shoulders. Taller peaks shade nearby hollows. The broad ice field above also attenuates sunlight when cloud shadows are enabled. Distant views retain the larger structures while the renderer filters out unresolved lines across the wind.
+
+**Viewing from above.** The active vessel can cast a soft shadow on nearby volume clouds in sunlight. ReAtmo estimates its silhouette from the fuselage, wings and tail, then fades the projection over the last 1.5 km of a 6 km light path. The effect can appear inside the colored glory opposite the Sun.
+
+**Visual references.** [NASA footage from orbit](https://svs.gsfc.nasa.gov/10766/) and the ISS photograph [Cloudscape at Dawn](https://science.nasa.gov/earth/earth-observatory/cloudscape-at-dawn-northwest-atlantic-149490/) informed cloud spacing, light and shadow. [An airshow photograph](https://www.dvidshub.net/image/6280800/f-22-alaska-performance) and [USGS spring river ice](https://www.usgs.gov/media/images/ice-out-yukon-river-pilot-station-alaska-0) guided the aircraft and water effects. These photographs and videos are reference material only. The release contains no copies.
 
 **Lightning.** The local model uses liquid precipitation as a proxy for electrical activity. A moderately active nearby storm produces roughly 1–5 flashes per minute on average, rising toward 10 in the strongest cores. The rate varies randomly within a deterministic simulation. See [observed cell flash rates](https://doi.org/10.1002/jgrd.50107). Distant illumination is a visual approximation.
 
@@ -109,9 +117,13 @@ The DLL has fallback atmosphere profiles for Venus, Earth, Mars, Jupiter, Saturn
 
 Map view and the tracking station always use 2D cloud layers. With both cloud renderers enabled in flight, the main planet keeps its volumetric deck through one radius above sea level. The transition to distant shells finishes at 1.5 radii. This corresponds to 600–900 km above stock Kerbin and 6,371–9,557 km above a 6,371 km Earth. The same rule uses the actual body radius in rescaled systems. Other planets in the view use shells.
 
-Enable **Rain, snow, mist and lightning** in Environment for weather on Kerbin, Earth, Laythe and compatible ocean worlds. **Cloud illumination by lightning** controls the glow in convective decks, including their distant shells. The light follows the evolving cloud field and game time. The local discharge can also light the cloud above it. The storm cells and light transport are visual approximations.
+**Rain, snow, mist and lightning** is off by default. Select **Atmospheric scattering → Compositing → Scene copy**, then turn it on under **Wind and local environment**. Precipitation needs a volumetric cloud layer on Kerbin, Earth, Laythe or a compatible ocean world. **Cloud illumination by lightning** controls the glow in convective decks, including their distant shells. The light follows the evolving cloud field and game time. The local discharge can also light the cloud above it. The storm cells and light transport are visual approximations.
 
-**Snow accumulation** keeps settled snow visible from orbit after a storm moves away. A small body-fixed map updates in game time, then seeds the local weather chart on descent. The scaled view uses elevation where available and an approximate land-colour test near unresolved coasts. A body change, a time reversal or a long jump can reset the map. Snow is session state and is not stored in a save.
+**Seasons and snowfall.** Latitude and the Sun's angle relative to the planet's equator determine daily sunlight, including polar day and night. The visual temperature estimate also drops with elevation. With axial tilt, a winter storm can leave snow in one hemisphere while snow thaws in the other. TiltEm is optional. ReAtmo leaves KSP's thermal simulation unchanged.
+
+**Snow accumulation** is on by default and requires weather. Turn it off to keep falling snow without ground cover. A small body-fixed map keeps settled snow visible from orbit, updates in game time and seeds the local weather chart on descent. The scaled view uses elevation where available and an approximate land-colour test near unresolved coasts. Changing bodies, rewinding time or jumping far ahead can reset the map. Snow is session state and is not stored in a save.
+
+**Lake and river ice.** With **Scene copy**, the local ocean renderer checks for cold inland water on Kerbin and Earth even when weather is off. A 6 × 6 km terrain survey samples the shoreline every 125 m. It can identify enclosed lakes and channels with two banks. A warming channel that was cold enough to freeze can show broken floes. Large lakes, bays, very narrow streams and custom water above sea level may be missed or misclassified. Ice and breakup are visual effects. Water levels, collisions and buoyancy stay unchanged.
 
 **Exhaust melts snow and evaporates puddles** follows the active vessel's exhaust impacts on land. Heat leaves short-lived marks that both flight cameras share. Moist ground can produce steam that drifts with the local wind. The effect uses the existing spray renderer and does not alter the save, part temperatures or ocean level.
 
@@ -141,7 +153,13 @@ In scaled space, cloud clearance can use visible main-body terrain depth when th
 
 **Far camera occlusion** preserves distant terrain and part silhouettes when the game draws the local scene with two cameras. The lens shares a 48 × 48 visibility tile per light between matching views in the same frame. The eight-tile texture uses 18 KiB with R8 support or 72 KiB with the RGBA fallback. Single-camera views skip this pass. Mirage gas giants also cast their oblate silhouette across the stellar disc.
 
-**Volumetric booster smoke** follows the wind at each nozzle and shares cloud depth with the atmosphere compositor. **Aircraft contrails** require an air-breathing engine in a cold, sufficiently humid, oxygenated atmosphere. A model of local humidity controls ice persistence. [NASA contrail formation and persistence](https://ntrs.nasa.gov/api/citations/20230014633/downloads/NASA-TM-202300014633.pdf)
+**Aircraft condensation.** Under **Wind and local environment**, three independent effects are on by default for the active aircraft. They work with weather off and leave flight forces unchanged.
+
+- **Vapour over wings** briefly covers the wing roots and upper fuselage during a hard pull-up or loaded turn in moist air. Airspeed, angle of attack and load influence how much vapour forms.
+- **Wingtip vortex trails** can appear before the broader cloud forms. Two thin trails trace the turn, drift with the wind and dissipate. Both wing effects need an oxygenated ocean world and identifiable lifting surfaces. Custom wing meshes can shift the estimated tips.
+- **Aircraft contrails** form behind individual burning jet nozzles in cold, oxygenated air. Thrust and airspeed affect the clear gap behind the engine and the width of the trail. Estimated humidity controls how long the ice persists after shutdown. Electric fans are excluded. [NASA contrail formation and persistence](https://ntrs.nasa.gov/api/citations/20230014633/downloads/NASA-TM-202300014633.pdf)
+
+**Volumetric booster smoke** follows the wind at each nozzle and shares cloud depth with the atmosphere compositor.
 
 The primary and secondary **rainbows** use the Sun's position and the optical path through illuminated liquid rain. Cloud and terrain shadows, eclipses and freezing precipitation affect visibility.
 

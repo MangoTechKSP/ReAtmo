@@ -4,6 +4,7 @@ float4 _RE_CamMotion, _RE_SurfaceFlow, _RE_Lens;
 int _RE_HeatCount;
 float4 _RE_HeatPoint[8], _RE_HeatState[8], _RE_HeatBounds;
 #include "StormField.hlsl"
+#include "SeasonalClimate.hlsl"
 float4x4 _RE_Body;
 sampler2D _RE_Waves, _RE_Mirror;
 Texture2D _RE_Ripples, _RE_Sky, _RE_WaterTrail;
@@ -377,6 +378,7 @@ float IntersectSea(PlanetRay ray,float3 up,float3 east,float3 north,float eye,fl
 }
 
 #include "WaterLight.hlsl"
+#include "InlandIce.hlsl"
 
 Texture2D _RE_SnowMap;
 
@@ -412,10 +414,19 @@ void DistantSnow(PlanetRay ray,float3 hit,float localSnow,float blend,inout floa
     // the actual receiver here so distant chart edges never smear.
     if(ray.surfaceT>80 && _RW_Parameters.x>0.5) localSnow=SampleStorm(pointKm).z;
     float3 body=mul((float3x3)_RE_Body,hit);
-    float angle=ray.surfaceT*_RA_March.z/_RA_Radii.x;
+    float angle=ray.surfaceT*_RA_March.z/(_RA_Radii.x*max(0.15,abs(dot(hit,ray.dir))));
     float mip=log2(max(1,angle*_RE_Season.w*0.5));
     float sheet=_RE_SnowMap.SampleLevel(re_linear_clamp_sampler,OctEncode(body),mip).r;
-    float settled=smoothstep(0.015,0.40,max(sheet,localSnow));
+    // Retain the higher-resolution melt and accumulation where the local
+    // storm chart is valid. Never let its edge erase snow on the globe.
+    float detail=0;
+    if(_RW_Parameters.x>0.5)
+    {
+        float2 uv=float2(dot(pointKm,_RW_East.xyz)+_RW_East.w,dot(pointKm,_RW_North.xyz)+_RW_North.w);
+        detail=1-smoothstep(0.30,0.44,max(abs(uv.x-0.5),abs(uv.y-0.5)));
+        detail*=1-smoothstep(15,30,ray.surfaceT);
+    }
+    float settled=smoothstep(0.015,0.40,lerp(sheet,localSnow,detail));
     if(settled<=0) return;
     float light=saturate(noon);
     float albedo=dot(base,float3(0.213,0.715,0.072));
@@ -746,6 +757,8 @@ void ApplyEnvironment(FullscreenVaryings i,inout float3 scene,inout float3 lum,i
             }
             else water = nearReflection;
             water+=abs(ripple)*0.14+impact*sun*0.34;
+            UNITY_BRANCH if(_RE_InlandState.w>0 && sea>0)
+                water=InlandWater(water,off,projectedFootprint,skyLight,sun,beam,incidence);
             scene=lerp(scene,max(0,water),sea);
         }
         else if(ray.geometry)
@@ -891,14 +904,18 @@ void ApplyEnvironment(FullscreenVaryings i,inout float3 scene,inout float3 lum,i
     float distant=smoothstep(3.2,14,surfaceAltitude);
     UNITY_BRANCH if(_RE_Season.y>0.5 && ray.hasSurface && distant>0)
     {
-        float3 hit=normalize(ray.origin+ray.dir*ray.surfaceT);
+        float3 receiver=ray.origin+ray.dir*ray.surfaceT;
+        float3 hit=normalize(receiver);
         float3 body=mul((float3x3)_RE_Body,hit);
-        float2 weather=LayerWeather(mul((float3x3)_RV_WorldToLayer,hit),max(ray.surfaceT*_RA_March.z,0.002));
-        float lat=body.y;
-        float kelvin=286-34*lat*lat+18*lat*_RE_Season.x;
+        // LayerWeather takes radians. Feeding it a kilometre footprint forced
+        // every orbital view onto the last mip, even through a zoom lens.
+        float angle=ray.surfaceT*_RA_March.z/(_RA_Radii.x*max(0.15,abs(dot(hit,ray.dir))));
+        float2 weather=LayerWeather(mul((float3x3)_RV_WorldToLayer,hit),angle);
+        float height=clamp(length(receiver)-_RA_Radii.x,0,12);
+        float kelvin=SeasonalKelvin(body.y,_RE_Season.x)-height*6.5;
         float deck=smoothstep(0.36,0.70,weather.x);
-        float flake=deck*saturate((274.2-kelvin)/7.5);
-        float drop=deck*saturate((kelvin-269.5)/6.5);
+        float flake=deck*SeasonalFreeze(kelvin);
+        float drop=deck-flake;
         float tau=(flake*0.85+drop*0.28)*distant;
         float veil=1-exp(-tau);
         float3 fall=lerp(float3(0.62,0.66,0.70),float3(0.86,0.90,0.94),flake);

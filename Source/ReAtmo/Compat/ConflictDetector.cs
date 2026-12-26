@@ -129,7 +129,7 @@ namespace ReAtmo.Compat
             WarnIfPresent("KerbalDynamicsSuite", "set_environment_wind");
             WarnIfPresent("AdvancedAtmosphereTools", "set_environment_wind");
             WarnIfPresent("PlanetFallEffects", "set_environment_weather");
-            WarnIfPresent("WingtipVortex", "set_environment_contrails");
+            DelegateIfPresent("WingtipVortex", "set_environment_tipVortices");
             WarnIfPresent("GroundEffect", "set_environment_aeroMode");
             WarnIfPresent("ReentryParticleEffectRenewed", "set_environment_reentryPlasma");
             WarnIfPresent("GroundBlastFx", "set_environment_interaction");

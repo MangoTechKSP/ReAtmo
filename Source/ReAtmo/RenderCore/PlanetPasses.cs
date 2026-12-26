@@ -236,6 +236,8 @@ namespace ReAtmo.RenderCore
         /// <summary>Draws every 2D cloud layer of the planet, furthest from the camera first.</summary>
         public static void DrawClouds(CommandBuffer cb, Material material, PlanetView pv, Camera cam, PassSettings s)
         {
+            pv.ForegroundCloudMaterial=null;
+            pv.ForegroundIce=null;
             if (material == null || pv.Clouds.Count == 0) return;
 
             SortLayers(pv, pv.CameraPosKm.magnitude - pv.RadiusKm);
@@ -245,10 +247,31 @@ namespace ReAtmo.RenderCore
             bool bounded = BeginScissor(cb, pv, cam, s);
             for (int n = 0; n < scratch.Count; n++)
             {
+                // Above both decks the volume pass must not cover the ice
+                // sheet. Flat-only cameras already sort both layers by height.
+                var layer=scratch[n];
+                if (layer.NativeAtlas && layer.Cirrus && pv.Volumes.Count>0 &&
+                    pv.CameraPosKm.magnitude >= pv.RadiusKm+layer.AltitudeKm)
+                {
+                    pv.ForegroundCloudMaterial=material;
+                    pv.ForegroundIce=layer;
+                    continue;
+                }
                 FillLayer(pv, scratch[n], s);
                 cb.DrawProcedural(Matrix4x4.identity, material, 0, MeshTopology.Triangles, 3, 1, block);
             }
             if (bounded) cb.DisableScissorRect();
+        }
+
+        internal static void DrawForegroundIce(CommandBuffer cb,PlanetView pv,Camera cam,PassSettings s)
+        {
+            if(pv.ForegroundIce==null || pv.ForegroundCloudMaterial==null) return;
+            FillCommon(pv,cam,s);
+            FillLayer(pv,pv.ForegroundIce,s);
+            block.SetFloat("_RC_Foreground",1);
+            cb.DrawProcedural(Matrix4x4.identity,pv.ForegroundCloudMaterial,0,MeshTopology.Triangles,3,1,block);
+            pv.ForegroundIce=null;
+            pv.ForegroundCloudMaterial=null;
         }
 
         /// <summary>
@@ -333,6 +356,16 @@ namespace ReAtmo.RenderCore
                 if (layer.NativeAtlas) target.SetTexture("_RW_Wind", layer.SurfaceColor);
             }
             if (layer.AnnualWeather) EarthWeather.Bind(target, layer.ForecastTime(time));
+            if (layer.NativeAtlas && layer.Cirrus)
+            {
+                bool ready = CloudNoise.Ice != null && CloudNoise.Ice.IsCreated();
+                if (ready) target.SetTexture("_RC_IceCells", CloudNoise.Ice);
+                // Split UT before casting to float. Both staggered wind samples
+                // must meet exactly at the end of the planet's year.
+                double turns = layer.YearPhase(time) * 43830.0;
+                target.SetVector("_RC_IceClock", new Vector4((float)(turns-System.Math.Floor(turns)),
+                    ready ? 1 : 0, 0, 0));
+            }
             target.SetVector(ShaderIds.CloudMap, new Vector4(layer.NativeAtlas ? 2f : hasMap ? 1f : 0f,
                 hasMap ? layer.CoverageMap.width : 1f, layer.MapLongitudeOffset, layer.MapGain));
             target.SetVector(ShaderIds.CloudMapChannel, layer.MapChannel);
@@ -740,6 +773,14 @@ namespace ReAtmo.RenderCore
                 season.w=snowMap!=null ? snowMap.width : 0;
                 if(snowMap!=null) block.SetTexture("_RE_SnowMap",snowMap);
                 block.SetVector("_RE_Season",season);
+                bool frost=pv.InlandMask!=null && pv.InlandState.w>0 && pv.Surface.x>0;
+                block.SetVector("_RE_InlandState",frost ? pv.InlandState : Vector4.zero);
+                if(frost)
+                {
+                    block.SetTexture("_RE_InlandMask",pv.InlandMask);
+                    block.SetVector("_RE_InlandEast",pv.InlandEast);
+                    block.SetVector("_RE_InlandNorth",pv.InlandNorth);
+                }
                 block.SetVector("_RE_Surface",pv.Surface);
                 block.SetVector("_RE_CamMotion",pv.CamMotion);
                 block.SetVector("_RE_SurfaceFlow",pv.SurfaceFlow);
@@ -869,6 +910,7 @@ namespace ReAtmo.RenderCore
                 if (bounded) cb.DisableScissorRect();
             }
 
+            DrawForegroundIce(cb,pv,cam,s);
             // Distort the opaque backdrop while cloud moments are live. Composite
             // local smoke afterwards so a distant front cannot pull it sideways.
             if (refraction != null) BowShockPass.Draw(cb, refraction, pv, cam, s);

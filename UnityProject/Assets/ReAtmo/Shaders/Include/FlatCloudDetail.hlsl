@@ -4,9 +4,9 @@
 // The octahedral weather bake uses clamp addressing. Across a south-face
 // edge its neighbour is the mirror along that edge. Include the fourth
 // corner near the pole. Most fragments still need just one cache lookup.
-float2 FlatWeather(float3 p, float footprint)
+float2 FlatWeather(float3 p, float footprint, bool resolveIce = false)
 {
-    UNITY_BRANCH if (_RC_WeatherSize <= 0) return CloudWeather(p, footprint);
+    UNITY_BRANCH if (_RC_WeatherSize <= 0) return CloudWeather(p, footprint, resolveIce);
     float2 uv = p.xz / (abs(p.x) + abs(p.y) + abs(p.z));
     if (p.y < 0)
         uv = (1 - abs(uv.yx)) * float2(uv.x >= 0 ? 1 : -1, uv.y >= 0 ? 1 : -1);

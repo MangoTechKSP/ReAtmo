@@ -1,5 +1,16 @@
 # Changelog
 
+## 1.5.0
+
+- Break high ice decks into small rounded cloudlets with gaps between them. Broad patches follow gently curving waves and thin into feathered streaks. The high clouds now have brighter sunward edges and softer shading on the opposite side.
+- Round out the tops of native low clouds, retain the larger billows at medium range and shade the bases in cooler tones.
+- Bake a separate, reusable 64³ noise texture for high clouds so they retain their detail with volumetric clouds disabled.
+- Give the upper layer a visible thickness when crossing it. Preserve its position above native volume clouds in overhead views. Filter cloud streets by viewing angle and resolution to reduce patterns during camera movement.
+- Add shadows from the high ice field on lower clouds, stronger self-shading between cumulus tops and a soft projection of the nearby active vessel on the cloud deck.
+- Add wing condensation and trailing tip vortices, with separate switches. Vary jet contrails by thrust, airspeed, temperature and humidity. Defer tip vortices to WingtipVortex when installed.
+- Use the seasonal Sun angle in the rotating body frame for freezing, snowfall and melting. Keep local accumulation and orbital snow in sync.
+- Show thin ice on small enclosed water bodies and drifting floes during the spring thaw on Kerbin and Earth. This effect uses a local terrain survey and leaves vessel physics unchanged.
+
 ## 1.4.2
 
 - Add native 16,384 × 8,192 vector charts for Earth, Kerbin and Laythe. Earth's large-scale cloud distribution uses NASA Aqua/MODIS climatology. The stock worlds share an independently generated chart.
