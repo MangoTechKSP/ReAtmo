@@ -359,6 +359,288 @@ Shader "ReAtmo/Clouds/Flat"
             }
             ENDCG
         }
+
+        // Native high ice only. Separate from the liquid proxy so the old
+        // compiler never has to inline two cloud renderers in one program.
+        Pass
+        {
+            Name "IceVolume"
+            Blend One SrcAlpha, Zero One
+
+            CGPROGRAM
+            #pragma vertex FullscreenVert
+            #pragma fragment FragIceVolume
+
+            // First connected span in front of the camera, clipped against
+            // terrain and aircraft even while the eye is inside the layer.
+            bool IceSpan(PlanetRay ray, out float2 span)
+            {
+                float r = _RC_Shell.x, halfD = 0.5 * _RC_Shell.y;
+                float a, b;
+                span = 0;
+                if (!RaySphere(ray.origin,ray.dir,r+halfD,a,b)) return false;
+                span = float2(max(0,a),min(b,ray.surfaceT));
+                if (RaySphere(ray.origin,ray.dir,r-halfD,a,b) && b > 0)
+                {
+                    if (a > 0) span.y = min(span.y,a);
+                    else span.x = max(span.x,b);
+                }
+                return span.y > span.x;
+            }
+
+            // The 16K chart and wind are slow compared with the depth of
+            // the layer. Share their lookup across the samples on this ray.
+            // Match CloudWeather's ice backtraces, including the annual seam.
+            float2 IceChartAt(float3 p, float footprint, out float3 wind)
+            {
+                wind = 0;
+                float lod = log2(max(footprint*_RC_Map.y/(2*RA_PI),1.0));
+                UNITY_BRANCH if (_RC_Climate.w < 0.5) return EarthChart(p,lod);
+                float4 storm;
+                wind = EarthFlow(p,footprint,storm);
+                float3 delta = wind * (64844.0/6371000.0);
+                float t = frac(_RW_Season.x*730);
+                lod = max(lod,0.67807);
+                float2 a = EarthChart(normalize(p-delta*(frac(t+0.5)-0.5)),lod);
+                float2 b = EarthChart(normalize(p-delta*(t-0.5)),lod);
+                return lerp(a,b,1-abs(2*t-1));
+            }
+
+            // A compact parabolic lobe integrates to one in vertical
+            // coordinates. Its antiderivative also gives the optical column
+            // still above a sample as the sun tracks across the sky.
+            float IceLobe(float x, float extent)
+            {
+                return (0.75/extent)*saturate(1-x*x);
+            }
+
+            float IceOverhead(float x)
+            {
+                x = clamp(x,-1.0,1.0);
+                return 0.5-x*(0.75-0.25*x*x);
+            }
+
+            // x = opacity, y = local penetration of sunlight weighted by
+            // visibility, z = equivalent normal-incidence coverage.
+            float3 IntegrateIce(float3 start, float3 d, float lengthKm, float t0,
+                                float2 chart, float3 wind, float3 sun)
+            {
+                float radius = _RC_Shell.x, depth = _RC_Shell.y;
+                float frequency = _RC_Noise.y;
+                float3 n0 = normalize(start);
+                // Stock drift is already in the layer transform. Apply only
+                // a differential displacement about the centre of the deck.
+                float3 tangent = _RC_Climate.w > 0.5
+                    ? wind*rsqrt(64+dot(wind,wind)) : float3(-n0.z,0,n0.x);
+                float3 shear = tangent * (0.031 + 0.004*_RC_Shape.z);
+                int steps = _RC_Shape.y > 0 ? 6 : 4;
+                float ds = lengthKm / steps;
+                float stepH = ds/depth;
+                float trans = 1, lit = 0, column = 0;
+
+                // A fixed quadrature in the visible span keeps stationary
+                // wind fields stable under camera motion. Filter both the
+                // angular footprint and the distance between samples.
+                UNITY_LOOP for (int j=0; j<steps; ++j)
+                {
+                    float offset = (j+0.5)*ds;
+                    float3 pos = start + d*offset;
+                    float r = length(pos);
+                    float3 up = pos/r;
+                    float h = saturate(0.5+(r-radius)/depth);
+                    float pixel = max((t0+offset)*_RA_March.z,0.040*ds)/radius;
+                    // Keep the radial component. Normalising the parcel
+                    // here would extrude a flat map through the entire shell.
+                    float3 parcel = pos/radius - shear*((h-0.5)/frequency);
+                    float2 local = IceWeather(parcel,pixel,chart,wind,true);
+                    float a = saturate(local.x - (1-_RC_Shell.z));
+                    float veil = min(a,0.014 + 0.018*chart.y);
+                    float3 uv = (parcel*frequency+_RC_Noise.w)*1.43 + 0.071*_RC_Shape.z;
+                    float pitch = pixel*frequency*1.24;
+                    float4 crystal = IceSample(uv,pitch);
+                    // Narrow fall streaks have a raised core. Dense packets
+                    // spread farther vertically and develop rounded heads.
+                    float centre = 0.52 + 0.21*crystal.x + 0.13*crystal.z;
+                    float extent = clamp(0.24+0.14*smoothstep(0.02,0.48,a)
+                        + 0.16*crystal.y,0.17,min(centre,1-centre));
+                    float x = (h-centre)/extent;
+                    float fraction = veil/max(a,1e-5);
+                    float profile = lerp(IceLobe(x,extent),6*h*(1-h),fraction);
+                    // Break up the centres along the same advected 3D
+                    // coordinates. Filter to the mean at the pixel limit.
+                    float4 flakes = IceSample(uv.yzx*3.2+0.37*crystal.xyz,pitch*3.6);
+                    float billow = smoothstep(-0.155,0.155,crystal.w*0.64+flakes.w*0.48);
+                    profile *= lerp(0.30,1.70,billow);
+                    float tau = -log(max(1e-4,1-a*_RC_Shell.w));
+                    float hit = trans * (1-exp(-tau*profile*stepH));
+
+                    // Probe the same 3D crystal field towards the sun, then
+                    // integrate the remaining vertical lobe analytically.
+                    float mu = dot(up,sun);
+                    float reach = min(0.42,(mu>=0 ? 1-h : h)/max(0.2,abs(mu)));
+                    float3 delta = (sun*(depth*frequency/radius)-shear*mu)*reach;
+                    float4 blocker = IceSample(uv+1.43*delta,max(pitch,0.015));
+                    float shoulder = saturate(0.5 + 1.8*(crystal.w-blocker.w));
+                    float over = lerp(IceOverhead(x),IceOverhead(2*h-1),fraction);
+                    float path = (mu>=0 ? over : 1-over)/max(0.20,abs(mu));
+                    float direct = exp(-tau*path*clamp(1+1.8*blocker.w,0.45,1.8));
+                    float relief = lerp(0.44,1.64,lerp(local.y,shoulder,0.35));
+                    lit += hit*relief*(0.26+0.74*direct);
+                    trans -= hit;
+                    column += a/steps;
+                }
+                return float3(1-trans,lit,column);
+            }
+
+            float3 IceRadiance(float3 d, float3 n, float a, float face, float transmission,
+                               float slant, float through)
+            {
+                float rc = _RC_Shell.x;
+                float3 sun = _RA_SunDir.xyz;
+                float mu = dot(n,sun);
+                float3 sunlight = SunTransmittance(rc,mu);
+                float cosine = dot(d,sun);
+                float silver = pow(saturate(cosine),12.0)*(exp(-1.3*a*slant)-exp(-5.2*a*slant));
+                float3 direct = sunlight*(saturate((mu+0.3)/1.3)*transmission + 0.27*silver);
+                float peak = max(max(_RA_Rayleigh.r,_RA_Rayleigh.g),max(_RA_Rayleigh.b,1e-9));
+                float3 sky = lerp(float3(1,1,1),_RA_Rayleigh.rgb/peak,0.55);
+                float3 ambient = sky*0.14*step(1e-8,peak)*smoothstep(-0.15,0.25,mu)*CloudTwilight(rc,mu);
+                float3 radiance = _RC_Color.rgb*(0.9/RA_PI)*(direct+ambient)*_RA_Sun.rgb;
+                UNITY_BRANCH if (_RA_IcePillars > 0.5)
+                {
+                    float pillar = IcePillarProfile(d,sun,n,_RA_March.z,0.00465);
+                    radiance += (sunlight*_RA_Sun.rgb*pillar*face +
+                        LunarPillar(d,n,rc,_RA_March.z))*(0.50*through);
+                }
+                UNITY_BRANCH if (_RA_IceHalo > 0.5)
+                {
+                    UNITY_BRANCH if (InIceHalo(cosine))
+                        radiance += sunlight*_RA_Sun.rgb*IceHaloProfile(cosine,_RA_March.z,0.00465)
+                            *(0.15*through*face);
+                    radiance += (0.21*through)*LunarIceHalo(d,n,rc,_RA_March.z);
+                }
+                if (_RA_Reflected.w > 0)
+                {
+                    float moonUp = dot(n,_RA_Reflector.xyz);
+                    float rim = 0.34+0.68*saturate(dot(d,_RA_Reflector.xyz));
+                    radiance += _RC_Color.rgb*_RA_Reflected.rgb*smoothstep(-0.08,0.48,moonUp)
+                        *lerp(0.24,0.78,1-a)*rim;
+                }
+                return _RA_Flags.w > 0.5 ? radiance*_RA_Sun.a*0.1 : Tonemap(radiance);
+            }
+
+            // The liquid pass already receives the broad upper shadow. Do
+            // not darken that composite a second time on the foreground draw.
+            float IceGroundShadow(PlanetRay ray)
+            {
+                if (!ray.hasSurface || _RC_Shape.w<=0 || _RC_Foreground>0.5) return 1;
+                float3 surface = ray.origin+ray.dir*ray.surfaceT;
+                float3 sun = _RA_SunDir.xyz;
+                float radius = length(surface), rc = _RC_Shell.x;
+                float mu = dot(surface,sun)/radius;
+                if (radius>=rc || mu<=0.02) return 1;
+                float nearT, farT;
+                if (!RaySphere(surface,sun,rc,nearT,farT)) return 1;
+                float footprint = max(ray.surfaceT*_RA_March.z,0.005*farT)/rc;
+                float3 p = mul((float3x3)_RC_WorldToLayer,normalize(surface+sun*farT));
+                float3 wind;
+                float2 chart = IceChartAt(p,footprint,wind);
+                float mean = 0.118+0.178*chart.y;
+                float depth = smoothstep(0.83-_RC_Shell.z,1.43-_RC_Shell.z,mean);
+                float nearWeight = 1-smoothstep(22,76,ray.surfaceT/_RC_Shell.y);
+                UNITY_BRANCH if (nearWeight>0)
+                {
+                    float amount = IceWeather(p,footprint,chart,wind,true).x;
+                    float field = saturate(amount-(1-_RC_Shell.z));
+                    depth = lerp(depth,field,nearWeight*0.80);
+                }
+                float opacity = 1-exp(-depth*0.55/max(0.16,mu));
+                return 1-_RC_Weight*_RC_Shape.w*opacity*_RC_Shell.w*smoothstep(0.02,0.2,mu);
+            }
+
+            float4 FragIceVolume(FullscreenVaryings i) : SV_Target
+            {
+                PlanetRay ray = BuildPlanetRay(i);
+                if (BehindBody(ray.worldDir) || (!ray.geometry && _RA_Flags.y<=0.5)) discard;
+                float alpha = 0;
+                float3 color = 0;
+                float2 span;
+                UNITY_BRANCH if (IceSpan(ray,span))
+                {
+                    float rc = _RC_Shell.x, depth = _RC_Shell.y;
+                    float tc = 0.5*(span.x+span.y);
+                    float full = span.y-span.x;
+                    float3 centre = normalize(ray.origin+ray.dir*tc);
+                    float cosine = abs(dot(centre,ray.dir));
+                    float footprint = tc*_RA_March.z/(rc*max(cosine,0.08));
+                    // Slant rays can stay in the layer for hundreds of km.
+                    // Resolve the first several depths and keep a filtered
+                    // column behind them rather than undersampling the limb.
+                    float marchKm = min(full,6.5*depth);
+                    float tNear = span.x+0.5*marchKm;
+                    float pitch = tNear*_RA_March.z*_RC_Noise.y/rc;
+                    float mix3D = (1-smoothstep(22,76,span.x/depth))
+                        *(1-smoothstep(0.016,0.085,pitch));
+                    float3x3 frame = (float3x3)_RC_WorldToLayer;
+                    float3 n = normalize(ray.origin+ray.dir*lerp(tc,tNear,mix3D));
+                    float3 wind;
+                    float2 chart = IceChartAt(mul(frame,n),lerp(footprint,tNear*_RA_March.z/rc,mix3D),wind);
+                    float eyeH = (ray.originRadius-rc)/depth;
+                    float top = smoothstep(-0.5,0.5,eyeH);
+                    float limb = lerp(1.0,lerp(0.23,0.98,smoothstep(0.015,0.29,cosine)),top);
+                    float slant = rcp(max(0.18,cosine));
+                    // At the tangent to the inner sphere the far endpoint
+                    // jumps to the other side of the shell. Fade the remote
+                    // column with local density at the end of the near span.
+                    float3 last = ray.origin + ray.dir*(span.x+marchKm);
+                    float lastH = 0.5+(length(last)-rc)/depth;
+                    float tail = 0.46*smoothstep(6.5,15,full/depth)
+                        * smoothstep(0,0.14,min(lastH,1-lastH));
+                    float a = 0, face = 1, transmission = 1;
+                    UNITY_BRANCH if (mix3D<1)
+                    {
+                        float2 old = IceWeather(mul(frame,centre),footprint,chart,wind,true);
+                        a = saturate(old.x-(1-_RC_Shell.z));
+                        face = lerp(0.41,1.69,old.y);
+                        float path = saturate(full*max(0.2,cosine)/depth);
+                        alpha = SlantAlpha(a,cosine)*limb*path;
+                        float core = 1-exp(-2.8*a*slant);
+                        float through = exp(-1.16*a*_RC_Shell.w)*0.9+0.1;
+                        transmission = face*lerp(through,lerp(0.54,0.92,core),top);
+                    }
+                    UNITY_BRANCH if (mix3D>0)
+                    {
+                        float3 start = mul(frame,ray.origin+ray.dir*span.x);
+                        float3 fog = IntegrateIce(start,mul(frame,ray.dir),marchKm,span.x,
+                            chart,wind,mul(frame,_RA_SunDir.xyz));
+                        float front = _RC_Weight*fog.x*lerp(1,limb,smoothstep(0.5,8,eyeH));
+                        // A tangent ray crosses many cloudlets behind the
+                        // resolved span. Sampling just its distant midpoint
+                        // stretches each tuft into a bright horizontal line.
+                        // Use the local chart mean for that remaining path.
+                        float mean = saturate(0.118+0.178*chart.y-(1-_RC_Shell.z));
+                        float back = tail*SlantAlpha(mean,cosine)*limb*(1-front);
+                        float lit = fog.y/max(fog.x,1e-5);
+                        float total = lerp(alpha,front+back,mix3D);
+                        float weight = mix3D*front/max(total,1e-5);
+                        transmission = lerp(transmission,lit,weight);
+                        face = lerp(face,lit,weight);
+                        a = lerp(a,fog.z,weight);
+                        alpha = total;
+                    }
+                    UNITY_BRANCH if (alpha>1e-5)
+                    {
+                        float through = exp(-1.16*a*_RC_Shell.w)*0.9+0.1;
+                        color = IceRadiance(ray.dir,n,a,face,transmission,slant,through);
+                    }
+                }
+                float shadow = IceGroundShadow(ray);
+                if (alpha<=0 && shadow>=0.999) discard;
+                float keep = (1-alpha)*(_RA_Flags.z>0.5 ? pow(shadow,1.0/2.2) : shadow);
+                return float4(LinearToTarget(color)*alpha,keep);
+            }
+            ENDCG
+        }
     }
     Fallback Off
 }

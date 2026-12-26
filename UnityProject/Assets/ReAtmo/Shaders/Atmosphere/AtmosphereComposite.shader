@@ -27,6 +27,26 @@ Shader "ReAtmo/Atmosphere/Composite"
         float4 _RE_East;
         float4x4 _RV_SkyFrame;
         float4 _RV_SkyIce;
+        #include "../Include/StormField.hlsl"
+        Texture2D _RE_IceMap;
+        float4x4 _RE_IceFrame;
+        float4 _RE_Ice; // radius, longitude offset, opacity, atlas width
+        float _RE_IceShadows;
+
+        // The sky probe is much coarser than the ice volume. Filter its
+        // column like the upper shadow received by the liquid deck.
+        float IceThrough(float3 origin, float3 dir)
+        {
+            float a,b;
+            if (_RE_Ice.z<=0 || !RaySphere(origin,dir,_RE_Ice.x,a,b) || b<=0) return 1;
+            float3 normal=(origin+dir*b)/_RE_Ice.x;
+            float3 p=mul((float3x3)_RE_IceFrame,normal);
+            float2 uv=float2(frac(atan2(p.z,p.x)*(0.5/RA_PI)+0.5+_RE_Ice.y),
+                             asin(clamp(p.y,-1,1))/RA_PI+0.5);
+            float lod=log2(max(1.4,b*0.009*_RE_Ice.w/(2*RA_PI*_RE_Ice.x)));
+            float ice=_RE_IceMap.SampleLevel(re_linear_clamp_sampler,uv,lod).g;
+            return exp(-_RE_Ice.z*(0.029+0.31*ice*ice)/max(0.32,dot(normal,dir)));
+        }
 
         // Optically thin ice: one shell intersection per deck. No extra
         // full-screen target, shadow march or history pair on Kerbin.
@@ -99,13 +119,14 @@ Shader "ReAtmo/Atmosphere/Composite"
         }
 
         // Returns false when the pixel is not affected by this planet's atmosphere.
-        bool MarchAtmosphere(FullscreenVaryings i, bool skyPass, out float3 inscatter, out float3 transmittance, out float shadow)
+        bool MarchAtmosphere(FullscreenVaryings i, bool skyPass, out float3 inscatter, out float3 transmittance, out float shadow, out float beam)
         {
             inscatter = 0.0;
             transmittance = 1.0;
             shadow = 1.0;
+            beam = 1.0;
 
-            PlanetRay ray = BuildPlanetRay(i);
+            PlanetRay ray = BuildPlanetRay(i,!skyPass);
             float cloudVisibility=1;
             if (skyPass)
             {
@@ -115,6 +136,10 @@ Shader "ReAtmo/Atmosphere/Composite"
                 ray.origin = up * ray.originRadius;
                 float az=(i.uv.x-0.5)*2*RA_PI, h=i.uv.y*i.uv.y;
                 ray.dir=up*h+(_RE_East.xyz*sin(az)+cross(up,_RE_East.xyz)*cos(az))*sqrt(saturate(1-h*h));
+                // The probe texel is unrelated to the camera pixel. Its
+                // upward ray must never inherit the camera ground clamp.
+                ray.hitGround=false;
+                ray.groundT=1e20;
                 ray.surfaceT=1e20;
                 ray.hasSurface=false;
                 float4 xy=mul(_RE_Clip,float4(ray.dir,0));
@@ -175,7 +200,7 @@ Shader "ReAtmo/Atmosphere/Composite"
             bool cloudPending = cloud.a < 0.999;
             // Atmosphere jitter is independent of cloud reprojection.
             if (_RV_Enable.x > 0.5) jitter = lerp(0.5, jitter, 0.12);
-            shadow = VolumeGroundShadow(ray);
+            shadow = VolumeGroundShadow(ray,beam);
             if (_RV_East.w > 0 && ray.hasSurface && ray.surfaceT < 24.0)
                 shadow *= 1-0.43*smoothstep(0.0,0.065,dot(normalize(ray.origin),_RA_SunDir.xyz))*
                     (1-TerrainLight(ray.dir * ray.surfaceT,hB));
@@ -328,6 +353,15 @@ Shader "ReAtmo/Atmosphere/Composite"
             float warm=0.42+0.58*saturate(cosTheta);
             lum*=lerp(1.0,float3(1.25,0.81,0.65),dusk*warm);
             inscatter = lum * _RA_Sun.rgb + cloudLum + moonIce;
+            if (skyPass && _RE_Ice.z>0)
+            {
+                // Place the separate native ice layer behind liquid clouds.
+                // trans already includes their view transmission exactly once.
+                float alpha = 1-IceThrough(ray.origin,ray.dir);
+                float mu = dot(ray.origin/ray.originRadius,_RA_SunDir.xyz);
+                float3 light = SunTransmittance(_RE_Ice.x,mu)*_RA_Sun.rgb;
+                inscatter += trans * alpha * light * (0.21*smoothstep(-0.075,0.22,mu));
+            }
             UNITY_BRANCH if (_RA_Reflected.w > 0 && !skyPass)
             {
                 float lunarCos = dot(ray.dir, _RA_Reflector.xyz);
@@ -357,20 +391,20 @@ Shader "ReAtmo/Atmosphere/Composite"
             float4 Frag(FullscreenVaryings i) : SV_Target
             {
                 float3 lum, trans;
-                float shadow;
+                float shadow,beam;
                 // The water integral replaces the air path even in shallow
                 // water. ApplyEnvironment still checks which camera owns the pixel.
                 if(_RE_Surface.x>0.5 && _RE_Origin.w>0.5 && _RE_WaterClearance<0)
                 {
-                    lum=0; trans=1; shadow=1;
+                    lum=0; trans=1; shadow=1; beam=1;
                 }
-                else if (!MarchAtmosphere(i, false, lum, trans, shadow)) discard;
+                else if (!MarchAtmosphere(i, false, lum, trans, shadow, beam)) discard;
 
                 float4 scene = tex2Dlod(_RA_SceneCopy, float4(SceneCopyUV(i), 0.0, 0.0));
                 UNITY_BRANCH if (any(_RE_Surface.xyz > 0.001) || any(_RE_Weather.xyz > 0.001) ||
                                  _RW_Parameters.x>0.5 || any(_RE_Air.xyz>0.001) || _RE_RadiationFog>0 ||
                                  _RE_Climate.w>0 || _RE_Season.y>0.5)
-                    ApplyEnvironment(i, scene.rgb, lum, trans, shadow);
+                    ApplyEnvironment(i, scene.rgb, lum, trans, shadow, beam);
                 scene.rgb *= _RA_Flags.z > 0.5 ? pow(shadow, 1.0 / 2.2) : shadow;
 
                 float3 sceneLinear = TargetToLinear(scene.rgb);
@@ -423,8 +457,8 @@ Shader "ReAtmo/Atmosphere/Composite"
             float4 Frag(FullscreenVaryings i) : SV_Target
             {
                 float3 lum, trans;
-                float shadow;
-                if (!MarchAtmosphere(i, false, lum, trans, shadow)) discard;
+                float shadow,beam;
+                if (!MarchAtmosphere(i, false, lum, trans, shadow, beam)) discard;
 
                 float3 sky = LinearToTarget(Tonemap(lum));
                 float t = dot(trans, float3(0.2126, 0.7152, 0.0722)) * shadow;
@@ -454,8 +488,8 @@ Shader "ReAtmo/Atmosphere/Composite"
             #pragma fragment Sky
             float4 Sky(FullscreenVaryings i):SV_Target
             {
-                float3 light,trans; float shadow;
-                if(!MarchAtmosphere(i,true,light,trans,shadow)) return 0;
+                float3 light,trans; float shadow,beam;
+                if(!MarchAtmosphere(i,true,light,trans,shadow,beam)) return 0;
                 return float4(LinearToTarget(Tonemap(light)),1);
             }
             ENDCG

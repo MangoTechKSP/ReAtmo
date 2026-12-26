@@ -522,7 +522,8 @@ Shader "ReAtmo/Clouds/Volume"
                     // The projected footprint remains the anti-aliasing floor.
                     // A wake refinement or a clipped shell end can be much
                     // shorter than the proposed stride, even beside the eye.
-                    float filterSpacing = dt * _RV_Step.w;
+                    float closeDeck = _RV_NativeDeck*(1-smoothstep(6,24,t));
+                    float filterSpacing = dt * _RV_Step.w * (1-0.32*closeDeck);
                     float2 fade = NoiseVisibility(max(footprint, filterSpacing * 0.46));
 
                     float3 relative = ray.dir * t;
@@ -711,8 +712,8 @@ Shader "ReAtmo/Clouds/Volume"
                         // hollow areas and is noticeably cooler than sunlight.
                         float rim=smoothstep(-0.29,0.34,facing);
                         float shade=(1-exp(-0.92*depth))*(0.95-0.4*rim);
-                        float capLight=lerp(0.64,1.13,rim)*(1-0.28*shade);
-                        float3 cool=lerp(float3(1,1,1),float3(0.77,0.88,1.04),shade);
+                        float capLight=lerp(0.82,1.06,rim)*(1-0.17*shade);
+                        float3 cool=lerp(float3(1,1,1),float3(0.88,0.94,1.02),shade);
                         source*=lerp(float3(1,1,1),cool*capLight,overhead);
                         float exposed = exp(-depth*0.84);
                         float baseShade = (1-smoothstep(0.05,0.43,h))*(1-exposed);
@@ -724,10 +725,15 @@ Shader "ReAtmo/Clouds/Volume"
                         float litFace = daylight * exp(-depth*0.60) * occlusion;
                         // Soft skylight reaches shaded flanks via neighbouring
                         // droplets. It vanishes in the lower, dense interior.
-                        source += sky * (0.012*daylight*_RV_Light.y*(0.30+0.70*skylight));
+                        float3 diffuseSky = lerp(sky,sky.ggg,0.38);
+                        float bounce = (0.32+0.68*skylight) * (0.014+0.021*(1-exposed));
+                        source += diffuseSky * (bounce*daylight*_RV_Light.y);
+                        // Neighbouring droplets return a neutral component
+                        // to the lee even when the nearest direct beam is cut.
+                        source += sun * (0.008*daylight*shade*(0.28+0.72*h));
                         float white = dot(source,float3(0.2126,0.7152,0.0722));
                         float headroom = rcp(1+white*2.2);
-                        source += litFace * (1.26*headroom*source*(0.61+0.39*rim)
+                        source += litFace * ((1.01+0.14*closeDeck)*headroom*source*(0.70+0.30*rim)
                             + 0.68*(white-source));
                         float silver = smoothstep(0.46,0.99,cosTheta) * exposed;
                         source += sun*occlusion*(0.012*silver*saturate(1-density)*saturate(0.5+facing));

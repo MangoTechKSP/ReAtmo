@@ -417,8 +417,12 @@ float CumulusCeiling(float top, float4 cells)
 {
     // Recess the saddles between thermals. The spherical child fields
     // displace the cap and its flanks, including above overcast areas.
-    float relief = cells.x*0.86 + cells.y*0.48 + cells.z*0.27;
-    float target = top*(0.95+relief);
+    // A few persistent updrafts grow above a field of much shallower
+    // cloudlets. The slow field stays vertically coherent while small
+    // lobes roll around each flank instead of forming tall rigid pillars.
+    float lift = smoothstep(-0.13,0.16,cells.x);
+    float relief = cells.x*0.56 + cells.y*0.54 + cells.z*0.36;
+    float target = top*(0.66+0.40*lift+relief);
     return lerp(top,clamp(target,0.12,1+_RV_Crown),cells.w);
 }
 
@@ -602,10 +606,14 @@ float ResolvedDensity(float3 p, float r, float footprint, float2 fade, bool deta
         level -= 0.068 * smoothstep(0.32, 0.62, cover);
         cap = lerp(cap, 1 - smoothstep(0.76, 1, height), max(smoothDeck, storm));
     }
-    // Preserve an opaque common base, gradually separating the upper
-    // lobes. Use the same extinction for the camera and the shadow march.
-    float rounded = 0.57 + 0.22*cells3D.x + 0.85*cells3D.y + 0.52*cells3D.z;
-    shape = lerp(shape,rounded,cells3D.w * (0.35+0.44*crest) * resolved);
+    // Warm, dry air entrains at the margins. A weak column can open
+    // all the way down to cloud base. Retain the continuous rain sheet
+    // in strongly forced weather. Use one field for eye and light rays.
+    float plume = smoothstep(-0.13,0.13,cells3D.x+0.48*(column-0.55)+0.14*bend);
+    float broken = cells3D.w * resolved * (1-0.85*max(storm,rainDeck));
+    float rounded = 0.55 + 0.28*cells3D.x + 0.92*cells3D.y + 0.61*cells3D.z;
+    shape = lerp(shape,rounded,cells3D.w * (0.27+0.41*crest) * resolved);
+    level += broken * (0.040 + (1-plume)*(0.24+0.11*crest) - 0.28*cells3D.z);
     float d = shape - level - 0.61 * (1.0 - base * cap);
     float width = pixelSpan * _RV_Noise.y;
     // At resolved scales the secondary cells also modulate the cloud
@@ -659,7 +667,7 @@ float ResolvedDensity(float3 p, float r, float footprint, float2 fade, bool deta
     // Integrate narrow transitions over the sample footprint, particularly
     // for the last, wide solar intervals. Keep resolved silhouettes steep.
     float widthD = min(0.07, projected*_RV_Noise.y*0.25);
-    float edge = (shaped ? 0.018 : 0.014) + widthD;
+    float edge = (shaped ? 0.018 : 0.014) + widthD + 0.044*broken;
     float body = smoothstep(0.0, edge, d);
     if (spacing > 1e-5)
     {
@@ -679,6 +687,10 @@ float ResolvedDensity(float3 p, float r, float footprint, float2 fade, bool deta
     }
     body *= 0.36 + 0.64*smoothstep(0.007, 0.14, d);
     float extinction = 1 - 0.29 * sheet + 0.49 * rainDeck + 0.26 * storm - 0.23*middle;
+    // Let light and background colour through the fringe before it
+    // reaches the optically thick core. A thin cloud can stay translucent.
+    float core = smoothstep(0.018,0.28,d);
+    extinction *= 1-broken*(0.62-0.33*core-0.13*plume);
     float density = max(wisps, body) * base * smoothstep(MinimumDensityCover, 0.40, cover) * extinction;
     if (density <= 0) return 0;
     // Hair only mottles the rim. A strong multiply turns thin cloud into
@@ -885,17 +897,18 @@ float CloudBeam(float3 p, float r)
 }
 
 // Integrate the coarse density towards the sun for opaque surfaces below the layer.
-// graded keeps rising with optical depth after the surface shadow has
-// already gone dark, so a thin veil and a deep deck stay different from orbit.
-float VolumeGroundShadow(PlanetRay ray, out float graded)
+// Reuse the same sun column for water. Diffuse ground includes skylight,
+// while a specular reflection needs the direct beam before that fill.
+float VolumeGroundShadow(PlanetRay ray, out float beam)
 {
-    graded = 0.0;
+    beam = 1.0;
     if (_RV_Enable.y < 0.5 || !ray.hasSurface) return 1.0;
     float3 surface = ray.origin + ray.dir * ray.surfaceT;
     float radius = length(surface);
     float muSun = dot(surface, _RA_SunDir.xyz) / radius;
     if (radius >= _RV_Shell.y || muSun <= 0.02) return 1.0;
 
+    float directStrength=_RV_Weight*saturate(_RV_Light.w*4.0)*smoothstep(0.02,0.2,muSun);
     float strength=_RV_Weight*_RV_Light.w*smoothstep(0.02,0.2,muSun) *
         lerp(1.0,0.55,smoothstep(12,110,ray.surfaceT));
     float cached=0, blend=0;
@@ -906,7 +919,7 @@ float VolumeGroundShadow(PlanetRay ray, out float graded)
         if(blend>0) cached=(1.0-CloudBeam(surface,radius))/_RV_Enable.z;
         if(blend>=1)
         {
-            graded = strength * cached;
+            beam = saturate(1-directStrength*cached);
             return 1.0-strength*cached;
         }
     }
@@ -940,19 +953,18 @@ float VolumeGroundShadow(PlanetRay ray, out float graded)
         filled += sample > 0.02 ? 1.0 : 0.0;
     }
     float tau = depth * _RV_Shell.w * span * invTaps;
-    // Surface shadows keep the previous thin-versus-deep weighting.
-    // The orbital grade uses the unscaled integral, which keeps rising
-    // after the surface shadow has already gone dark.
+    // Both lighting terms cross the cached shadow boundary together.
     float surfaceTau = tau * lerp(0.62, 1.18, filled * invTaps);
     float opacity = 1.0 - exp(-surfaceTau);
-    graded = strength * lerp(tau / (tau + 5.4), cached, blend);
-    return 1.0 - strength * lerp(opacity,cached,blend);
+    float blocked = lerp(opacity,cached,blend);
+    beam = saturate(1-directStrength*blocked);
+    return 1.0 - strength * blocked;
 }
 
 float VolumeGroundShadow(PlanetRay ray)
 {
-    float graded;
-    return VolumeGroundShadow(ray, graded);
+    float beam;
+    return VolumeGroundShadow(ray, beam);
 }
 
 // Sample colour and its distance together so the stand-alone and atmosphere composites
