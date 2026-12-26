@@ -211,6 +211,7 @@ namespace ReAtmo.RenderCore
         public bool FadeVolumeProxies;
         internal Material ForegroundCloudMaterial;
         internal FlatCloudLayer ForegroundIce;
+        internal bool FlatShadows, FlatDetail;
         /// <summary>The volumetric layer whose shadow the atmosphere pass draws on the ground, if any.</summary>
         public VolumeCloudLayer ShadowLayer;
         public VolumeSettings ShadowSettings;

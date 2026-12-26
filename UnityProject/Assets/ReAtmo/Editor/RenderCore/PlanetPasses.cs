@@ -238,6 +238,8 @@ namespace ReAtmo.RenderCore
         {
             pv.ForegroundCloudMaterial=null;
             pv.ForegroundIce=null;
+            pv.FlatShadows=s.CloudShadows;
+            pv.FlatDetail=s.CloudDetail;
             if (material == null || pv.Clouds.Count == 0) return;
 
             SortLayers(pv, pv.CameraPosKm.magnitude - pv.RadiusKm);
@@ -266,6 +268,10 @@ namespace ReAtmo.RenderCore
         internal static void DrawForegroundIce(CommandBuffer cb,PlanetView pv,Camera cam,PassSettings s)
         {
             if(pv.ForegroundIce==null || pv.ForegroundCloudMaterial==null) return;
+            // The atmosphere and volume passes have independent defaults.
+            // Preserve the user's flat-layer controls across the handoff.
+            s.CloudShadows=pv.FlatShadows;
+            s.CloudDetail=pv.FlatDetail;
             FillCommon(pv,cam,s);
             FillLayer(pv,pv.ForegroundIce,s);
             block.SetFloat("_RC_Foreground",1);

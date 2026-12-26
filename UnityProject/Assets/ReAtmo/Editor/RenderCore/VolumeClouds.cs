@@ -701,7 +701,7 @@ namespace ReAtmo.RenderCore
                         block.SetMatrix("_RV_UpperFrame", PlanetPasses.LayerMatrix(pv, upper.Flat));
                         block.SetTexture("_RV_UpperCoverage", upper.Coverage);
                     }
-                    else if (s.CloudShadows && layer.Flat.NativeAtlas)
+                    else if (pv.FlatShadows && layer.Flat.NativeAtlas)
                     {
                         // The independent ice field is not a second liquid
                         // volume. Project its broader patches on the lower deck.

@@ -116,6 +116,7 @@ namespace ReAtmo.Rendering
             pv.CloudBuffer = pv.FadeVolumeProxies = false;
             pv.ForegroundIce = null;
             pv.ForegroundCloudMaterial = null;
+            pv.FlatShadows = pv.FlatDetail = false;
             pv.InlandMask=null;
             pv.InlandState=pv.InlandEast=pv.InlandNorth=Vector4.zero;
             pv.VolumeWeight = 1f;

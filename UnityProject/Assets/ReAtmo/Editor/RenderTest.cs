@@ -1639,6 +1639,8 @@ namespace ReAtmo.EditorTools
                         for(int k=0;k<pixels.Length;k++)
                             if(bare[k].r-pixels[k].r>3) darker++;
                         Debug.Log("[ReAtmoTest] aircraft shadow pixels="+darker);
+                        if(darker<100 || darker>pixels.Length/3)
+                            throw new Exception("Aircraft shadow missing or not localized");
                     });
                     pv.AircraftShadowCount=0;
                     cam.fieldOfView=65;
