@@ -10,7 +10,7 @@ description: >-
   Includes 16K vector cloud charts for Kerbin, Laythe and RSS Earth, with
   drifting high clouds, seasonal snow, local inland ice and storm-dependent lightning.
   Aircraft can leave wing vortices and jet contrails and cast shadows on nearby clouds.
-  Use F7 in external flight view to preview hull-shaped reentry light and sparks.
+  Use F7 in flight to adjust reentry effects and the spark temperature threshold.
   Firefly and Emberwake take priority over ReAtmo entry effects.
   Incompatible with Scatterer and EVE, including Blackrack's Volumetric Clouds.
   Do not run a second cloud renderer such as Low End Volumetric Clouds or JebRaymarch
