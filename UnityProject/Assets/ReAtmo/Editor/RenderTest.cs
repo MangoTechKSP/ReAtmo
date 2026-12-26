@@ -155,6 +155,7 @@ namespace ReAtmo.EditorTools
                 else if (only == "orbital-clouds") OrbitalCloudViews();
                 else if (only == "orbital-lightning") OrbitalCloudViews(null,"-storm");
                 else if (only == "atlas") AtlasViews();
+                else if (only == "weather-motion") WeatherMotion();
                 else if (only == "cloud-decks") CloudDeckViews();
                 else if (only == "cloud-density") CloudDensityViews();
                 else if (only == "cryogenic") CryogenicViews();
@@ -1008,7 +1009,7 @@ namespace ReAtmo.EditorTools
 
         private static void Orbit(string name, string only, Camera cam, Light sun, GameObject planet, float unitsToKm,
             float distRadii, float camElevation, float sunAzimuth, float sunElevation, Vector3 lookOffset, float fov,
-            bool atmosphere, bool clouds)
+            bool atmosphere, bool clouds, FlatCloudLayer mapDeck = null, FlatCloudLayer mapIce = null)
         {
             if (!string.IsNullOrEmpty(only) && name.IndexOf(only, StringComparison.OrdinalIgnoreCase) < 0) return;
 
@@ -1035,7 +1036,23 @@ namespace ReAtmo.EditorTools
                 Medium = atmosphere ? medium : null,
                 Luts = atmosphere ? luts : null
             };
-            if (clouds) AddClouds(pv);
+            if (name.StartsWith("sol-scatter-map-"))
+            {
+                // Compare identical scaled-camera rays against the previous
+                // flight exposure. Earth exercises mesh depth, Kerbin the sphere.
+                pv.Name = name.Contains("-earth-") ? "Earth" : "Kerbin";
+                pv.MapView = !name.Contains("-before-");
+                pv.UseDepth = pv.UseMeshSurface = pv.Name == "Earth";
+                pv.UseScaledTerrainDepth = pv.MapView && pv.UseMeshSurface;
+                if (clouds && mapDeck != null)
+                {
+                    pv.Clouds.Add(mapDeck);
+                    pv.Clouds.Add(mapIce);
+                    pv.SunOccluders.AddRange(pv.Clouds);
+                }
+                else if (clouds) pv.Clouds.Add(DefaultLayer());
+            }
+            else if (clouds) AddClouds(pv);
             if (name.StartsWith("sol-scatter-menu-"))
             {
                 pv.UseDepth = true;
@@ -1301,6 +1318,81 @@ namespace ReAtmo.EditorTools
                         if(changed < 25) throw new Exception("No visible vapour in "+key+"-"+kind);
                     });
                 }
+            }
+        }
+
+        // Exercise the real coverage pass over a fixed geographic page.
+        // An orbit-wide difference alone cannot catch a launch pad stuck
+        // under a single cloud. Use UT hours, including exact yearly closure.
+        private static void WeatherMotion()
+        {
+            SetupWeather("Earth");
+            var map = VectorWeatherMap.Decode(File.ReadAllBytes(Path.Combine(Application.dataPath,
+                "../../build/local-clouds/atlas/Earth.rav")), "Earth");
+            const int n = 192;
+            var block = new MaterialPropertyBlock();
+            var page = RenderTexture.GetTemporary(n,n,0,RenderTextureFormat.ARGB32,RenderTextureReadWrite.Linear);
+            var capture = new Texture2D(n,n,TextureFormat.RGBA32,false,true);
+            var previous = RenderTexture.active;
+            bool wind = WindField.Enabled;
+            try
+            {
+                WindField.Enabled = true;
+                volumeLayer.ApplyAtlas("Earth",map,6371000,140000,EarthWeather.Year,false);
+                var layer = volumeLayer.Flat;
+                Color32[] start = null, last = null;
+                int changed = 0;
+                var rows = new System.Collections.Generic.List<string> { "hour,center,localMean,change" };
+                using (var cb = new CommandBuffer())
+                for (int hour=0; hour<=169; hour++)
+                {
+                    bool seam = hour==169;
+                    double t = seam ? EarthWeather.Year : hour*3600.0;
+                    block.Clear();
+                    PlanetPasses.FillField(block,layer,VolumeCloudPass.Phase(layer,t),t);
+                    block.SetVector(ShaderIds.VolCovSize,new Vector4(n,4,0,1));
+                    block.SetMatrix("_RV_TileFrame",Matrix4x4.identity);
+                    block.SetVector("_RV_Page",new Vector4(110.951f/360f+0.5f,19.6145f/360f,
+                        16384f/n,16384f/(2*Mathf.PI)));
+                    cb.Clear();
+                    cb.SetRenderTarget(page);
+                    cb.DrawProcedural(Matrix4x4.identity,volumeMaterial,0,MeshTopology.Triangles,3,1,block);
+                    Graphics.ExecuteCommandBuffer(cb);
+                    RenderTexture.active=page;
+                    capture.ReadPixels(new Rect(0,0,n,n),0,0);
+                    capture.Apply();
+                    var data = capture.GetPixels32();
+                    if (hour == 0) start = data;
+                    long delta=0, local=0;
+                    for (int i=0;i<data.Length;i++)
+                    {
+                        if (seam && (start[i].r!=data[i].r || start[i].g!=data[i].g))
+                            throw new Exception("Wenchang yearly weather mismatch");
+                        if (last!=null) delta+=Math.Abs(data[i].r-last[i].r);
+                        if (Math.Abs(i%n-n/2)<9 && Math.Abs(i/n-n/2)<9) local+=data[i].r;
+                    }
+                    if (seam) break;
+                    if (hour>0 && delta>data.Length) changed++;
+                    rows.Add(string.Format(CultureInfo.InvariantCulture,"{0},{1},{2:F3},{3:F4}",
+                        hour,data[n*n/2+n/2].r,local/289.0,delta/(double)data.Length));
+                    last=data;
+                    if (hour<=48 || hour%6==0)
+                        File.WriteAllBytes(Path.Combine(outDir,"wenchang-"+hour+".png"),capture.EncodeToPNG());
+                }
+                File.WriteAllLines(Path.Combine(outDir,"wenchang.csv"),rows.ToArray());
+                Debug.Log("[ReAtmoTest] Wenchang changed hours="+changed+"/168, year seam exact");
+                if (changed<140) throw new Exception("Weather frozen over Wenchang");
+            }
+            finally
+            {
+                WindField.Enabled=wind;
+                RenderTexture.active=previous;
+                RenderTexture.ReleaseTemporary(page);
+                UnityEngine.Object.DestroyImmediate(capture);
+                volumeLayer.Release();
+                volumeLayer=null;
+                usePreset=false;
+                UnityEngine.Object.DestroyImmediate(map);
             }
         }
 
@@ -2454,6 +2546,77 @@ namespace ReAtmo.EditorTools
                         Orbit("sol-scatter-mesh-depth", only, cam, light, planet, 6f,
                             1.63f, 9f, 52f, 17f, Vector3.zero, 68f, true, false);
                         planet.transform.localScale = originalScale;
+                        if (only == "sol-scatter" || (only != null && only.StartsWith("sol-scatter-map")))
+                        {
+                            // Use one map at a time and leave the flight presets
+                            // and cloud histories untouched for the following tests.
+                            var earthAir = medium;
+                            var earthTables = luts;
+                            bool hadIce = CloudNoise.Ice != null;
+                            var stockTables = new AtmosphereLuts();
+                            var cameraPosition = cam.transform.position;
+                            var cameraRotation = cam.transform.rotation;
+                            float fieldOfView = cam.fieldOfView;
+                            var lightRotation = light.transform.rotation;
+                            void MapPair(string body, string chart)
+                            {
+                                string prefix = "sol-scatter-map-" + body.ToLowerInvariant();
+                                if (!prefix.Contains(only) && !only.StartsWith(prefix)) return;
+                                planet.transform.localScale = Vector3.one * (medium.GroundRadius / 3f);
+                                string config = Path.Combine(Application.dataPath, "../../GameData/ReAtmo/Configs/Bodies", body + ".cfg");
+                                string path = Path.Combine(Application.dataPath, "../../build/local-clouds/atlas", chart);
+                                VolumeCloudLayer deck = null;
+                                FlatCloudLayer ice = null;
+                                Texture2D atlas = null;
+                                try
+                                {
+                                    if (File.Exists(config) && File.Exists(path))
+                                    {
+                                        deck = ReadLayer("CLOUD_LAYER" + Regex.Split(File.ReadAllText(config), @"\bCLOUD_LAYER\b")[1]);
+                                        atlas = VectorWeatherMap.Decode(File.ReadAllBytes(path), body);
+                                        ice = deck.ApplyAtlas(body, atlas, medium.GroundRadius * 1000, medium.Height * 1000, 0, false);
+                                        CloudNoise.EnsureIce(noiseMaterial);
+                                    }
+                                    foreach (string version in new[] { "before", "after" })
+                                    {
+                                        string shot = prefix + "-" + version;
+                                        Orbit(shot + "-clear-hdr", only, cam, light, planet, 6f,
+                                            2.55f, 9f, 58f, 17f, Vector3.zero, 56f, true, false);
+                                        Orbit(shot + "-clouds-hdr", only, cam, light, planet, 6f,
+                                            2.55f, 9f, 58f, 17f, Vector3.zero, 56f, true, true, deck?.Flat, ice);
+                                        Orbit(shot + "-limb-hdr", only, cam, light, planet, 6f,
+                                            1.36f, 0, 65f, -23f, 1.36f * Vector3.up, 36f, true, false);
+                                    }
+                                }
+                                finally
+                                {
+                                    deck?.Release();
+                                    if (atlas != null) UnityEngine.Object.DestroyImmediate(atlas);
+                                }
+                            }
+                            try
+                            {
+                                MapPair("Earth", "Earth.rav");
+                                medium = KerbinMedium();
+                                luts = stockTables;
+                                luts.Build(lutMaterial, medium);
+                                mat.color = new Color(.19f, .35f, .52f);
+                                MapPair("Kerbin", "Stock.rav");
+                            }
+                            finally
+                            {
+                                medium = earthAir;
+                                luts = earthTables;
+                                stockTables.Release();
+                                if (!hadIce) CloudNoise.ReleaseIce();
+                                mat.color = surface;
+                                planet.transform.localScale = originalScale;
+                                cam.transform.position = cameraPosition;
+                                cam.transform.rotation = cameraRotation;
+                                cam.fieldOfView = fieldOfView;
+                                light.transform.rotation = lightRotation;
+                            }
+                        }
                         planet.SetActive(false);
                         medium.SkyGain = 1;
                         medium.HdrSkyGain = 1;
@@ -2498,6 +2661,12 @@ namespace ReAtmo.EditorTools
                                 Look("sun", 10300, -23, 217, 63);
                                 Look("edge", 8200, -12, 219, 55);
                                 Look("islands", 9600, -25, 322, 57);
+                                // Wenchang at 19.6145 N, 110.951 E. Keep the sun
+                                // fixed to separate weather from the day/night cycle.
+                                for (int hour = 0; hour <= 48; hour += 3)
+                                    Ground("sol-scatter-final-wenchang-" + hour + "-hdr", only,
+                                        cam, light, 45, 40, 86, 50, 76, true, true, oceanIce: cirrus,
+                                        oceanYaw: 69.049f, oceanLatitude: 19.6145f, weatherUT: hour * 3600.0);
                             }
                             finally
                             {
@@ -2597,7 +2766,7 @@ namespace ReAtmo.EditorTools
         static float coldPeak, coldWet;
         private static void Ground(string name, string only, Camera cam, Light sun, float altitude, float pitch,
             float sunAzimuth, float sunElevation, float fov, bool atmosphere, bool clouds, float travel=0,
-            FlatCloudLayer oceanIce=null, float oceanYaw=0)
+            FlatCloudLayer oceanIce=null, float oceanYaw=0, float oceanLatitude=-6, double weatherUT=1000)
         {
             if (!string.IsNullOrEmpty(only) && name.IndexOf(only, StringComparison.OrdinalIgnoreCase) < 0) return;
 
@@ -2643,7 +2812,8 @@ namespace ReAtmo.EditorTools
                 pv.Name = "Earth";
                 pv.Clouds.Add(oceanIce);
                 pv.SunOccluders.Add(oceanIce);
-                pv.WorldToBody = Matrix4x4.Rotate(Quaternion.Euler(0, oceanYaw, 96));
+                pv.Time = weatherUT;
+                pv.WorldToBody = Matrix4x4.Rotate(Quaternion.Euler(0, oceanYaw, 90 - oceanLatitude));
                 pv.Surface = new Vector4(1, 0, 0, 61);
                 pv.SeaState = new Vector4(6, 3, 7, 2);
                 pv.WaveOffset = new Vector4(12, 54, 82, 94);
@@ -6383,8 +6553,151 @@ namespace ReAtmo.EditorTools
                 baseView.PlasmaProfileCount=0;
                 wing.SetActive(false);
                 ship.SetActive(false);
+                EntryDeltaViews(hull,baseView.SunDir);
                 sun.enabled = false;
                 baseView.PlasmaCenter = Vector4.zero;
+            }
+        }
+
+        // A closed, tapered body and two airfoils with a long, swept leading
+        // edge. The empty triangle between nose and wing exposes a false bow
+        // even when the overall projected area happens to be correct.
+        private static void EntryDeltaViews(Material hull, Vector3 sunlight)
+        {
+            var root = new GameObject("Delta entry fixture");
+            garbage.Add(root);
+            var surfaces = new List<EntrySurface>();
+            var cam = NewCamera(0.2f,25000000f);
+            cam.depthTextureMode = DepthTextureMode.Depth;
+            cam.aspect = (float)Width / Height;
+            cam.fieldOfView = 43;
+            var view = new PlanetView {
+                Name="Earth", RadiusKm=medium.GroundRadius, Medium=medium, Luts=luts,
+                SunDir=sunlight, UseDepth=true, Time=408.76, PlasmaPreview=true,
+                PlasmaFrame=Matrix4x4.identity, PlasmaBounds=new Vector4(0.0086f,0.00145f,0.011f,0),
+                PlasmaProfileCount=16, PlasmaArea=11.6f, PlasmaBluntness=0.175f,
+                PlasmaWind=new Vector4(0,0,1,21), PlasmaSkinK=2100,
+                Entry=new EntryLook { Geometry=true, Wings=true, Quality=2, Sparks=false }
+            };
+
+            // Each section is a ring. Increasing station runs aft to nose
+            // on the fuselage and from root to tip on each wing.
+            void Loft(string name, int rings, Func<int,float,float,Vector3> point, bool wing, Material skin)
+            {
+                const int sides=32;
+                var vertices=new Vector3[sides*rings];
+                var triangles=new List<int>();
+                for (int i=0;i<rings;i++)
+                for (int k=0;k<sides;k++)
+                {
+                    float a=2*Mathf.PI*k/sides;
+                    int j=i*sides+k, next=i*sides+(k+1)%sides;
+                    vertices[j]=point(i,Mathf.Cos(a),Mathf.Sin(a));
+                    if (i>0) triangles.AddRange(new[]{j-sides,next-sides,j, j,next-sides,next});
+                }
+                int last=vertices.Length-sides;
+                for (int k=1;k<sides-1;k++)
+                    triangles.AddRange(new[]{0,k+1,k, last,last+k,last+k+1});
+                var mesh=new Mesh { name=name, vertices=vertices, triangles=triangles.ToArray() };
+                mesh.RecalculateNormals();
+                mesh.RecalculateBounds();
+                garbage.Add(mesh);
+                var part=new GameObject(name);
+                part.transform.SetParent(root.transform,false);
+                var filter=part.AddComponent<MeshFilter>();
+                filter.sharedMesh=mesh;
+                part.AddComponent<MeshRenderer>().sharedMaterial=skin;
+                surfaces.Add(new EntrySurface(filter,0,wing));
+            }
+
+            float Leading(float x) => 6.1f-1.4f*x;
+            try
+            {
+                float[] station={-11,-9,-4,1,4,7,9,10.4f,10.9f,11};
+                float[] radius={0.84f,1.05f,1.32f,1.38f,1.16f,0.82f,0.54f,0.27f,0.12f,0.045f};
+                Loft("Fuselage",station.Length,(i,c,s)=>
+                    new Vector3(radius[i]*c,0.77f*radius[i]*s,station[i]),false,hull);
+                var glass=new Material(hull) { color=new Color(0.04f,0.11f,0.19f) };
+                garbage.Add(glass);
+                Loft("Canopy",13,(i,c,s)=>{
+                    float r=Mathf.Sin(Mathf.PI*(i+0.1f)/12.2f);
+                    return new Vector3(0.70f*c*r,0.86f+0.59f*s*r,1.8f+i*0.41f);
+                },false,glass);
+                foreach (int side in new[]{-1,1})
+                    Loft("Swept wing "+side,17,(i,c,s)=>{
+                        float x=0.6f+i*0.5f;
+                        float z=Mathf.Lerp(-8.9f+0.25f*x,Leading(x),0.5f+0.5f*c);
+                        return new Vector3(side*x,-side*s*(0.43f-0.04f*x)*(1+0.42f*c),z);
+                    },true,hull);
+                for (int i=0;i<16;i++)
+                {
+                    float a=i*Mathf.PI/8;
+                    float x=8.6f*Mathf.Cos(a);
+                    view.PlasmaProfile[i]=new Vector4(x*0.001f,0.00115f*Mathf.Sin(a),
+                        Mathf.Lerp(1,Leading(8.6f),Mathf.Abs(x)/8.6f)*0.001f,Mathf.Abs(x)>2 ? 1 : 0);
+                }
+
+                bool failed=false;
+                foreach (bool top in new[]{true,false})
+                {
+                    string key="entry-delta-"+(top ? "top" : "oblique");
+                    cam.transform.position=top ? new Vector3(0,36,0) : new Vector3(19,25,19);
+                    cam.transform.LookAt(Vector3.zero,top ? Vector3.forward : Vector3.up);
+                    Vector3 at=-cam.transform.position*0.001f;
+                    view.CameraPosKm=Vector3.up*(medium.GroundRadius+82.8f)-at;
+                    view.PlasmaCenter=new Vector4(at.x,at.y,at.z,0.86f);
+                    Color32[] control=null, legacy=null, fitted=null;
+                    view.PlasmaSurfaces=null;
+                    view.Entry.Enabled=false;
+                    Render(key+"-control",cam,view,capture:px=>control=px);
+                    view.Entry.Enabled=true;
+                    Render(key+"-legacy",cam,view,capture:px=>legacy=px);
+                    view.PlasmaSurfaces=surfaces;
+                    Render(key+"-fitted",cam,view,capture:px=>fitted=px);
+
+                    // SaveRT returns bottom-up pixels. Probe at world-space
+                    // landmarks so the same checks apply from either camera.
+                    int RedGain(Color32[] frame, float x, float z, int reach)
+                    {
+                        Vector3 screen=cam.WorldToViewportPoint(new Vector3(x,0,z));
+                        int u=(int)(screen.x*Width), v=(int)(screen.y*Height);
+                        if (screen.z<=0 || u<reach || u>=Width-reach || v<reach || v>=Height-reach)
+                            throw new Exception("Entry probe outside "+key);
+                        int peak=0;
+                        for (int y=v-reach;y<=v+reach;y++)
+                        for (int col=u-reach;col<=u+reach;col++)
+                        {
+                            int p=y*Width+col;
+                            peak=Math.Max(peak,frame[p].r-control[p].r);
+                        }
+                        return peak;
+                    }
+                    int nose=RedGain(fitted,0,11,12);
+                    foreach (int side in new[]{-1,1})
+                    {
+                        int lit=0, oldGap=0, newGap=0;
+                        for (int k=0;k<20;k++)
+                        {
+                            float x=2.4f+0.26f*k;
+                            if (RedGain(fitted,side*x,Leading(x),8)>5) lit++;
+                            for (int j=0;j<10;j++)
+                            {
+                                float gapX=side*(3+0.12f*k), gapZ=6.6f+0.23f*j;
+                                oldGap+=RedGain(legacy,gapX,gapZ,0);
+                                newGap+=RedGain(fitted,gapX,gapZ,0);
+                            }
+                        }
+                        Debug.Log($"[ReAtmoTest] {key} side={side} nose={nose} lit={lit}/20 gap={oldGap/200f:F2} -> {newGap/200f:F2}");
+                        if (nose<=5 || lit<10 || newGap>4*200 || (oldGap>4*200 && newGap>oldGap/3))
+                            failed=true;
+                    }
+                }
+                if (failed) throw new Exception("Delta plasma missed a leading edge or filled open air");
+            }
+            finally
+            {
+                view.PlasmaSurfaces=null;
+                root.SetActive(false);
             }
         }
 

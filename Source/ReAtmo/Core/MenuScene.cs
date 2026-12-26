@@ -1,5 +1,7 @@
 using System.Collections.Generic;
+#if DEBUG
 using System.Text;
+#endif
 using ReAtmo.Config;
 using ReAtmo.Rendering;
 using UnityEngine;
@@ -27,14 +29,18 @@ namespace ReAtmo
         public static Light SunLight { get; private set; }
         public static readonly List<MenuPlanet> Planets = new List<MenuPlanet>();
 
+#if DEBUG
         private static bool described;
+#endif
 
         public static void Reset()
         {
             Camera = null;
             SunLight = null;
             Planets.Clear();
+#if DEBUG
             described = false;
+#endif
         }
 
         /// <summary>Looks at the backdrop again. Cheap enough to call a couple of times per second.</summary>
@@ -86,11 +92,13 @@ namespace ReAtmo
             Camera = PickCamera(logic);
             SunLight = PickLight();
 
+#if DEBUG
             if (!described)
             {
                 described = true;
                 Describe(logic);
             }
+#endif
         }
 
         /// <summary>The model's own name, or its parent's, when that is the name of a body that has a config.</summary>
@@ -151,6 +159,7 @@ namespace ReAtmo
             return best;
         }
 
+#if DEBUG
         /// <summary>Writes what the backdrop is made of to the log, once per visit to the menu.</summary>
         private static void Describe(MainMenuEnvLogic logic)
         {
@@ -183,5 +192,6 @@ namespace ReAtmo
             foreach (MenuPlanet p in Planets) sb.Append(" ").Append(p.BodyName);
             Log.Info(sb.ToString());
         }
+#endif
     }
 }

@@ -117,7 +117,16 @@ namespace ReAtmo.RenderCore
             block.SetMatrix(ShaderIds.AtmosphereFrame, pv.AtmosphereFrame);
             // Per-body solar geometry must not depend on the optional cloud corona.
             float discSin = pv.SunDiscRadius > 0 ? pv.SunDiscRadius : pv.GloryFallbackDiscRadius;
-            block.SetVector(ShaderIds.SkyExposure, new Vector4(medium.SkyGain, medium.HdrSkyGain,
+            // Only the exact HDR pass divides in-scattering by ten. Blend
+            // and LDR already apply their own display curve.
+            float hdrSky = medium.HdrSkyGain;
+            if (pv.MapView && s.HdrTarget && s.ExactComposite)
+                hdrSky = Mathf.Min(10f, hdrSky * PlanetView.MapRadianceGain);
+            else if (pv.RestoreMenuDaylight && s.HdrTarget && s.ExactComposite)
+                // The menu model already has its own surface light. Calibrate
+                // only the air and leave the thin grazing attenuation intact.
+                hdrSky = Mathf.Min(10f, hdrSky * 3.6f);
+            block.SetVector(ShaderIds.SkyExposure, new Vector4(medium.SkyGain, hdrSky,
                 pv.RestoreMenuDaylight ? 1f : 0f, discSin > 0 ? discSin : 0.00465f));
             block.SetVector(ShaderIds.CamPos, pv.AtmosphereFrame.MultiplyVector(pv.CameraPosKm));
             Vector4 sunDir = pv.AtmosphereFrame.MultiplyVector(pv.SunDir).normalized;
@@ -246,6 +255,18 @@ namespace ReAtmo.RenderCore
             if (material == null || pv.Clouds.Count == 0) return;
 
             SortLayers(pv, pv.CameraPosKm.magnitude - pv.RadiusKm);
+            // Map clouds are drawn before the atmosphere, with their own
+            // HDR conversion. Adjust this value copy only for the shell pass.
+            if (pv.MapView && s.HdrTarget && pv.HasAtmosphere)
+                s.Exposure *= PlanetView.MapRadianceGain;
+            if (pv.RestoreMenuDaylight)
+            {
+                // The backdrop uses an enlarged artistic Sun. Its apparent
+                // size is inappropriate for diffraction and glory calculations.
+                s.CloudCorona = s.IceHalo = false;
+                s.CloudGlory = false;
+                if (s.HdrTarget && pv.HasAtmosphere) s.Exposure *= 3.25f;
+            }
             // DrawProcedural snapshots each layer. The planet and camera stay fixed.
             FillCommon(pv, cam, s);
             if (s.DrawCloudGlory) CloudGloryLookup.Bind(block, pv, s, PixelAngle(cam));
@@ -365,7 +386,17 @@ namespace ReAtmo.RenderCore
                 // Stock surface climate and Earth's wind never run together.
                 if (layer.NativeAtlas) target.SetTexture("_RW_Wind", layer.SurfaceColor);
             }
-            if (layer.AnnualWeather) EarthWeather.Bind(target, layer.ForecastTime(time));
+            if (layer.AnnualWeather)
+            {
+                EarthWeather.Bind(target, layer.ForecastTime(time));
+                if (layer.NativeAtlas && !layer.Cirrus)
+                {
+                    EarthWeather.AirMasses(layer.YearPhase(time), layer.YearSeconds,
+                        layer.ShellRadiusM - layer.AltitudeKm * 1000.0, out Vector4 a, out Vector4 b);
+                    target.SetVector("_RW_AirA", a);
+                    target.SetVector("_RW_AirB", b);
+                }
+            }
             if (layer.NativeAtlas && layer.Cirrus)
             {
                 bool ready = CloudNoise.Ice != null && CloudNoise.Ice.IsCreated();
@@ -597,6 +628,61 @@ namespace ReAtmo.RenderCore
         }
 
         static readonly EntryLook defaultEntry = new EntryLook();
+        static readonly int WindDepth = Shader.PropertyToID("_RP_WindDepth");
+
+        // Rasterize the upstream contact of each streamline, including swept
+        // wings, concavities and gaps between parts. No CPU mesh readback.
+        static int CaptureFront(CommandBuffer cb, Material material, PlanetView view,
+            Camera camera, Vector3 half, Vector3 flow, int quality, bool wings)
+        {
+            var parts = view.PlasmaSurfaces;
+            if (parts == null || parts.Count == 0 || material.passCount < 5) return 0;
+            Vector3 right = view.PlasmaFrame.transpose.MultiplyVector(Vector3.right);
+            Vector3 span = Vector3.ProjectOnPlane(right,flow);
+            if (span.sqrMagnitude < 1e-4f)
+                span = Vector3.ProjectOnPlane(view.PlasmaFrame.transpose.MultiplyVector(Vector3.forward),flow);
+            span.Normalize();
+            Vector3 lift = Vector3.Cross(flow,span);
+            float Extent(Vector3 axis)
+            {
+                Vector3 p = Vector3.Scale(half,view.PlasmaFrame.MultiplyVector(axis));
+                return Mathf.Abs(p.x)+Mathf.Abs(p.y)+Mathf.Abs(p.z);
+            }
+            float x = Extent(span), y = Extent(lift), z = Extent(flow);
+            int limit = 65 + 32*quality;
+            float pitch = Mathf.Max(x,y)*2f/(limit-2);
+            int w = Mathf.Clamp((Mathf.CeilToInt(x*2/pitch)+2)|1, 7, limit);
+            int h = Mathf.Clamp((Mathf.CeilToInt(y*2/pitch)+2)|1, 7, limit);
+            Vector3 center = camera.transform.position + (Vector3)view.PlasmaCenter * 1000f;
+            int drawn = 0;
+            for (int i=0; i<parts.Count && drawn<128; ++i)
+            {
+                EntrySurface part = parts[i];
+                if ((!wings && part.Wing) || !part.Filter || !part.Renderer ||
+                    !part.Renderer.enabled || !part.Filter.gameObject.activeInHierarchy) continue;
+                Mesh mesh = part.Filter.sharedMesh;
+                if (!mesh || part.Submesh >= mesh.subMeshCount) continue;
+                Matrix4x4 model = part.Filter.transform.localToWorldMatrix;
+                model.m03 -= center.x;
+                model.m13 -= center.y;
+                model.m23 -= center.z;
+                if (drawn++ == 0)
+                {
+                    block.SetVector("_RP_Span",span);
+                    block.SetVector("_RP_Lift",lift);
+                    block.SetVector("_RP_Grid",new Vector4(w,h,pitch,z));
+                    var format = SystemInfo.SupportsBlendingOnRenderTextureFormat(RenderTextureFormat.RHalf)
+                        ? RenderTextureFormat.RHalf : RenderTextureFormat.ARGB32;
+                    cb.GetTemporaryRT(WindDepth,w,h,0,FilterMode.Point,format,RenderTextureReadWrite.Linear);
+                    cb.SetRenderTarget(WindDepth);
+                    cb.ClearRenderTarget(false,true,Color.clear);
+                }
+                cb.DrawMesh(mesh,model,material,part.Submesh,3,block);
+            }
+            if (drawn == 0) return 0;
+            cb.SetRenderTarget(BuiltinRenderTextureType.CameraTarget);
+            return w*h;
+        }
         // Shared scratch. DrawProcedural snapshots each property block.
         static readonly Vector4[] rimPoints = new Vector4[16];
         static void BindRim(PlanetView view, Vector3 local, Vector3 half, bool sampled)
@@ -685,8 +771,11 @@ namespace ReAtmo.RenderCore
                 Mathf.InverseLerp(850,3100,skin),Mathf.Clamp01(view.PlasmaCenter.w),look.Palette==0 ? 1 : 0));
             block.SetVector("_RP_Tone",look.Palette==0 ? new Vector4(1,0.26f,0.052f,0) :
                 look.Palette==2 ? new Vector4(0.12f,0.56f,1,0) : new Vector4(0.55f,0.17f,1,0));
+            int samples = look.Geometry && (look.Glow || look.Bow || look.Plasma)
+                ? CaptureFront(cb,material,view,camera,half,wind,quality,look.Wings) : 0;
+            block.SetFloat("_RP_Fitted",samples>0 ? 1 : 0);
             if(bounded) cb.EnableScissorRect(region);
-            if (look.Glow || look.Plasma)
+            if ((look.Glow && samples==0) || look.Plasma)
                 cb.DrawProcedural(Matrix4x4.identity,material,0,MeshTopology.Triangles,3,1,block);
             int sparks=look.Sparks ? Mathf.Clamp(Mathf.RoundToInt((40+quality*64)*look.SparkRate*
                 SparkFraction(view.PlasmaSkinK,look.SparkThresholdK)*
@@ -701,9 +790,14 @@ namespace ReAtmo.RenderCore
                 block.SetFloat("_RP_Unit",Mathf.Max(view.UnitsToKm,1e-7f));
                 // 16 windward ribs, 16 perimeter arcs, 16 curved shoulder streaks of 8 segments,
                 // plus a bounded number of short-lived ballistic fragments.
-                cb.DrawProcedural(Matrix4x4.identity,material,2,MeshTopology.Triangles,(208+sparks)*6,1,block);
+                if (samples>0 && (look.Glow || look.Bow))
+                    cb.DrawProcedural(Matrix4x4.identity,material,4,MeshTopology.Triangles,samples*6,1,block);
+                if (samples==0 || sparks>0)
+                    cb.DrawProcedural(Matrix4x4.identity,material,2,MeshTopology.Triangles,
+                        (samples>0 ? sparks : 208+sparks)*6,1,block);
             }
             if(bounded) cb.DisableScissorRect();
+            if(samples>0) cb.ReleaseTemporaryRT(WindDepth);
         }
 
         public static void DrawTornado(CommandBuffer cb, Material material, PlanetView view, Camera camera, PassSettings settings)

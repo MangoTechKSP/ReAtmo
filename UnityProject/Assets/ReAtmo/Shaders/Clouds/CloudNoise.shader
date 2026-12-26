@@ -56,10 +56,14 @@ Shader "ReAtmo/Clouds/NoiseBake"
             {
                 float3 uvw = float3(i.uv, _RV_Slice.x);
                 float detail = WorleyFbmTile(uvw, 2.0);
+                // Store one squared distance field in the spare channel. Unlike
+                // the fractal warp, its level sets are round and have no cusps
+                // at the centres. Baked once, with the same wrap and mip chain.
+                float radius = 1.0 - WorleyTile(uvw * 5.0, 5.0);
                 // Pack the three periodic offsets used for the billow warp.
                 // The red channel retains the original erosion field.
                 return float4(detail, WorleyFbmTile(uvw + 2.4, 2.0),
-                    WorleyFbmTile(uvw + 5.9, 2.0), 1.0);
+                    WorleyFbmTile(uvw + 5.9, 2.0), 1.0 - radius*radius);
             }
             ENDCG
         }

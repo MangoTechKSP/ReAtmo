@@ -7,6 +7,10 @@ Shader "ReAtmo/Atmosphere/EntryPlasma"
         // x is measured skin K, y its display range, z the independent
         // gas heating proxy, w selects natural emission over an artistic look.
         float4 _RP_Thermal;
+        float _RP_Fitted;
+        float3 _RP_Span, _RP_Lift;
+        float4 _RP_Grid;  // dimensions, cell pitch and axial half-extent in km
+        sampler2D _RP_WindDepth;
 
         // Display-referred incandescent colours, not a spectral gas model.
         float3 HotTint(float t)
@@ -134,7 +138,7 @@ Shader "ReAtmo/Atmosphere/EntryPlasma"
                 float2 shell, clear;
                 float3 emission = 0;
                 float tau = 0;
-                UNITY_BRANCH if (_RP_Layers.x>0 && HitEllipsoid(localOrigin,localDirection,outerRadius,shell))
+                UNITY_BRANCH if (_RP_Fitted<0.5 && _RP_Layers.x>0 && HitEllipsoid(localOrigin,localDirection,outerRadius,shell))
                 {
                     shell = float2(max(shell.x,sceneStart), min(shell.y,sceneLimit));
                     if (HitEllipsoid(localOrigin,localDirection,innerRadius,clear))
@@ -264,6 +268,20 @@ Shader "ReAtmo/Atmosphere/EntryPlasma"
                         float weight=projectedStep/max(0.10,radius);
                         float light=0.111*_RP_Centre.w*profile*weight*farLight*cooling;
                         light*=smoothstep(-0.32,0.47,back)*(1-smoothstep(0.54,1.0,life));
+                        // Do not start a wing's wake in empty space ahead of it.
+                        // The field is sampled at the unexpanded launch section.
+                        // Downstream the same monotonically spreading wake takes over.
+                        UNITY_BRANCH if (_RP_Fitted>0.5 && back<1.65)
+                        {
+                            float3 delta=origin+view.worldDir*t;
+                            float2 xy=float2(dot(delta,_RP_Span),dot(delta,_RP_Lift));
+                            float2 uv=0.5+xy/(_RP_Grid.xy*_RP_Grid.z*radius);
+                            float first=tex2Dlod(_RP_WindDepth,float4(saturate(uv),0,0)).r;
+                            float gap=(first-0.5)*2.2*_RP_Grid.w-dot(delta,_RP_Wind.xyz);
+                            float launch=smoothstep(0,_RP_Air.x*0.72,gap)*smoothstep(0.01,0.12,first);
+                            launch*=1.0-smoothstep(0.66,1.16,r0/radius);
+                            light*=lerp(launch,1.0,smoothstep(0.54,1.65,back));
+                        }
                         float tint=saturate(0.07+0.76*mixRate+0.05*age/(1+age)+0.28*variation);
                         float3 gas=lerp(fresh,lerp(mixed,spent,life),tint);
                         emission+=light*gas*EntryRadiance();
@@ -465,7 +483,7 @@ Shader "ReAtmo/Atmosphere/EntryPlasma"
 
             EmberVertex RimVertex(uint id:SV_VertexID)
             {
-                uint itemId=id/6, v=id%6;
+                uint itemId=id/6+(_RP_Fitted>0.5 ? 208u : 0u), v=id%6;
                 uint j=itemId%16;
                 float4 rim=_RP_Outline[j], next=_RP_Outline[(j+1)%16];
                 float3 wind=_RP_Wind.xyz;
@@ -582,6 +600,119 @@ Shader "ReAtmo/Atmosphere/EntryPlasma"
                 float luminosity=(1-i.shape.z)*(0.30+0.70*exp(-18*i.shape.z));
                 float light=(exp(-2.85*r2)+0.21*exp(-0.59*r2))*luminosity*i.color.w;
                 return float4(i.color.rgb*light,0);
+            }
+            ENDCG
+        }
+
+        // An orthographic projection into the airflow. Max blending selects
+        // the first exposed triangle regardless of winding or submission order.
+        Pass
+        {
+            Name "WindwardDepth"
+            Cull Off ZWrite Off ZTest Always
+            Blend One One
+            BlendOp Max
+            CGPROGRAM
+            #pragma target 3.5
+            #pragma vertex WindVertex
+            #pragma fragment WindPixel
+            #include "UnityCG.cginc"
+            float4 _RP_Wind;
+            struct Contact
+            {
+                float4 pos : SV_POSITION;
+                float height : TEXCOORD0;
+            };
+            Contact WindVertex(float4 vertex : POSITION)
+            {
+                float3 offset=mul(unity_ObjectToWorld,vertex).xyz*0.001;
+                float2 xy=float2(dot(offset,_RP_Span),dot(offset,_RP_Lift));
+                #if UNITY_UV_STARTS_AT_TOP
+                    xy.y=-xy.y;
+                #endif
+                Contact o;
+                o.pos=float4(xy*2.0/(_RP_Grid.xy*_RP_Grid.z),0.5,1);
+                o.height=0.5+dot(offset,_RP_Wind.xyz)/(2.2*_RP_Grid.w);
+                return o;
+            }
+            float4 WindPixel(Contact i) : SV_Target { return saturate(i.height).xxxx; }
+            ENDCG
+        }
+
+        // Integrate a small luminous patch at each independent wind contact.
+        // No triangle is drawn between the wing and a distant fuselage point.
+        Pass
+        {
+            Name "EntryFront"
+            Cull Off ZWrite Off ZTest Always
+            Blend One One
+            ColorMask RGB
+            CGPROGRAM
+            #pragma target 3.5
+            #pragma vertex FrontVertex
+            #pragma fragment FrontPixel
+            #include "UnityCG.cginc"
+            #include "../Include/Fullscreen.hlsl"
+            UNITY_DECLARE_DEPTH_TEXTURE(_CameraDepthTexture);
+            float4 _RP_Centre, _RP_Wind, _RP_Time, _RP_Edge, _RP_Shape, _RP_Layers, _RP_Air;
+            float _RP_Unit;
+            struct Patch
+            {
+                float4 pos : SV_POSITION;
+                float4 uv : TEXCOORD0;
+                float4 shape : TEXCOORD1;
+                float2 strength : TEXCOORD2;
+            };
+            Patch FrontVertex(uint id : SV_VertexID)
+            {
+                uint index=id/6, v=id%6, w=(uint)_RP_Grid.x;
+                float2 cell=float2(index%w,index/w)+0.5;
+                float depth=tex2Dlod(_RP_WindDepth,float4(cell/_RP_Grid.xy,0,0)).r;
+                Patch o=(Patch)0;
+                if(depth<0.01) { o.pos=float4(2,2,0,1); return o; }
+                float pitch=_RP_Grid.z;
+                float2 offset=(cell-0.5*_RP_Grid.xy)*pitch;
+                float3 radial=offset.x*_RP_Span+offset.y*_RP_Lift;
+                float axial=(depth-0.5)*2.2*_RP_Grid.w;
+                float scale=_RP_Air.x;
+                float gap=scale*_RP_Shape.x*(0.120+0.10*_RP_Air.y);
+                float3 contact=radial+_RP_Wind.xyz*(axial+gap);
+                float3 eye=mul(contact+_RP_Centre.xyz,(float3x3)_RA_CamToWorld)/_RP_Unit;
+                if(eye.z>=-0.001) { o.pos=float4(2,2,0,1); return o; }
+                float4 pos=mul(UNITY_MATRIX_P,float4(eye,1));
+                float sigma=max(1.03*pitch,scale*(0.042+0.017*_RP_Shape.y));
+                float pp=0.5*_ScreenParams.y*abs(UNITY_MATRIX_P._m11)/(-eye.z*_RP_Unit);
+                float radius=max(0.85,sigma*pp);
+                float2 corner=float2((v==1 || v==2 || v==4) ? 1 : -1,(v==2 || v>=4) ? 1 : -1);
+                // A swept surface covers more than one axial cell per
+                // transverse sample. Filter along the projected stream,
+                // retaining the narrow width of the leading edge.
+                float3 axis=mul(_RP_Wind.xyz,(float3x3)_RA_CamToWorld);
+                float4 delta=mul(UNITY_MATRIX_P,float4(axis,0));
+                float2 screen=(delta.xy-pos.xy*(delta.w/pos.w))*_ScreenParams.xy;
+                float2 along=dot(screen,screen)>1e-6 ? normalize(screen) : float2(1,0);
+                float stretch=1+1.95*length(axis.xy);
+                float2 quad=along*(stretch*corner.x)+float2(-along.y,along.x)*corner.y;
+                pos.xy+=quad*6.0*radius*pos.w/_ScreenParams.xy;
+                float flux=pitch*pp/radius;
+                float flicker=0.95+0.05*sin(_RP_Time.x*_RP_Shape.w*6+offset.x/max(scale,1e-6)*2.1);
+                o.pos=pos;
+                o.uv=ComputeScreenPos(pos);
+                o.shape=float4(corner*3,-eye.z,flux*flux*flicker*rsqrt(stretch));
+                o.strength=float2(_RP_Edge.x,_RP_Layers.x)*_RP_Centre.w*EntryRadiance()*_RP_Layers.w;
+                return o;
+            }
+            float4 FrontPixel(Patch i) : SV_Target
+            {
+                float z=i.shape.z*_RP_Unit;
+                if(z<_RP_Time.z || (_RP_Time.w>0 && z>=_RP_Time.w)) discard;
+                float r2=dot(i.shape.xy,i.shape.xy);
+                if(r2>9) discard;
+                float ground=SceneEyeDepth(SAMPLE_DEPTH_TEXTURE_PROJ(_CameraDepthTexture,UNITY_PROJ_COORD(i.uv)));
+                if(i.shape.z>ground) discard;
+                float3 core=ShockTint(0.99)*(0.129*exp(-1.04*r2)*i.strength.x);
+                float3 diffuse=ShockTint(0.69)*(0.032*exp(-0.42*r2)*i.strength.y);
+                return float4((core+diffuse)*i.shape.w,0);
             }
             ENDCG
         }

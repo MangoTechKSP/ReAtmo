@@ -38,7 +38,10 @@ namespace ReAtmo.Atmosphere
         internal int WorkBudget => gpuBudget.Value;
         private readonly Compat.StockEntryEffects stockEntry = new Compat.StockEntryEffects();
         private int lastPlasmaFrame = -100;
+#if DEBUG
         private readonly HashSet<CameraKind> reportedEarthCameras = new HashSet<CameraKind>();
+        private bool reportedMap;
+#endif
 
         public override void DeclareSettings(SettingsBuilder settings)
         {
@@ -93,7 +96,10 @@ namespace ReAtmo.Atmosphere
             PlanetPasses.SetOceanSpectrum(null);
             PlanetPasses.ReleaseWater();
             DestroyMaterials();
+#if DEBUG
             reportedEarthCameras.Clear();
+            reportedMap = false;
+#endif
         }
 
         private void CreateMaterials()
@@ -216,6 +222,13 @@ namespace ReAtmo.Atmosphere
                 {
                     PlanetView pv = views[i];
                     if (pv.BlastCount == 0 && !pv.HasAtmosphere && (pv.Aurora.Top<=0 || s.AuroraGain<=0)) continue;
+#if DEBUG
+                    if (pv.MapView && pv.HasAtmosphere && !reportedMap && (pv.Name == "Earth" || pv.Name == "Kerbin"))
+                    {
+                        reportedMap = true;
+                        Log.Info($"Map scattering on '{rc.Camera.name}' for {pv.Name}, HDR={s.HdrTarget}, " +
+                            $"exact={s.ExactComposite}, terrainDepth={pv.UseScaledTerrainDepth}, radius={pv.RadiusKm:F1} km");
+                    }
                     if (pv.HasAtmosphere && pv.Name == "Earth" && reportedEarthCameras.Add(rc.Kind))
                     {
                         string depth = pv.UseMeshSurface ? "Mirage surface" : pv.UseScaledTerrainDepth ? "scaled terrain" : pv.UseDepth ? "camera" : "sphere";
@@ -223,6 +236,7 @@ namespace ReAtmo.Atmosphere
                             $"HDR={s.HdrTarget}, exact={s.ExactComposite}, depth={depth}, background={pv.ApplyBackground}, " +
                             $"radius={pv.RadiusKm:F1} km, height={pv.Medium.Height:F1} km");
                     }
+#endif
                     if (pv.UseDepth || pv.UseScaledTerrainDepth) rc.RequireDepth();
                     if (cb == null) cb = rc.CameraBuffer(InjectionPoint.AfterOpaque, s);
                     bool localOcean = (rc.Kind == CameraKind.Local || rc.Kind == CameraKind.LocalFar) &&

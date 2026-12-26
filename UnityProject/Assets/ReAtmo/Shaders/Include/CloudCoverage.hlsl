@@ -18,6 +18,9 @@ float4 _RC_SurfaceUV;
 float4x4 _RC_ToBody;
 sampler2D _RW_Wind;
 float4 _RW_Season; // year fraction, northern summer, forecast blend, wind enabled
+// Two successive weather systems. XYZ is their spherical displacement,
+// A.w is the interpolation phase and B.w is seconds per metre of radius.
+float4 _RW_AirA, _RW_AirB;
 float _RW_CycloneCount;
 float4 _RW_Cyclones[6], _RW_CycloneData[6];
 
@@ -303,16 +306,35 @@ float2 CloudWeather(float3 p, float footprint, bool resolveIce = false)
     UNITY_BRANCH if (!annual) atlas = EarthChart(p, lod);
     else if (_RC_Map.x > 0.5)
     {
-        // Crossfade two offset advections; each resets at zero weight.
-        // Integer cycles make the final frame continuous into the next year.
+        // Both paths share two chart reads. The ice deck retains its
+        // staggered advections. Liquid banks follow distinct moving systems
+        // so the two wind displacements no longer cancel in the blend.
         float t = frac(_RW_Season.x * 730);
         float3 stepDir = chartWind * lerp(43229.0, 64844.0, _RC_Climate.y) / 6371000.0;
-        // Interpolate across adjacent quantised contour levels, keeping
-        // the original chart in the blend even at the finest page pitch.
-        lod = max(lod, 0.67807);
-        float2 a = EarthChart(normalize(p - stepDir * (t - 0.5)), lod);
-        float2 b = EarthChart(normalize(p - stepDir * (frac(t + 0.5) - 0.5)), lod);
-        atlas = lerp(b, a, 1 - abs(2 * t - 1));
+        float3 first = p - stepDir * (frac(t + 0.5) - 0.5);
+        float3 second = p - stepDir * (t - 0.5);
+        float blend = 1 - abs(2*t - 1);
+        bool moving = nativeChart && liquid;
+        if (moving)
+        {
+            float age = _RW_AirA.w;
+            float3 travel = chartWind * _RW_AirB.w;
+            first = p + cross(_RW_AirA.xyz,p) - travel*age;
+            second = p + cross(_RW_AirB.xyz,p) + travel*(1.0-age);
+            blend = age*age*(3.0-2.0*age);
+        }
+        lod = max(lod,0.67807);
+        atlas = lerp(EarthChart(normalize(first),lod), EarthChart(normalize(second),lod), blend);
+        if (moving)
+        {
+            // Recover contrast during the handover. Retain broad local
+            // climate as a bias and leave the year origin unchanged.
+            float2 uv = GlobeAngles(p) + float2(0.5 + _RC_Map.z, 0.5);
+            float climate = tex2Dlod(_RC_CoverageMap,float4(uv,0,max(lod,7.0))).r;
+            float transport = saturate(lerp(length(_RW_AirA.xyz),length(_RW_AirB.xyz),blend)*16.0);
+            float contrast = 0.86 + 1.28*blend*(1.0-blend);
+            atlas.x += (atlas.x-climate)*(contrast-1.0)*transport;
+        }
     }
     if (iceChart) return IceWeather(p, footprint, atlas, wind, resolveIce);
     if (!annual) return saturate(float2(atlas.x + (weather.x-0.5)*0.36,

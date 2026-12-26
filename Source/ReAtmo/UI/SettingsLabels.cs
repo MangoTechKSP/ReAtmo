@@ -15,6 +15,7 @@ namespace ReAtmo.UI
                 "ReAtmo ersetzt die Darstellung von Atmosphäre und Wolken und ist mit den folgenden Mods nicht kompatibel. Entferne diese Mods oder ReAtmo. Ihre Konfigurationsdateien können für den Import erhalten bleiben.", "ReAtmo remplace le rendu de l’atmosphère et des nuages et ne fonctionne pas avec les mods suivants. Retirez-les ou retirez ReAtmo. Leurs fichiers de configuration peuvent être conservés pour l’importation.", "ReAtmo sustituye el renderizado de la atmósfera y las nubes, y es incompatible con los siguientes mods. Elimina esos mods o ReAtmo. Puedes conservar sus archivos de configuración para importarlos.", "O ReAtmo substitui a renderização da atmosfera e das nuvens e é incompatível com os mods abaixo. Remova esses mods ou o ReAtmo. Os arquivos de configuração podem ser mantidos para importação.", "ReAtmo sostituisce il rendering dell’atmosfera e delle nuvole ed è incompatibile con le mod seguenti. Rimuovi queste mod o ReAtmo. Puoi conservare i file di configurazione per importarli."),
             ["conflict_title"] = Text("ReAtmo is disabled", "ReAtmo 已停用", "ReAtmo 已停用", "ReAtmo отключён", "ReAtmo は無効です",
                 "ReAtmo ist deaktiviert", "ReAtmo est désactivé", "ReAtmo está desactivado", "ReAtmo está desativado", "ReAtmo è disattivato"),
+#if DEBUG
             ["dbg_diag"] = Text("Diagnostics", "诊断", "診斷", "Диагностика", "診断",
                 "Diagnose", "Diagnostic", "Diagnóstico", "Diagnóstico", "Diagnostica"),
             ["dbg_done"] = Text("ReAtmo diagnostics complete", "ReAtmo 诊断完成", "ReAtmo 診斷完成", "Диагностика ReAtmo завершена", "ReAtmo の診断が完了しました",
@@ -33,14 +34,17 @@ namespace ReAtmo.UI
                 "Diagnose läuft…", "Diagnostic en cours…", "Ejecutando diagnóstico…", "Executando diagnóstico…", "Diagnostica in corso…"),
             ["dbg_stock"] = Text("Stock effects", "原版效果", "原版效果", "Штатные эффекты", "標準エフェクト",
                 "Originaleffekte", "Effets d’origine", "Efectos originales", "Efeitos originais", "Effetti originali"),
+#endif
             ["grp_atmosphere"] = Text("Atmospheric scattering", "大气散射", "大氣散射", "Рассеяние в атмосфере", "大気散乱",
                 "Atmosphärenstreuung", "Diffusion atmosphérique", "Dispersión atmosférica", "Dispersão atmosférica", "Diffusione atmosferica"),
             ["grp_clouds_flat"] = Text("2D clouds", "二维云", "二維雲", "Двумерные облака", "2D 雲",
                 "2D-Wolken", "Nuages 2D", "Nubes 2D", "Nuvens 2D", "Nuvole 2D"),
             ["grp_clouds_volume"] = Text("Volumetric clouds", "体积云", "體積雲", "Объёмные облака", "ボリューム雲",
                 "Volumetrische Wolken", "Nuages volumétriques", "Nubes volumétricas", "Nuvens volumétricas", "Nuvole volumetriche"),
+#if DEBUG
             ["grp_debug_depth"] = Text("Depth debugging", "深度调试", "深度偵錯", "Отладка глубины", "深度デバッグ",
                 "Tiefendiagnose", "Débogage de profondeur", "Depuración de profundidad", "Depuração de profundidade", "Debug della profondità"),
+#endif
             ["grp_sunflare"] = Text("Solar lens flare", "太阳镜头光晕", "太陽鏡頭耀光", "Солнечные блики", "太陽のレンズフレア",
                 "Sonnenreflexe", "Reflets du Soleil", "Destellos solares", "Reflexos solares", "Riflessi solari"),
             ["imp_as_written"] = Text("Import as written", "原样导入", "原樣匯入", "Импортировать как есть", "そのままインポート",
@@ -170,8 +174,10 @@ namespace ReAtmo.UI
                 "Schritte pro Strahl", "Pas par rayon", "Pasos por rayo", "Passos por raio", "Passi per raggio"),
             ["set_clouds_volume_temporal"] = Text("Temporal cloud AA", "云层时域抗锯齿", "雲層時域反鋸齒", "Временное сглаживание облаков", "雲の時間的アンチエイリアス",
                 "Zeitliche Kantenglättung für Wolken", "Anticrénelage temporel des nuages", "Suavizado temporal de nubes", "Suavização temporal das nuvens", "Antialiasing temporale delle nuvole"),
+#if DEBUG
             ["set_debug_depth_overlay"] = Text("Show camera depth maps", "显示各相机深度图", "顯示各攝影機深度圖", "Показать карты глубины камер", "各カメラの深度マップを表示",
                 "Tiefenkarten der Kameras anzeigen", "Afficher les cartes de profondeur des caméras", "Mostrar mapas de profundidad de las cámaras", "Mostrar mapas de profundidade das câmeras", "Mostra mappe di profondità delle telecamere"),
+#endif
             ["set_sunflare_farOcclusion"] = Text("Far camera occlusion", "远景相机遮挡", "遠景相機遮蔽", "Окклюзия дальней камеры", "遠景カメラの遮蔽",
                 "Verdeckung durch die Fernkamera", "Masquage par la caméra lointaine", "Oclusión de la cámara lejana", "Oclusão da câmera distante", "Occlusione della telecamera lontana"),
             ["set_sunflare_cloudOcclusion"] = Text("Cloud occlusion", "云层遮挡", "雲層遮蔽", "Затенение облаками", "雲による遮蔽",
@@ -200,8 +206,10 @@ namespace ReAtmo.UI
                 "Shader nicht verfügbar", "Shaders indisponibles", "Sombreadores no disponibles", "Shaders indisponíveis", "Shader non disponibili"),
             ["status_shader_unsupported"] = Text("Unsupported shaders", "不受支持的着色器", "不支援的著色器", "Неподдерживаемые шейдеры", "非対応のシェーダー",
                 "Nicht unterstützte Shader", "Shaders non pris en charge", "Sombreadores no compatibles", "Shaders não compatíveis", "Shader non supportati"),
+#if DEBUG
             ["tab_debug"] = Text("Debug", "调试", "偵錯", "Отладка", "デバッグ",
                 "Debug", "Débogage", "Depuración", "Depuração", "Debug"),
+#endif
             ["tab_features"] = Text("Features", "功能", "功能", "Функции", "機能",
                 "Funktionen", "Fonctionnalités", "Funciones", "Recursos", "Funzionalità"),
             ["tab_import"] = Text("Import", "导入", "匯入", "Импорт", "インポート",

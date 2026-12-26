@@ -18,6 +18,22 @@ namespace ReAtmo.RenderCore
         public EntryLook Copy() => (EntryLook)MemberwiseClone();
     }
 
+    // Keep the current transform, including any hinge or sweep animation.
+    public struct EntrySurface
+    {
+        public MeshFilter Filter;
+        public MeshRenderer Renderer;
+        public int Submesh;
+        public bool Wing;
+        public EntrySurface(MeshFilter filter, int submesh, bool wing)
+        {
+            Filter = filter;
+            Renderer = filter.GetComponent<MeshRenderer>();
+            Submesh = submesh;
+            Wing = wing;
+        }
+    }
+
     public struct BlastView
     {
         public const int Capacity = 6;
@@ -26,12 +42,17 @@ namespace ReAtmo.RenderCore
         public Vector4 Center, Axis, Up, Parameters, Motion;
     }
 
-    /// <summary>A 2D cloud layer: a thin shell at one altitude.</summary>
+    /// <summary>A cloud shell centred at one altitude, including the finite native ice deck.</summary>
     public sealed class FlatCloudLayer
     {
         public string Name;
         public float AltitudeKm = 5f;
         public float ThicknessKm = 1f;
+
+        // Match the ice interval in VisibleShell. Other proxies only intersect
+        // their centre sphere, even when thickness is used for shading.
+        internal float ShellHalfDepthKm => NativeAtlas && Cirrus ? 0.5f * Mathf.Max(ThicknessKm, 0.01f) : 0f;
+        internal float OuterRadiusKm(float groundRadiusKm) => groundRadiusKm + AltitudeKm + ShellHalfDepthKm;
 
         /// <summary>Fraction of the sky that has cloud, 0..1.</summary>
         public float Coverage = 0.5f;
@@ -176,6 +197,12 @@ namespace ReAtmo.RenderCore
         /// <summary>Only accept scaled terrain in front of the sea-level sphere.</summary>
         public bool UseScaledTerrainDepth;
         public bool RestoreMenuDaylight;
+        /// <summary>Map or tracking station. A scaled camera can also serve ordinary flight.</summary>
+        public bool MapView;
+        // These cameras composite air and flat shells into an HDR target even
+        // when no flight post-processing is active. Keep the ground, UI and
+        // unrelated effects at their original scene exposure.
+        internal const float MapRadianceGain = 5.6f;
         // ScaledSpace often provides no usable depth for opaque bodies.
         public readonly Vector4[] Foreground = new Vector4[8];
         public int ForegroundCount;
@@ -319,6 +346,7 @@ namespace ReAtmo.RenderCore
         public EntryLook Entry;
         public bool PlasmaPreview;
         public int PlasmaProfileCount, PlasmaSparkCount;
+        public List<EntrySurface> PlasmaSurfaces;
         public float PlasmaLength;
         public float PlasmaSkinK, PlasmaActualHeat, PlasmaArea, PlasmaBluntness;
         public readonly Vector4[] PlasmaProfile=new Vector4[16];
@@ -350,7 +378,7 @@ namespace ReAtmo.RenderCore
             {
                 float r = RadiusKm + Aurora.Top;
                 if (Medium != null && !Medium.IsVacuum) r = Mathf.Max(r, Medium.TopRadius);
-                for (int i = 0; i < Clouds.Count; i++) r = Mathf.Max(r, RadiusKm + Clouds[i].AltitudeKm);
+                for (int i = 0; i < Clouds.Count; i++) r = Mathf.Max(r, Clouds[i].OuterRadiusKm(RadiusKm));
                 for (int i = 0; i < Volumes.Count; i++) r = Mathf.Max(r, RadiusKm + Volumes[i].BottomKm + Volumes[i].ThicknessKm + VolumeCloudPass.CrownKm(Volumes,Volumes[i]));
                 return r;
             }

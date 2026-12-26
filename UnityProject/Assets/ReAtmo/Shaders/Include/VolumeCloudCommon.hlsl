@@ -384,10 +384,48 @@ float IceDensity(float3 p, float h, float2 weather, float column, float bend, fl
     return iceDensity * (1.0 + hair * 0.62 * sheet);
 }
 
+// A group of updrafts shares a base but grows separate, rounded heads.
+// Anchor the group on the sphere and sample its children in 3D. Changing
+// view direction never rotates the cells or moves them relative to the Sun.
+// x = group, y = head, z = smaller shoulder, w = resolved convective fraction.
+float4 CumulusCells(float3 p, float r, float2 weather, float span, float3 warp)
+{
+    float active = _RV_NativeDeck * (1 - smoothstep(0.14,0.42,span));
+    UNITY_BRANCH if (active <= 0) return 0;
+    float growth = smoothstep(0.12,0.58,weather.y + 0.21*weather.x);
+    float3 up = p/r;
+    float3 base = up * (_RV_Shell.x*_RV_Noise.x) + warp;
+    const float3 axis = float3(0.36,0.48,0.80);
+    float3 q = reflect(base.zxy,axis)*0.43 + _RV_Offset.zxy;
+    float4 cell = tex3Dlod(_RV_DetailTex,float4(q,log2(max(1.22,span*30))));
+    // Gently displace the two scales together to keep the smaller lobes
+    // attached. Their centres have different heights within each group.
+    float3 pos = p*_RV_Noise.x + warp + (cell.rgb-0.46)*0.21;
+    float3 uv = reflect(pos.yzx,axis)*0.91 + _RV_Offset.xyz + 0.37;
+    float head = tex3Dlod(_RV_DetailTex,float4(uv,log2(max(0.85,span*62)))).a;
+    float fine = 0.68;
+    UNITY_BRANCH if (span < 0.095)
+    {
+        float3 small = reflect(pos.zxy,float3(0.8,-0.6,0))*2.07 + _RV_Offset.yzx;
+        fine = tex3Dlod(_RV_DetailTex,float4(small,log2(max(1.0,span*132)))).a;
+    }
+    return float4(cell.a-0.68,(head-0.68)*(1-smoothstep(0.07,0.18,span)),
+        (fine-0.68)*(1-smoothstep(0.038,0.095,span)),active*(0.45+0.55*growth));
+}
+
+float CumulusCeiling(float top, float4 cells)
+{
+    // Recess the saddles between thermals. The spherical child fields
+    // displace the cap and its flanks, including above overcast areas.
+    float relief = cells.x*0.86 + cells.y*0.48 + cells.z*0.27;
+    float target = top*(0.95+relief);
+    return lerp(top,clamp(target,0.12,1+_RV_Crown),cells.w);
+}
+
 // Use a slowly varying column field for the local cloud top. Sampling at the
 // base radius keeps this envelope coherent over the whole depth of a column.
 float ResolvedDensity(float3 p, float r, float footprint, float2 fade, bool detailed, float pixelSpan,
-                      float h, float2 weather, float spacing, float3 dir, float3 windWarp)
+                      float h, float2 weather, float spacing, float3 dir, float3 windWarp, float4 cells3D)
 {
     float3 radial = p / r;
     float cover = weather.x;
@@ -478,6 +516,8 @@ float ResolvedDensity(float3 p, float r, float footprint, float2 fade, bool deta
     float growing = _RV_NativeDeck * (1 - max(sheet, middle)) * (1 - capSpread);
     float dome = smoothstep(0.31,0.76,column+0.32*bend);
     top += growing * min(top,1+_RV_Crown-top) * (0.22*dome-0.12);
+    cells3D.w *= (1 - middle) * (1 - 0.65*capSpread);
+    top = CumulusCeiling(top, cells3D);
     float height = (h - baseLift) / max(0.01, top - baseLift);
     if (height <= 0.0 || height >= 1.0) return 0.0;
 
@@ -562,6 +602,10 @@ float ResolvedDensity(float3 p, float r, float footprint, float2 fade, bool deta
         level -= 0.068 * smoothstep(0.32, 0.62, cover);
         cap = lerp(cap, 1 - smoothstep(0.76, 1, height), max(smoothDeck, storm));
     }
+    // Preserve an opaque common base, gradually separating the upper
+    // lobes. Use the same extinction for the camera and the shadow march.
+    float rounded = 0.57 + 0.22*cells3D.x + 0.85*cells3D.y + 0.52*cells3D.z;
+    shape = lerp(shape,rounded,cells3D.w * (0.35+0.44*crest) * resolved);
     float d = shape - level - 0.61 * (1.0 - base * cap);
     float width = pixelSpan * _RV_Noise.y;
     // At resolved scales the secondary cells also modulate the cloud
@@ -692,7 +736,8 @@ float Density(float3 p, float r, float footprint, float2 fade, bool detailed, fl
         // Stable boundary layers can sustain rolls. Growing towers break
         // their alignment. Preserve the original upper bound on coverage.
         if (_RV_Morphology < 1.5 && _RV_Stream.w <= 0)
-            rows *= 0.84 - 0.36*smoothstep(0.26,0.75,weather.y);
+            rows *= (0.84 - 0.36*smoothstep(0.26,0.75,weather.y)) *
+                (1-_RV_NativeDeck*smoothstep(0.12,0.55,weather.y+0.25*weather.x));
     }
     // Even the brightest street can only multiply cover by 1 + 0.27*rows.
     // Leave rounding room before skipping the warp and five street taps.
@@ -707,6 +752,7 @@ float Density(float3 p, float r, float footprint, float2 fade, bool detailed, fl
     }
     UNITY_BRANCH if (weather.x <= cutoff) return 0;
 
+    float4 cells3D = CumulusCells(p,r,weather,span,windWarp);
     float mean = 0;
     if (blend > 0)
     {
@@ -756,17 +802,20 @@ float Density(float3 p, float r, float footprint, float2 fade, bool detailed, fl
                 top+=relief*(0.43+0.52*development)-0.045*weight*cover;
                 cover=saturate(cover+rim*0.34*relief);
             }
+            fold *= 1-0.68*cells3D.w;
             cover = saturate(cover+rim*0.78*fold);
             top = CloudCrown(clamp(top+(rim*0.21+0.38)*fold,0.19,1), fold);
             cover *= saturate(0.91+fold*0.7);
         }
+        top = CumulusCeiling(top,cells3D);
+        cover *= saturate(1+cells3D.w*(cells3D.x+cells3D.y)*smoothstep(0.08,0.44,h));
         float profile = smoothstep(0.04, 0.18, h) * (1 - smoothstep(top * 0.6, top, h));
         mean = profile * cover * (0.08 + 0.19 * cover);
         if (_RV_Morphology > 1.5)
             mean = (1 - smoothstep(0.08, 0.4, abs(h - 0.54))) * cover * (0.18 + development * 0.24);
         if (blend >= 1) return mean;
     }
-    return lerp(ResolvedDensity(p,r,footprint,fade,detailed,pixelSpan,h,weather,spacing,dir,windWarp),mean,blend);
+    return lerp(ResolvedDensity(p,r,footprint,fade,detailed,pixelSpan,h,weather,spacing,dir,windWarp,cells3D),mean,blend);
 }
 
 // A broad solar interval needs column extinction, not fine visible-edge
@@ -780,6 +829,17 @@ float BroadSolarDensity(float3 p, float r, float footprint)
     if (weather.x < 0.16) return 0.0;
     float cover = smoothstep(0.18, 0.82, weather.x);
     float top = CloudCrown(lerp(0.33, 0.98, smoothstep(0.16, 0.90, weather.y)), weather.y - .75);
+    // The broad shadow cone can resolve the parent updraft, but not
+    // individual turrets. Reuse its anchored centre and the same mip rule.
+    float span = footprint * _RV_Noise.x;
+    UNITY_BRANCH if (_RV_NativeDeck > 0 && span < 0.42)
+    {
+        float3 root = (p/r) * (_RV_Shell.x*_RV_Noise.x);
+        float3 q0 = reflect(root.zxy,float3(0.36,0.48,0.80))*0.43 + _RV_Offset.zxy;
+        float group = tex3Dlod(_RV_DetailTex,float4(q0,log2(max(1.22,span*30)))).a;
+        float active = 0.45+0.55*smoothstep(0.12,0.58,weather.y+0.21*weather.x);
+        top = CumulusCeiling(top,float4(group-0.68,0,0,active*(1-smoothstep(0.14,0.42,span))));
+    }
     float profile = smoothstep(0.03, 0.16, h) * (1.0 - smoothstep(top * 0.62, top, h));
     if (profile <= 0 || cover <= 0) return 0;
     float3 q = p * _RV_Noise.x + _RV_Offset.xyz;

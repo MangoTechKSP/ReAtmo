@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.5.1
+
+- Shape low cumulus into clusters of rounded towers at aircraft altitude. Brighten sunlit faces and deepen the shadows between them.
+- Move Earth's low clouds with the wind and blend successive air masses. The interval scales with planet radius and the pattern repeats each orbital year.
+- Strengthen HDR atmospheric scattering and cloud brightness in map view and the tracking station. Brighten Mirage menu planets and skip cloud coronas, ice halos and glories on those backdrops.
+- Skip engine lens flares in air-breathing mode. Keep rocket flares, jet exhaust, afterburners and contrails.
+- Fit the plasma front to local depths on the windward mesh, with a fallback for missing geometry. Hold the wake at its initial width before it spreads and fades.
+- Keep the simulated entry preview, camera diagnostics and debug translations in Debug builds only. F7 still opens flight settings and saved looks.
+
 ## 1.5.0
 
 - Fit a luminous bow, wing glow and a gently widening plasma trail to the active craft. Vary the colour and brightness of the glow and sparks with temperature. Add an F7 preview, a speed threshold, layer controls, three starting looks and five named slots. Yield to Firefly or Emberwake.

@@ -42,32 +42,43 @@ if (-not $NoBuild) {
     if ($LASTEXITCODE -ne 0) { Write-Output "build failed"; exit 1 }
 }
 
-$atlas = Join-Path $PSScriptRoot 'local-clouds/atlas'
-foreach ($name in 'Earth.rav','Stock.rav') {
-    if (!(Test-Path -LiteralPath (Join-Path $atlas $name))) { throw 'Run build/build-atlas.py before deployment.' }
-}
-
-# Static content. Each folder is mirrored so files deleted from the repo also disappear from the game.
-# Only the packaged Weather files are copied into PluginData. Preserve settings and imports.
-foreach ($sub in 'Configs', 'Localization') {
-    $from = Join-Path $root "GameData\ReAtmo\$sub"
-    if (Test-Path $from) {
-        robocopy $from (Join-Path $dst $sub) /MIR /NFL /NDL /NJH /NJS /NP | Out-Null
-        if ($LASTEXITCODE -ge 8) { Write-Output "robocopy failed for $sub"; exit 1 }
+if ($Configuration -eq 'Release') {
+    . (Join-Path $PSScriptRoot 'release-inputs.ps1')
+    $version = ([xml](Get-Content -Raw (Join-Path $root 'Directory.Build.props'))).Project.PropertyGroup.ReAtmoVersion
+    $files = Get-ReAtmoReleaseFiles -Version $version
+    foreach ($file in $files.GetEnumerator()) {
+        $target = Join-Path $dst $file.Key
+        [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($target))
+        Copy-Item -LiteralPath $file.Value -Destination $target -Force
     }
-}
+} else {
+    $atlas = Join-Path $PSScriptRoot 'local-clouds/atlas'
+    foreach ($name in 'Earth.rav','Stock.rav') {
+        if (!(Test-Path -LiteralPath (Join-Path $atlas $name))) { throw 'Run build/build-atlas.py before deployment.' }
+    }
 
-foreach ($sub in 'Plugins', 'Shaders', 'PluginData') { New-Item -ItemType Directory -Force (Join-Path $dst $sub) | Out-Null }
+    # Static content. Each folder is mirrored so files deleted from the repo also disappear from the game.
+    # Only the packaged Weather files are copied into PluginData. Preserve settings and imports.
+    foreach ($sub in 'Configs', 'Localization') {
+        $from = Join-Path $root "GameData\ReAtmo\$sub"
+        if (Test-Path $from) {
+            robocopy $from (Join-Path $dst $sub) /MIR /NFL /NDL /NJH /NJS /NP | Out-Null
+            if ($LASTEXITCODE -ge 8) { Write-Output "robocopy failed for $sub"; exit 1 }
+        }
+    }
 
-Copy-Item (Join-Path $root "build\out\$Configuration\ReAtmo.dll") (Join-Path $dst "Plugins\ReAtmo.dll") -Force
-$bundles = Get-ChildItem (Join-Path $root "build\shaders") -Filter *.bundle -File -ErrorAction SilentlyContinue
-foreach ($b in $bundles) { Copy-Item $b.FullName (Join-Path $dst "Shaders\$($b.Name)") -Force }
-Copy-Item (Join-Path $root "LICENSE") (Join-Path $dst "LICENSE") -Force -ErrorAction SilentlyContinue
-Copy-Item (Join-Path $root "THIRD_PARTY_NOTICES.md") $dst -Force
-$weather = Join-Path $dst "PluginData/Weather"
-New-Item -ItemType Directory -Force $weather | Out-Null
-foreach ($name in 'Earth.rav','Stock.rav') {
-    Copy-Item -LiteralPath (Join-Path $atlas $name) -Destination $weather -Force
+    foreach ($sub in 'Plugins', 'Shaders', 'PluginData') { New-Item -ItemType Directory -Force (Join-Path $dst $sub) | Out-Null }
+
+    Copy-Item (Join-Path $root "build\out\$Configuration\ReAtmo.dll") (Join-Path $dst "Plugins\ReAtmo.dll") -Force
+    $bundles = Get-ChildItem (Join-Path $root "build\shaders") -Filter *.bundle -File -ErrorAction SilentlyContinue
+    foreach ($b in $bundles) { Copy-Item $b.FullName (Join-Path $dst "Shaders\$($b.Name)") -Force }
+    Copy-Item (Join-Path $root "LICENSE") (Join-Path $dst "LICENSE") -Force -ErrorAction SilentlyContinue
+    Copy-Item (Join-Path $root "THIRD_PARTY_NOTICES.md") $dst -Force
+    $weather = Join-Path $dst "PluginData/Weather"
+    New-Item -ItemType Directory -Force $weather | Out-Null
+    foreach ($name in 'Earth.rav','Stock.rav') {
+        Copy-Item -LiteralPath (Join-Path $atlas $name) -Destination $weather -Force
+    }
 }
 
 if ($LocalEarth) {
@@ -88,7 +99,7 @@ if ($Dev -and $Configuration -eq 'Debug') {
     )
     $lines += '}'
     [System.IO.File]::WriteAllLines($devFile, $lines, (New-Object System.Text.UTF8Encoding $false))
-} elseif (Test-Path $devFile) {
+} elseif ($Configuration -eq 'Debug' -and (Test-Path -LiteralPath $devFile)) {
     Remove-Item $devFile -Force
 }
 

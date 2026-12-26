@@ -15,8 +15,11 @@ namespace ReAtmo
         static int lastFrame = -100;
         static Vessel vessel;
         static bool live;
-        internal static float Area, Length, Bluntness, SkinK;
+        internal static float SkinK;
+#if DEBUG
+        internal static float Area, Length, Bluntness;
         internal static int Sparks;
+#endif
         internal static bool Fresh => Time.frameCount-lastFrame<=1 && vessel!=null &&
             FlightGlobals.ActiveVessel==vessel && ReAtmoScene.LocalPassActive;
         public static bool Active => live && Fresh && !EntryControls.Preview &&
@@ -25,17 +28,19 @@ namespace ReAtmo
         {
             lastFrame=Time.frameCount;
             vessel=FlightGlobals.ActiveVessel;
+#if DEBUG
             Length=view.PlasmaLength;
             Area=view.PlasmaArea;
             Sparks=view.PlasmaSparkCount;
-            SkinK=view.PlasmaSkinK;
             Bluntness=view.PlasmaBluntness;
-            live=!view.PlasmaPreview && Length>0 && view.PlasmaCenter.w>0;
+#endif
+            SkinK=view.PlasmaSkinK;
+            live=!view.PlasmaPreview && view.PlasmaLength>0 && view.PlasmaCenter.w>0;
         }
         internal static void Clear() { lastFrame=-100; live=false; vessel=null; }
     }
 
-    // A local visual preview. Never set vessel velocities, temperatures or stock effects here.
+    // Flight settings are shared by all builds. Only Debug can substitute a simulated entry.
     [KSPAddon(KSPAddon.Startup.Flight, false)]
     internal sealed class EntryControls : MonoBehaviour
     {
@@ -44,10 +49,14 @@ namespace ReAtmo
         static string FileName => Path.Combine(Paths.PluginData, "entry-look.cfg");
         static readonly CultureInfo Invariant = CultureInfo.InvariantCulture;
         internal static EntryLook Current { get; private set; } = new EntryLook();
+#if DEBUG
         static Vessel target;
         static float angle = 35, slip, swingUntil;
         static bool tailFirst;
         internal static bool Preview => target != null && target == FlightGlobals.ActiveVessel && CanPreview(target);
+#else
+        internal const bool Preview = false;
+#endif
 
         static bool Conflict => ConflictDetector.Has("Emberwake") || ConflictDetector.Has("Firefly");
         static bool Ready => ReAtmoScene.Active && !Conflict &&
@@ -55,6 +64,7 @@ namespace ReAtmo
             FeatureRegistry.Get<Atmosphere.AtmosphereFeature>()?.CanReplaceSky == true &&
             SettingsStore.GetBool("environment.reentryPlasma", true);
 
+#if DEBUG
         static bool CanPreview(Vessel v) => HighLogic.LoadedSceneIsFlight && FlightGlobals.ready &&
             v != null && v.loaded && !v.packed && !v.isEVA && v.ReferenceTransform != null &&
             CameraManager.Instance != null && CameraManager.Instance.currentCameraMode == CameraManager.CameraMode.Flight &&
@@ -73,6 +83,7 @@ namespace ReAtmo
             return (forward * Mathf.Cos(yaw) + frame.right * Mathf.Sin(yaw)) * Mathf.Cos(pitch)
                 + frame.forward * Mathf.Sin(pitch);
         }
+#endif
 
         readonly EntryLook[] slots = new EntryLook[5];
         readonly string[] titles = new string[5];
@@ -85,7 +96,9 @@ namespace ReAtmo
 
         void Awake()
         {
+#if DEBUG
             StopPreview();
+#endif
             Current = new EntryLook();
             chinese = KSP.Localization.Localizer.CurrentLanguage?.StartsWith("zh", StringComparison.OrdinalIgnoreCase) == true;
             for (int i = 0; i < titles.Length; i++) titles[i] = T("外观 ", "Look ") + (i + 1);
@@ -107,13 +120,17 @@ namespace ReAtmo
             EntryWake.Clear();
             GameEvents.onHideUI.Remove(Hide);
             GameEvents.onShowUI.Remove(Show);
+#if DEBUG
             StopPreview();
+#endif
             SetOpen(false);
         }
 
         void Hide() { hidden = true; SetLock(false); }
         void Show() { hidden = false; }
+#if DEBUG
         static void StopPreview() { target = null; swingUntil = 0; }
+#endif
         void SetOpen(bool show)
         {
             open = show;
@@ -133,7 +150,9 @@ namespace ReAtmo
 
         void Update()
         {
+#if DEBUG
             if (!ReferenceEquals(target, null) && !Preview) StopPreview();
+#endif
             if (dirty && Time.realtimeSinceStartup >= saveAt) Save();
             if (!HighLogic.LoadedSceneIsFlight || !ReAtmoLoader.Ready || hidden) return;
             if (Input.GetKeyDown(KeyCode.F7) && !Input.GetKey(KeyCode.LeftAlt) && !Input.GetKey(KeyCode.RightAlt))
@@ -141,7 +160,7 @@ namespace ReAtmo
                 if (Conflict)
                 {
                     ScreenMessages.PostScreenMessage(T("ReAtmo 再入特效已交由其他模组控制。",
-                        "Another mod controls reentry effects. ReAtmo preview is unavailable."), 3f, ScreenMessageStyle.UPPER_CENTER);
+                        "Another mod controls reentry effects."), 3f, ScreenMessageStyle.UPPER_CENTER);
                     return;
                 }
                 SetOpen(!open);
@@ -169,7 +188,9 @@ namespace ReAtmo
                     window = GUILayout.Window(GetInstanceID(), window, Draw, T("ReAtmo  再入外观   F7", "ReAtmo  Entry effects   F7"));
                     area = window;
                 }
+#if DEBUG
                 else if (GUI.Button(area, T("结束再入预览", "Stop entry preview"))) StopPreview();
+#endif
                 SetLock((open || Preview) && ((open && typing) ||
                     area.Contains(new Vector2(Input.mousePosition.x, Screen.height - Input.mousePosition.y))));
             }
@@ -183,23 +204,33 @@ namespace ReAtmo
             if (GUILayout.Button(chinese ? "EN" : "中文", GUILayout.Width(60))) chinese = !chinese;
             if (GUILayout.Button(T("收起", "Hide"), GUILayout.Width(76))) SetOpen(false);
             GUILayout.EndHorizontal();
-            int tab = GUILayout.Toolbar(page, chinese ? new[] { "预览", "辉光", "尾迹", "火花", "外观库" }
-                : new[] { "Preview", "Glow", "Wake", "Sparks", "Looks" });
+#if DEBUG
+            string firstTab = T("预览", "Preview");
+#else
+            string firstTab = T("常规", "General");
+#endif
+            int tab = GUILayout.Toolbar(page, chinese ? new[] { firstTab, "辉光", "尾迹", "火花", "外观库" }
+                : new[] { firstTab, "Glow", "Wake", "Sparks", "Looks" });
             if (page != tab) { page = tab; scroll = Vector2.zero; GUI.FocusControl(null); }
             if (!Ready)
                 GUILayout.Label(T("请启用 ReAtmo 大气散射、风场与局地环境及再入等离子体。",
                     "Enable ReAtmo atmosphere, local environment and Reentry plasma."));
+#if DEBUG
             else if (!Current.Enabled || !CanPreview(FlightGlobals.ActiveVessel))
                 GUILayout.Label(T("预览需要开启特效，并选择已加载飞行器的外部视角。",
                     "For preview, enable effects and use a loaded vessel in external view."));
+#endif
             scroll = GUILayout.BeginScrollView(scroll);
+#if DEBUG
             if (page == 0) PreviewOptions();
+#endif
             if (page < 4) Fields(Current, null, null);
             else Library();
             GUILayout.EndScrollView();
             typing = open && page == 4 && GUI.GetNameOfFocusedControl()?.StartsWith("EntrySlot", StringComparison.Ordinal) == true;
             if (failed) GUILayout.Label(T("外观文件读写失败，请检查 PluginData。", "Check the entry look file in PluginData."));
             else if (recovered) GUILayout.Label(T("已从备份恢复。", "Restored the backup."));
+#if DEBUG
             if (EntryWake.Fresh)
                 GUILayout.Label(string.Format(Invariant,T("迎风 {0:0.0} m²  ·  钝度 {1:0%}  ·  尾迹 {2:0} m  ·  火花 {3}",
                     "Face {0:0.0} m²  ·  Bluntness {1:0%}  ·  Trail {2:0} m  ·  Sparks {3}"),
@@ -212,9 +243,11 @@ namespace ReAtmo
                 else target = FlightGlobals.ActiveVessel;
             }
             GUI.enabled = old;
+#endif
             GUI.DragWindow(new Rect(0, 0, window.width, 25));
         }
 
+#if DEBUG
         void PreviewOptions()
         {
             GUILayout.Label(T("预览仅改变画面，不影响飞行或温度。", "Preview changes visuals only. Flight and heating are unaffected."));
@@ -233,6 +266,7 @@ namespace ReAtmo
             }
             GUILayout.EndHorizontal();
         }
+#endif
 
         void Library()
         {
@@ -331,7 +365,9 @@ namespace ReAtmo
             if (!show || page == 0) Flag("KeepStock",ref e.KeepStock,T("保留原版再入效果","Keep stock entry effects"));
             if (!show || page == 0)
             {
+#if DEBUG
                 Range("Heat", ref e.Heat, T("预览热度", "Preview heat"), 0, 1);
+#endif
                 Range("Threshold", ref e.Threshold, T("起效速度 m/s", "Onset m/s"), 400, 2000);
                 Choices("Quality", ref e.Quality, chinese ? new[] { "节能", "均衡", "精细" } : new[] { "Low", "Balanced", "High" });
             }
@@ -368,8 +404,13 @@ namespace ReAtmo
                 Flag("Sparks", ref e.Sparks, T("火花", "Sparks"));
                 Range("SparkThresholdK", ref e.SparkThresholdK, T("起火花温度 K", "Spark onset K"), 600, 2500);
                 if (show && EntryWake.Fresh && EntryWake.SkinK>0)
-                    GUILayout.Label(T(Preview ? "模拟表面温度 " : "最高外露表面温度 ",
-                        Preview ? "Simulated skin " : "Hottest exposed skin ") + EntryWake.SkinK.ToString("0",Invariant) + " K");
+                {
+                    string label = T("最高外露表面温度 ", "Hottest exposed skin ");
+#if DEBUG
+                    if (Preview) label = T("模拟表面温度 ", "Simulated skin ");
+#endif
+                    GUILayout.Label(label + EntryWake.SkinK.ToString("0",Invariant) + " K");
+                }
                 Range("SparkRate", ref e.SparkRate, T("产生速率", "Emission rate"), 0, 3);
                 Range("SparkSpeed", ref e.SparkSpeed, T("火花速度", "Spark speed"), 0.25f, 3);
                 Range("Gap", ref e.Gap, T("间距", "Gap"), 0.15f, 3);
