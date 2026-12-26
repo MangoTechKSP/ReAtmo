@@ -1,11 +1,70 @@
 using System;
+using ReAtmo;
 using ReAtmo.Clouds;
 using ReAtmo.Config;
+using ReAtmo.RenderCore;
 
 // Offline test using the real layer builders and the game's ConfigNode parser.
 internal static class CloudAltitudeTest
 {
     static int failures;
+
+    static void InlandWater()
+    {
+        const int n=InlandIce.Side, middle=n/2, centre=middle*(n+1);
+        var mask=new InlandIce.BasinMask();
+        var survey=new float[n*n];
+        void Survey(Func<int,int,float> sample,int inset=0)
+        {
+            for(int i=0;i<survey.Length;i++) survey[i]=sample(i%n-middle,i/n-middle);
+            mask.Begin(survey,inset);
+            int steps=0;
+            while(!mask.Step()) if(++steps>n*n) throw new Exception("Inland survey stalled");
+        }
+        Survey((x,y)=>-120);
+        if(mask.HasIce) throw new Exception("Froze open sea");
+        Survey((x,y)=>x<4 ? -3 : 2);
+        if(mask.HasIce) throw new Exception("Froze a beach");
+        Survey((x,y)=>x*x+y*y<49 ? -3 : 2,n/4);
+        if(!mask.HasIce || mask.Pixels[centre].r!=255 || mask.Pixels[centre].g!=0 ||
+            mask.Pixels[centre+9].r!=0) throw new Exception("Inland lake or dry ground");
+        Survey((x,y)=>Math.Abs(x)<3 ? -5-y*.1f : 3);
+        if(!mask.HasIce || mask.Pixels[centre].g!=255 || mask.Pixels[centre].a<250 ||
+            Math.Abs(mask.Pixels[centre].b-128)>1) throw new Exception("River direction");
+        Survey((x,y)=>Math.Abs(x-y)<3 ? -5+y*.1f : 3);
+        if(!mask.HasIce || mask.Pixels[centre].g!=255 ||
+            mask.Pixels[centre].a>50 || mask.Pixels[centre].b>50) throw new Exception("Diagonal river");
+        Survey((x,y)=>x==1 && y==1 ? float.NaN : x*x+y*y<49 ? -3 : 2);
+        if(mask.HasIce) throw new Exception("Invalid terrain");
+        InlandIce.Phase(265,268,out var pack,out var breakup);
+        if(pack!=1 || breakup!=0) throw new Exception("Frozen river");
+        InlandIce.Phase(273,267,out pack,out breakup);
+        if(pack<=0 || breakup<.8f) throw new Exception("Spring breakup");
+        InlandIce.Phase(273,278,out pack,out breakup);
+        if(breakup!=0) throw new Exception("Unexpected autumn breakup");
+        InlandIce.Phase(280,270,out pack,out breakup);
+        if(pack!=0 || breakup!=0) throw new Exception("Warm summer water");
+        Console.WriteLine("PASS inland lake, river, coast and ocean masks, freeze and spring-only breakup");
+    }
+
+    static void Seasons()
+    {
+        const float latitude=0.78801f, tilt=0.39778f; // 52 degrees, 23.44 degrees
+        foreach(float y in new[] {-1f,-latitude,0f,latitude,1f})
+        foreach(float d in new[] {-1f,-tilt,0f,tilt,1f})
+        {
+            float t=SeasonalClimate.SeaLevelKelvin(y,d);
+            if(!(t>200 && t<320) || Math.Abs(t-SeasonalClimate.SeaLevelKelvin(-y,-d))>0.0001f)
+                throw new Exception("Solar climate symmetry or polar day/night");
+        }
+        float summer=SeasonalClimate.SeaLevelKelvin(latitude,tilt);
+        float winter=SeasonalClimate.SeaLevelKelvin(latitude,-tilt);
+        if(SeasonalClimate.Frozen(summer)!=0 || SeasonalClimate.Frozen(winter)!=1 ||
+            SeasonalClimate.Frozen(272)!=0.5f ||
+            SeasonalClimate.Frozen(SeasonalClimate.SurfaceKelvin(latitude,tilt,2))!=1)
+            throw new Exception("Seasonal rain, snow or mountain temperature");
+        Console.WriteLine("PASS hemisphere reversal, polar day/night, snow line and thaw ({0:F1} K to {1:F1} K)",winter,summer);
+    }
 
     static void Check(string name, double radius, double height, string altitude, string thickness,
         double expectedBase, double expectedThickness, bool types = false)
@@ -36,8 +95,139 @@ internal static class CloudAltitudeTest
         if (!ok) failures++;
     }
 
+    static void AtlasScale(string body, double reference, double height, bool embedded)
+    {
+        foreach (double scale in new[] { 1, 0.25, 2 })
+        {
+            double radius = reference * scale;
+            double atmosphere = height * Math.Sqrt(scale);
+            var node = new ConfigNode("CLOUD_LAYER");
+            node.AddNode("PROCEDURAL");
+            node.AddValue("altitude",embedded ? "0.02H" : "1500m");
+            node.AddValue("thickness",embedded ? "0.05H" : "4000m");
+            var config = new CloudLayerConfig { Name = "Test", Volumetric = true, Node = node };
+            var volume = VolumeLayerBuilder.Build(config,body+"@Test",radius,atmosphere);
+            var ice = volume.ApplyAtlas(body,null,radius,atmosphere,1234567,embedded);
+            double altitude = (embedded ? 0.02 * height : 1500) * scale;
+            double depth = (embedded ? 0.05 * height : 4000) * scale;
+            double crown = body == "Earth" ? Math.Min(1.8 * scale, 0.22 * depth / 1000) : 0;
+            if (Math.Abs(volume.AtlasCrownKm - crown)>1e-5 ||
+                ice.AltitudeKm + 1e-5 < volume.BottomKm + volume.ThicknessKm + crown + 0.65 * scale)
+                throw new Exception("Atlas crown or ice clearance mismatch " + body + " " + scale);
+            if (Math.Abs(volume.BottomKm*1000-altitude)>0.01 || Math.Abs(volume.ThicknessKm*1000-depth)>0.01 ||
+                Math.Abs(volume.Density*scale-9)>0.001 || !ice.Cirrus || ice.VolumeProxy ||
+                ice.AltitudeKm < volume.BottomKm+volume.ThicknessKm || !volume.Flat.NativeAtlas ||
+                Math.Abs(ice.YearPhase(-10)-ice.YearPhase(1234557))>1e-12 ||
+                ice.ForecastTime(1234567)!=0 || volume.Flat.YearSeconds!=ice.YearSeconds)
+                throw new Exception("Atlas scale mismatch "+body+" "+scale);
+        }
+        Console.WriteLine("PASS {0} {1} atlas at 1x, 1/4x and 2x",body,embedded ? "embedded" : "default");
+    }
+
+    static void Daylight()
+    {
+        var up = new UnityEngine.Vector3(0, 1, 0);
+        foreach (float scale in new[] { 1f, 0.25f, 2f })
+        {
+            var m = new AtmosphereMedium { GroundRadius = 6371f * scale };
+            var cruise = up * (6382f * scale);
+            if (m.DaylightGain(cruise, up) != 1) throw new Exception("Default profile exposure");
+            m.HdrDaylightGain = 5.6f;
+            float dusk = m.DaylightGain(cruise, new UnityEngine.Vector3(0.99277f, 0.12f, 0));
+            float limb = m.DaylightGain(up * (6416f * scale), up);
+            if (Math.Abs(m.DaylightGain(cruise, up) - 5.6f) > 0.001 ||
+                m.DaylightGain(cruise, -up) != 1 || m.DaylightGain(up * (6771f * scale), up) != 1 ||
+                Math.Abs(dusk - 3.3f) > 0.001 || limb <= 1 || limb >= 5.6f)
+                throw new Exception("Flight daylight mismatch at scale " + scale);
+        }
+        Console.WriteLine("PASS flight, sunset, night and orbit daylight at 1x, 1/4x and 2x");
+    }
+
+    static void Lightning()
+    {
+        var method=typeof(VolumeCloudLayer).Assembly.GetType("ReAtmo.EnvironmentFeature")
+            .GetMethod("HasStrike",System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static);
+        var strike=(Func<double,float,bool>)Delegate.CreateDelegate(typeof(Func<double,float,bool>),method);
+        foreach (float liquid in new[]{ 0f,0.45f,0.5f,0.7f,0.8f,1f })
+        {
+            int count=0;
+            for (int slot=0;slot<60000;slot++)
+                if(strike(1e9+slot,liquid)) count++;
+            double rate=count/6000d;
+            double target=liquid<=0.45f ? 0 : 1+9*Math.Pow((liquid-0.45)/0.55,2);
+            if(Math.Abs(rate-target)>0.08) throw new Exception("Unexpected local flash rate");
+            Console.WriteLine("PASS liquid={0} flashes/min={1:F2}",liquid,rate);
+        }
+    }
+
+    static void Contrails()
+    {
+        if (!JetContrail.CanForm(218,24500,0.38f,1.15f,235,225) ||
+             JetContrail.CanForm(273,24500,0.38f,1.15f,235,225) ||
+             JetContrail.CanForm(218,0,0,1.15f,235,225) ||
+             JetContrail.CanForm(218,24500,0.38f,1.15f,0,85) ||
+             JetContrail.CanForm(218,24500,0.38f,1.15f,90,0))
+            throw new Exception("Contrail temperature, vacuum or speed gate");
+        Console.WriteLine("PASS contrail formation, warm air, vacuum and stationary aircraft");
+        var idle = new JetContrail(0,225,1.15f,218);
+        var light = new JetContrail(6,225,1.15f,218);
+        var full = new JetContrail(98,225,1.15f,218);
+        var dry = new JetContrail(98,225,0.6f,218);
+        var fast = new JetContrail(98,625,1.15f,218);
+        if (idle.Opacity != 0 || light.Opacity <= 0 || light.Opacity >= full.Opacity ||
+            light.Radius >= full.Radius || full.Gap <= full.Radius ||
+            dry.Lifetime >= full.Lifetime || full.Lifetime > 420 ||
+            fast.Interval >= full.Interval || fast.Opacity >= full.Opacity ||
+            JetContrail.Spread(0) != 0 || JetContrail.Spread(20) <= JetContrail.Spread(2))
+            throw new Exception("Contrail plume response");
+        Console.WriteLine("PASS per-nozzle thrust, ice persistence, spacing and spreading");
+    }
+
+    static void WingVapour()
+    {
+        var pull = WingVortices.Strength(181,14500,21,4.7f,0.77f,282);
+        var turn = WingVortices.Strength(181,14500,7,5.5f,0.77f,282);
+        var light = WingVortices.Strength(181,14500,7,1,0.77f,282);
+        if (pull.x < 0.9f || pull.y < 0.9f || turn.x <= light.x || light.y <= light.x ||
+            WingVortices.Strength(181,14500,2,1,0.77f,282).sqrMagnitude > 0 ||
+            WingVortices.Strength(181,14500,21,5,0.12f,282).sqrMagnitude > 0 ||
+            WingVortices.Strength(181,0,21,5,0.77f,282).sqrMagnitude > 0 ||
+            WingVortices.Strength(0,14500,21,5,0.77f,282).sqrMagnitude > 0)
+            throw new Exception("Wing condensation load, incidence or moisture gate");
+        Console.WriteLine("PASS wing sheet, wingtip-only activation, dry air, vacuum and parked craft");
+        var trails = new TrailSegments();
+        var a = UnityEngine.Vector3.forward;
+        var b = UnityEngine.Vector3.right;
+        for (int i=0;i<TrailSegments.Capacity-TrailSegments.WingReserve;i++)
+            trails.Add(a,b,0.001f,0.001f,1,true,0,0);
+        trails.WingSheets(a,a,b,0.0065f,pull.x);
+        for (int i=0;i<26;i++)
+            trails.AddVapour(a,b,0.0001f,0.0002f,pull.y,false,i*0.05f,1);
+        int sheets=0, tips=0;
+        for (int i=0;i<trails.Count;i++)
+        {
+            if (trails.Look[i].y==3) sheets++;
+            if (trails.Look[i].y==2) tips++;
+        }
+        if (trails.Count != TrailSegments.Capacity || sheets != 6 || tips != 26 ||
+            trails.WingNormal.y < 0.99f) throw new Exception("Wing span budget or frame");
+        Console.WriteLine("PASS 6 wing clouds and 26 tip spans beside engine and vent trails");
+    }
+
     static int Main()
     {
+        InlandWater();
+        Seasons();
+        foreach (bool builtIn in new[]{false,true})
+        {
+            AtlasScale("Earth",6371000,140000,builtIn);
+            AtlasScale("Kerbin",600000,70000,builtIn);
+            AtlasScale("Laythe",500000,50000,builtIn);
+        }
+        Daylight();
+        Lightning();
+        Contrails();
+        WingVapour();
         Check("Kerbin", 600000, 70000, "0m", "200m", 0, 200);
         Check("Earth", 6371000, 140000, "0H", "1km", 0, 1000);
         Check("Scaled", 1500000, 90000, "0R", "0.0002H", 0, 50);

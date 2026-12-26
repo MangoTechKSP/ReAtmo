@@ -26,15 +26,47 @@ namespace ReAtmo.RenderCore
 
     public sealed class TrailSegments
     {
-        public const int Capacity = 96;
+        public const int WingReserve = 32;
+        public const int Capacity = 96 + WingReserve;
         public const int VentReserve = 16;
         public readonly Vector4[] Start = new Vector4[Capacity], End = new Vector4[Capacity], Look = new Vector4[Capacity];
         private readonly float[] distance = new float[Capacity];
         public int Count { get; private set; }
+        public Vector3 WingNormal;
 
         public void Clear() => Count = 0;
 
         public void Add(Vector3 a, Vector3 b, float ra, float rb, float extinction, bool ice, float age, float seed)
+            => Insert(a, b, ra, rb, extinction, ice ? 1 : 0, age, seed);
+
+        // Aircraft droplets share depth sorting and occlusion with engine trails.
+        // Sheet normals are common to the active aircraft's two lifting surfaces.
+        public void AddVapour(Vector3 a, Vector3 b, float ra, float rb, float extinction, bool sheet, float age, float seed)
+            => Insert(a, b, ra, rb, extinction, sheet ? 3 : 2, age, seed);
+
+        // Six flattened volumes follow the two leading edges and the roots.
+        // Locations are camera-relative kilometres, basis vectors are unit length.
+        public void WingSheets(Vector3 center, Vector3 nose, Vector3 right, float halfSpan, float strength)
+        {
+            if (strength <= 0.002f || halfSpan <= 0) return;
+            WingNormal = Vector3.Cross(nose, right).normalized;
+            Vector3 up = WingNormal * halfSpan;
+            Vector3 along = nose * halfSpan;
+            for (int sign = -1; sign <= 1; sign += 2)
+            {
+                Vector3 outboard = right * (halfSpan * sign);
+                Vector3 lead = center + outboard*0.10f + along*0.52f + up*0.11f;
+                AddVapour(lead, center + outboard*0.35f - along*0.26f + up*0.20f,
+                    0.068f*halfSpan,0.31f*halfSpan,strength*0.95f,true,0,sign*4.1f);
+                AddVapour(center + outboard*0.34f + along*0.18f + up*0.065f,
+                    center + outboard*0.78f - along*0.34f + up*0.104f,
+                    0.18f*halfSpan,0.071f*halfSpan,strength*0.63f,true,0,sign*2.2f);
+                AddVapour(lead + along*0.18f, center + outboard*0.17f - along*0.72f + up*0.27f,
+                    0.049f*halfSpan,0.20f*halfSpan,strength*0.68f,true,0,sign*1.6f);
+            }
+        }
+
+        private void Insert(Vector3 a, Vector3 b, float ra, float rb, float extinction, int kind, float age, float seed)
         {
             if (Count >= Capacity || extinction <= 0.001f || ra <= 0 || rb <= 0) return;
             int index = Count++;
@@ -52,7 +84,7 @@ namespace ReAtmo.RenderCore
             distance[index] = depth;
             Start[index] = new Vector4(a.x, a.y, a.z, ra);
             End[index] = new Vector4(b.x, b.y, b.z, rb);
-            Look[index] = new Vector4(extinction, ice ? 1 : 0, age, seed);
+            Look[index] = new Vector4(extinction, kind, age, seed);
         }
     }
 
@@ -73,6 +105,7 @@ namespace ReAtmo.RenderCore
             block.SetVectorArray("_RT_Start", segments.Start);
             block.SetVectorArray("_RT_End", segments.End);
             block.SetVectorArray("_RT_Look", segments.Look);
+            block.SetVector("_RT_WingNormal", segments.WingNormal);
             var sun = view.SunDir.normalized;
             block.SetVector("_RT_Light", sun);
             block.SetVector("_RT_Params", new Vector4(view.CloudBuffer ? 1 : 0,

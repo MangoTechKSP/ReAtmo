@@ -8,7 +8,7 @@ float4 _RC_Shell;   // x shell radius km, y layer thickness km, z coverage 0..1,
 float4 _RC_Noise;   // x base frequency, y detail frequency, z warp strength, w seed
 float4 _RC_Shape;   // x latitude band strength, y edge erosion, z evolution phase, w shadow strength
 float4 _RC_Color;   // rgb tint
-float4 _RC_Map;     // x 1 = coverage map present, y map width in texels, z longitude offset (turns), w map gain
+float4 _RC_Map;     // x 1 = imported, 2 = native low/ice atlas, y width, z longitude offset, w gain
 float4 _RC_MapChannel;
 float _RC_Jets, _RC_EarthLayerHeight;
 float4x4 _RC_WorldToLayer;
@@ -87,7 +87,16 @@ float3 EarthFlow(float3 p, float footprint, out float4 cyclone)
 float2 EarthChart(float3 p, float lod)
 {
     float2 uv = GlobeAngles(p) + float2(0.5 + _RC_Map.z, 0.5);
-    return tex2Dlod(_RC_CoverageMap, float4(uv, 0, lod)).rg;
+    float2 field = tex2Dlod(_RC_CoverageMap, float4(uv, 0, lod)).rg;
+    // On the ice deck only, R is free. Use it for neighbourhood coverage
+    // sampled along the very same backtrace as the fine G signal. A single
+    // bright tuft cannot fill the much larger footprint of the coarse mip.
+    UNITY_BRANCH if (_RC_Map.x > 1.5 && _RC_Climate.y > 0.5)
+    {
+        float span = log2(max(1, _RC_Map.y / 128.0));
+        field.x = tex2Dlod(_RC_CoverageMap, float4(uv, 0, max(lod,span))).g;
+    }
+    return field;
 }
 
 // Differential rotation about a pressure centre on the unit sphere. The
@@ -106,7 +115,7 @@ float3 TurnFront(float3 p, float3 centre, float strength, float invWidth)
 // Centred on 0.5.
 float2 BaseWeather(float3 p, float footprint)
 {
-    if (_RC_Map.x > 0.5)
+    if (_RC_Map.x > 0.5 && _RC_Map.x < 1.5)
     {
         float u = atan2(p.z, p.x) / (2.0 * RA_PI) + 0.5 + _RC_Map.z;
         float v = asin(clamp(p.y, -1.0, 1.0)) / RA_PI + 0.5;
@@ -173,8 +182,10 @@ float2 BaseWeather(float3 p, float footprint)
             float3 body = mul((float3x3)_RC_ToBody, p);
             float2 uv = GlobeAngles(body) * _RC_SurfaceUV.xz + _RC_SurfaceUV.yw;
             float lod = max(0, log2(_RC_Climate.z * max(footprint * 0.16, 0.0015)));
-            float3 land = tex2Dlod(_RC_CoverageMap, float4(frac(uv.x), saturate(uv.y), 0, lod)).rgb;
-            float3 fetch = tex2Dlod(_RC_CoverageMap, float4(frac(uv.x - 0.006 * _RC_SurfaceUV.x), saturate(uv.y), 0, lod + 1)).rgb;
+            float4 nearUV = float4(frac(uv.x), saturate(uv.y), 0, lod);
+            float4 upwindUV = float4(frac(uv.x - 0.006 * _RC_SurfaceUV.x), saturate(uv.y), 0, lod + 1);
+            float3 land = _RC_Map.x > 1.5 ? tex2Dlod(_RW_Wind, nearUV).rgb : tex2Dlod(_RC_CoverageMap, nearUV).rgb;
+            float3 fetch = _RC_Map.x > 1.5 ? tex2Dlod(_RW_Wind, upwindUV).rgb : tex2Dlod(_RC_CoverageMap, upwindUV).rgb;
             float water = smoothstep(0.015, 0.13, land.b - land.r);
             float marine = smoothstep(0.015, 0.13, fetch.b - fetch.r);
             float dry = smoothstep(0.01, 0.22, land.r - land.g);
@@ -186,18 +197,111 @@ float2 BaseWeather(float3 p, float footprint)
     return saturate(float2(amount, development));
 }
 
-float2 CloudWeather(float3 p, float footprint)
+// A small GPU-baked volume provides seamless displacement and rounded cells.
+// All samples live on the sphere in Cartesian coordinates, including the poles.
+sampler3D _RC_IceCells;
+float4 _RC_IceClock;
+
+float4 IceSample(float3 uv, float span)
 {
-    if (_RC_Climate.w < 0.5) return BaseWeather(p, footprint);
-    float4 cyclone;
-    float3 wind = EarthFlow(p, footprint, cyclone);
+    return tex3Dlod(_RC_IceCells,float4(uv,log2(max(1.0,64*span)))) - float4(0.5,0.5,0.5,0.46);
+}
+
+float2 IceWeather(float3 p, float footprint, float2 atlas, float3 wind, bool resolve)
+{
+    float frequency = _RC_Noise.y;
+    float pitch = footprint*frequency;
+    float ice = atlas.y;
+    float mean = 0.118 + 0.178*ice;
+    // Shadow columns and remote views need only the mean optical depth.
+    UNITY_BRANCH if (!resolve || _RC_IceClock.y < 0.5 || pitch >= 0.36)
+        return float2(mean,0.5);
+
+    // Only the long harmonics set the direction. The short scales erode
+    // individual tufts without turning an entire row around a gust.
+    float3 q = p * frequency + _RC_Noise.w;
+    const float3 axis = float3(1.98,7.5,-1.56);
+    float3 across = normalize(axis);
+    float gentle = 1-smoothstep(0.68,0.86,abs(dot(p,across)));
+    float bend = sin(dot(q,float3(0.068,0.025,0.052))+0.28*_RC_Shape.z);
+    float phase = dot(q,axis) + 4.2*bend
+        + 2.4*cos(dot(q,float3(0.038,-0.026,-0.073))) + _RC_Shape.z;
+    float crest = sin(2.4*phase + 1.10*sin(0.58*phase) + 0.46*sin(0.94*phase));
+    float wave = gentle*crest*(1-smoothstep(0.035,0.116,pitch));
+
+    float4 mass = IceSample(q*0.066 - 0.047*_RC_Shape.z, pitch*0.066);
+    float3 parcel = q + 0.54*mass.xyz;
+    float4 fold;
+    // Wind displaces the edges of the deck. Blend two staggered backtraces
+    // so neither the reset of an interval nor the year seam is visible.
+    UNITY_BRANCH if (_RC_Climate.w > 0.5)
+    {
+        float t = _RC_IceClock.x;
+        float3 travel = wind * (720.0 * frequency / 6371000.0);
+        float4 a = IceSample((parcel - travel*(t-0.5)).yzx*0.34, pitch*0.45);
+        float4 b = IceSample((parcel - travel*(frac(t+0.5)-0.5)).yzx*0.34, pitch*0.45);
+        fold = lerp(b,a,1-abs(2*t-1));
+    }
+    else fold = IceSample(parcel.yzx*0.34, pitch*0.45);
+    float3 displaced = parcel + 0.20*fold.zxy;
+    float4 tufts = IceSample(displaced*1.21, pitch*1.68);
+    float3 coreUV = displaced.zxy*2.87 + 0.23*tufts.xyz;
+    float4 scales = IceSample(coreUV, pitch*4.1);
+    float4 rim = IceSample(displaced.yzx*7.1 + 0.19*scales.xyz, pitch*10);
+
+    // Stable banks break up into scalloped patches. Lift biases the
+    // probability of a cloudlet, never paints a continuous bright stripe.
+    float bank = 0.88*mass.x + 0.63*fold.z + 0.31*tufts.x + 0.38*(ice-0.39);
+    float packet = smoothstep(-0.035,0.235,bank);
+    float growth = 0.78*tufts.w + 0.64*scales.w + 0.36*rim.w + 0.32*fold.x;
+    float billow = smoothstep(-0.16,0.31,growth + 0.078*wave + 0.18*bank);
+    float cotton = packet * (0.045 + 0.95*billow) * (1 + 0.78*rim.x);
+
+    // Across the edge, the same cloud thins into long combed fall streaks.
+    // The phase warp bends over kilometres, fine noise frays the ends.
+    float3 comb = q*0.34 + across*(0.48*phase + 1.35*mass.y + 0.39*fold.x);
+    float4 feather = IceSample(comb, pitch*5.6);
+    float4 hair = IceSample(2.67*comb.zxy + 0.17*feather.xyz, pitch*16);
+    float filaments = smoothstep(-0.12,0.27,0.71*feather.x+0.63*hair.y+0.54*fold.y+0.29*rim.z);
+    float tail = smoothstep(-0.08,0.24,0.62*mass.z+0.58*fold.y+0.41*tufts.y+0.11*ice);
+    float plume = tail*(0.048 + 0.84*filaments);
+    float family = smoothstep(0.26,0.54,atlas.x + 0.52*mass.y);
+    float pattern = lerp(plume, cotton, family) + 0.18*min(plume,cotton);
+    float veil = max(0.109, 0.115 + 0.018*ice + 0.050*mass.z + 0.044*fold.z);
+    float amount = veil + pattern*(0.29 + 0.83*ice);
+    float alpha = lerp(amount,mean,smoothstep(0.058,0.36,pitch));
+    // Estimate which shoulder faces the light. The second channel shades
+    // the tufts without changing their alpha, star mask or yearly motion.
+    float3 sun = mul((float3x3)_RC_WorldToLayer, _RA_SunDir.xyz);
+    float3 tangent = sun-p*dot(p,sun);
+    float blocker = IceSample(coreUV+0.056*tangent.zxy,pitch*4.1).w;
+    float facing = saturate(0.5+1.85*(scales.w-blocker)+0.42*tufts.w);
+    return float2(saturate(alpha),lerp(facing,0.5,smoothstep(0.014,0.058,pitch)));
+}
+
+float2 CloudWeather(float3 p, float footprint, bool resolveIce = false)
+{
+    bool annual = _RC_Climate.w > 0.5;
+    float4 cyclone = 0;
+    float3 wind = 0;
+    UNITY_BRANCH if (annual) wind = EarthFlow(p, footprint, cyclone);
     // Bound only the backtrace of fast liquid parcels. A displaced chart
     // should not stretch a small cumulus cell over a whole forecast interval.
     // The physical wind, cyclone masks and high ice advection are unchanged.
     bool liquid = _RC_Climate.y < 0.5 && _RC_Jets <= 0;
     float3 chartWind = liquid ? wind * rsqrt(1 + dot(wind,wind) / 1764.0) : wind;
-    float2 weather;
-    if (_RC_Map.x > 0.5)
+    float2 weather = 0;
+    bool nativeChart = _RC_Map.x > 1.5;
+    bool iceChart = nativeChart && _RC_Climate.y > 0.5;
+    // Share a single procedural evaluation across imported, stock and
+    // chart-free Earth paths. Skip it altogether on the thin high deck.
+    UNITY_BRANCH if (!iceChart && (!annual || _RC_Map.x < 0.5))
+        weather = BaseWeather(annual ? normalize(p-chartWind*0.0018) : p, footprint);
+    if (!annual && !nativeChart) return weather;
+    float lod = log2(max(footprint * _RC_Map.y / (2 * RA_PI), 1.0));
+    float2 atlas = 0;
+    UNITY_BRANCH if (!annual) atlas = EarthChart(p, lod);
+    else if (_RC_Map.x > 0.5)
     {
         // Crossfade two offset advections; each resets at zero weight.
         // Integer cycles make the final frame continuous into the next year.
@@ -205,10 +309,23 @@ float2 CloudWeather(float3 p, float footprint)
         float3 stepDir = chartWind * lerp(43229.0, 64844.0, _RC_Climate.y) / 6371000.0;
         // Interpolate across adjacent quantised contour levels, keeping
         // the original chart in the blend even at the finest page pitch.
-        float lod = log2(max(footprint * _RC_Map.y / (2 * RA_PI), 1.6));
+        lod = max(lod, 0.67807);
         float2 a = EarthChart(normalize(p - stepDir * (t - 0.5)), lod);
         float2 b = EarthChart(normalize(p - stepDir * (frac(t + 0.5) - 0.5)), lod);
-        weather = lerp(b, a, 1 - abs(2 * t - 1));
+        atlas = lerp(b, a, 1 - abs(2 * t - 1));
+    }
+    if (iceChart) return IceWeather(p, footprint, atlas, wind, resolveIce);
+    if (!annual) return saturate(float2(atlas.x + (weather.x-0.5)*0.36,
+        weather.y + (atlas.x-0.5)*0.39));
+    if (_RC_Map.x > 0.5)
+    {
+        weather = atlas;
+        if (nativeChart)
+        {
+            // Convection is inferred from cloud depth and tropical heating,
+            // never from the separate ice deck.
+            weather.y = 0.04 + 0.24*weather.x - 0.10*abs(p.y);
+        }
         // Sample a short streamline in the same velocity field as the
         // forecast, including the changing tangent around an eyewall.
         // This runs at chart bake time, not at every volume march step.
@@ -222,7 +339,6 @@ float2 CloudWeather(float3 p, float footprint)
         weather.x = weather.x * _RC_Map.w + cells * 0.31;
         weather.y = saturate(weather.y * 2.25 + cells * 0.36);
     }
-    else weather = BaseWeather(normalize(p - chartWind * 0.0018), footprint);
     float belt = p.y - 0.06 - 0.13 * _RW_Season.y;
     float moisture = 1 - smoothstep(0.02, 0.22, abs(belt));
     weather += float2(0.11, 0.18) * moisture;
@@ -238,6 +354,8 @@ float2 CloudWeather(float3 p, float footprint)
 float CloudOpacity(float3 p, float footprint, bool detailed, float amount)
 {
     float threshold = 1.0 - _RC_Shell.z;
+    if (_RC_Map.x > 1.5 && _RC_Climate.y > 0.5)
+        return saturate(amount - threshold);
     float a = _RC_Map.x > 0.5
         ? smoothstep(threshold - 0.21, threshold + 0.44, amount)
         : smoothstep(threshold - 0.07, threshold + 0.32, amount);
@@ -262,7 +380,7 @@ float CloudOpacity(float3 p, float footprint, bool detailed, float amount)
 
 float CloudField(float3 p, float footprint, bool detailed)
 {
-    return CloudOpacity(p,footprint,detailed,CloudWeather(p,footprint).x);
+    return CloudOpacity(p,footprint,detailed,CloudWeather(p,footprint,detailed).x);
 }
 
 #endif

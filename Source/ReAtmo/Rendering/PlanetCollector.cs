@@ -74,6 +74,8 @@ namespace ReAtmo.Rendering
             pv.PatchSamples = pv.TrailSamples = null;
             if (pv.WashCount>0) System.Array.Clear(pv.SprayVelocity,0,pv.SprayVelocity.Length);
             pv.WakeCount=pv.JetCount=pv.WashCount=pv.JetHeatCount=0;
+            pv.AircraftShadowCount=0;
+            pv.AircraftShadowBounds=Vector4.zero;
             pv.Weather = pv.Surface = pv.WaterOrigin = pv.OceanOrigin = Vector4.zero;
             pv.Storm=null; pv.StormLayer=null; pv.RainMap=null;
             pv.AirOptics=pv.AirOpticsClimate=Vector4.zero;
@@ -104,6 +106,10 @@ namespace ReAtmo.Rendering
             pv.RestoreMenuDaylight = false;
             pv.TornadoOrigin = pv.TornadoMotion = Vector4.zero;
             pv.PlasmaCenter = Vector4.zero;
+            pv.Entry=null;
+            pv.PlasmaProfileCount=0;
+            pv.PlasmaPreview=false;
+            pv.PlasmaSkinK=pv.PlasmaArea=pv.PlasmaBluntness=pv.PlasmaActualHeat=0;
             pv.BowShock = pv.BowFlow = Vector4.zero;
             pv.BowSlope = 0;
             pv.FlightTrails?.Clear();
@@ -112,6 +118,11 @@ namespace ReAtmo.Rendering
             pv.Volumes.Clear();
             pv.SunOccluders.Clear();
             pv.CloudBuffer = pv.FadeVolumeProxies = false;
+            pv.ForegroundIce = null;
+            pv.ForegroundCloudMaterial = null;
+            pv.FlatShadows = pv.FlatDetail = false;
+            pv.InlandMask=null;
+            pv.InlandState=pv.InlandEast=pv.InlandNorth=Vector4.zero;
             pv.VolumeWeight = 1f;
             pv.ShadowLayer = null;
             pv.ShadowSettings = default(VolumeSettings);

@@ -3,6 +3,21 @@ using UnityEngine;
 
 namespace ReAtmo.RenderCore
 {
+    // Values shared by the live effect, the on-ground preview and offline tests.
+    // Heights and dimensions remain in the same units as the rest of PlanetView.
+    public sealed class EntryLook
+    {
+        public bool Enabled=true, Glow=true, Bow=true, Plasma=true, Fill=true, Sparks=true, Geometry=true, Wings=true;
+        public bool LongTrail=true, KeepStock=false;
+        public int Quality=1, Palette=0;
+        public float Threshold=680f, Heat=0.84f, Intensity=1f, Trail=90f, Near=1f;
+        public float Bulb=1.35f, Taper=1f, Width=1f, Spread=1f, Speed=1f, Breakup=0.4f;
+        public float SparkThresholdK=1250f;
+        public float FillLight=0.68f, SparkRate=1f, SparkSpeed=1f, Gap=1f, Curve=1f;
+        public float Rim=1f, Drift=1f, Wrap=1f, FarGlow=1f;
+        public EntryLook Copy() => (EntryLook)MemberwiseClone();
+    }
+
     public struct BlastView
     {
         public const int Capacity = 6;
@@ -48,6 +63,29 @@ namespace ReAtmo.RenderCore
 
         // Weather maps store coverage and convective development separately.
         public bool WeatherTypes, Cirrus, AnnualWeather, SurfaceClimate;
+        // Native RG atlases carry the low and ice decks together. Imported
+        // weather charts retain their coverage/development convention.
+        public bool NativeAtlas;
+        public double YearSeconds = EarthWeather.Year;
+        public double YearPhase(double time)
+        {
+            double phase = time % YearSeconds / YearSeconds;
+            return phase < 0 ? phase + 1 : phase;
+        }
+        public double ForecastTime(double time) => NativeAtlas ? YearPhase(time) * EarthWeather.Year : time;
+
+        public Matrix4x4 Drift(double time)
+        {
+            if (AnnualWeather) return Matrix4x4.identity;
+            if (!NativeAtlas) return WindField.Rotation(time, ShellRadiusM, WindSpeed);
+            if (!WindField.Enabled || WindSpeed == 0) return Matrix4x4.identity;
+            // Close the trajectory at the orbital seam. Round to a whole
+            // number of turns, keeping the wind close to its configured speed.
+            double turns = System.Math.Round(YearSeconds * WindSpeed / (2 * System.Math.PI * ShellRadiusM));
+            double phase = YearPhase(time);
+            double angle = turns * phase + 0.006 * System.Math.Sin(phase * 26 * System.Math.PI);
+            return Matrix4x4.Rotate(Quaternion.AngleAxis((float)(-360 * (angle % 1)), Vector3.up));
+        }
         public bool VolumeProxy;
         public float ShellRadiusM;
         public Texture SurfaceColor;
@@ -186,6 +224,9 @@ namespace ReAtmo.RenderCore
         public float TrailNearClipKm, TrailFarClipKm;
         public float VolumeWeight = 1f;
         public bool FadeVolumeProxies;
+        internal Material ForegroundCloudMaterial;
+        internal FlatCloudLayer ForegroundIce;
+        internal bool FlatShadows, FlatDetail;
         /// <summary>The volumetric layer whose shadow the atmosphere pass draws on the ground, if any.</summary>
         public VolumeCloudLayer ShadowLayer;
         public VolumeSettings ShadowSettings;
@@ -196,6 +237,13 @@ namespace ReAtmo.RenderCore
         // Height span, floor, highest basin and fog switch. Zero span denotes legacy maps.
         public Vector4 TerrainRelief;
         public const int WakeCapacity=12;
+        // Tapered capsules in camera-relative world kilometres. The last
+        // component of each endpoint is its radius in the same units.
+        public const int AircraftShadowCapacity=5;
+        public readonly Vector4[] AircraftShadowA=new Vector4[AircraftShadowCapacity];
+        public readonly Vector4[] AircraftShadowB=new Vector4[AircraftShadowCapacity];
+        public Vector4 AircraftShadowBounds;
+        public int AircraftShadowCount;
         public readonly Vector4[] WakeNodes=new Vector4[WakeCapacity];
         public readonly Vector4[] WakeMotion=new Vector4[WakeCapacity]; // span axis and age in seconds
         public Vector4 WakeBounds;
@@ -220,6 +268,8 @@ namespace ReAtmo.RenderCore
         public bool CloudLightning;
         public Vector4 CloudStroke; // unit vector in the body frame and optical power
         public Vector4 Weather, Surface, WaterOrigin, WaterAxis, WaterEast,Strike,SurfaceAnchor,SeaState,WaveOffset;
+        public Texture InlandMask;
+        public Vector4 InlandEast, InlandNorth, InlandState;
         // Body-space camera velocity (m/s). Used only for streak direction;
         // drop positions stay on the planet lattice through SurfaceAnchor.
         public Vector4 CamMotion, SurfaceFlow, Lens;
@@ -266,6 +316,12 @@ namespace ReAtmo.RenderCore
         // visible fall above that ground, but never above the source layer.
         public float PrecipitationCeilingKm => StormLayer == null ? 1.7f :
             Mathf.Clamp(SnowSurface.w + 0.32f, StormLayer.BottomKm, StormLayer.BottomKm + StormLayer.ThicknessKm);
+        public EntryLook Entry;
+        public bool PlasmaPreview;
+        public int PlasmaProfileCount, PlasmaSparkCount;
+        public float PlasmaLength;
+        public float PlasmaSkinK, PlasmaActualHeat, PlasmaArea, PlasmaBluntness;
+        public readonly Vector4[] PlasmaProfile=new Vector4[16];
         public Vector4 PlasmaCenter, PlasmaWind, PlasmaBounds;
         public Matrix4x4 PlasmaFrame;
         public int BlastCount;
@@ -295,7 +351,7 @@ namespace ReAtmo.RenderCore
                 float r = RadiusKm + Aurora.Top;
                 if (Medium != null && !Medium.IsVacuum) r = Mathf.Max(r, Medium.TopRadius);
                 for (int i = 0; i < Clouds.Count; i++) r = Mathf.Max(r, RadiusKm + Clouds[i].AltitudeKm);
-                for (int i = 0; i < Volumes.Count; i++) r = Mathf.Max(r, RadiusKm + Volumes[i].BottomKm + Volumes[i].ThicknessKm);
+                for (int i = 0; i < Volumes.Count; i++) r = Mathf.Max(r, RadiusKm + Volumes[i].BottomKm + Volumes[i].ThicknessKm + VolumeCloudPass.CrownKm(Volumes,Volumes[i]));
                 return r;
             }
         }

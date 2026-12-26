@@ -16,10 +16,10 @@ Shader "ReAtmo/Environment/FlightTrails"
             #include "../Include/AtmosphereCommon.hlsl"
             #include "../Include/PlanetRay.hlsl"
 
-            #define TRAIL_CAPACITY 96
+            #define TRAIL_CAPACITY 128
             float4 _RT_Start[TRAIL_CAPACITY], _RT_End[TRAIL_CAPACITY], _RT_Look[TRAIL_CAPACITY];
             float4 _RT_Params, _RT_Clip;
-            float3 _RT_Light;
+            float3 _RT_Light, _RT_WingNormal;
             float4x4 _RT_View, _RT_Projection;
             float _RT_Time;
             sampler2D _RV_Buffer0, _RV_Buffer1;
@@ -60,7 +60,12 @@ Shader "ReAtmo/Environment/FlightTrails"
                 float2 corner = float2((v == 1 || v == 2 || v == 4), (v == 2 || v == 4 || v == 5));
                 float4 a = _RT_Start[o.span], b = _RT_End[o.span];
                 float3 av = mul((float3x3)_RT_View, a.xyz), bv = mul((float3x3)_RT_View, b.xyz);
-                float radius = max(a.w, b.w) * 1.6;
+                float radius = max(a.w, b.w);
+                // Give a distant vortex enough screen support to integrate a
+                // subpixel filament. The fragment pass conserves its line energy.
+                if (_RT_Look[o.span].y > 0.5)
+                    radius = max(radius, max(length(a.xyz),length(b.xyz))*_RA_March.z*0.88);
+                radius *= 1.6;
                 float2 lower = -1;
                 float2 upper = 1;
                 if (-min(av.z,bv.z) + radius <= _RT_Clip.x ||
@@ -94,7 +99,11 @@ Shader "ReAtmo/Environment/FlightTrails"
                 float fraction = saturate((along * spanDot - dot(a.xyz,axis)) / max(perpendicularSq, 1e-9));
                 float3 nearest = a.xyz + axis * fraction;
                 float axial = dot(nearest,ray);
+                bool liquid = style.y > 1.5;
+                bool sheet = style.y > 2.5;
+                float pixelRadius = style.y > 0.5 ? max(0,axial)*_RA_March.z*0.88 : 0;
                 float radius = max(a.w,b.w);
+                radius = max(radius,pixelRadius);
                 float3 radial = nearest - ray * max(0,axial);
                 if (dot(radial,radial) > radius * radius * 2.56) discard;
 
@@ -138,14 +147,37 @@ Shader "ReAtmo/Environment/FlightTrails"
                     float3 p = ray * distance;
                     float axialFraction = dot(p - a.xyz,axis) / axisSq;
                     float u = saturate(axialFraction);
-                    float width = lerp(a.w,b.w,u);
-                    float3 offset = (p - a.xyz - axis * axialFraction) / max(width,0.0001);
-                    float beyond = abs(axialFraction-u) * sqrt(axisSq) / max(width,0.0001);
-                    float bend = sin(dot(p,float3(21.8,36.3,26.8)) + style.w + 0.28 * _RT_Time);
-                    float curl = sin(dot(offset,float3(3.1,2.7,5.6)) + bend);
-                    float shape = dot(offset,offset) + 3.1*beyond*beyond + 0.26*curl;
+                    float core = lerp(a.w,b.w,u);
+                    float width = max(core,pixelRadius);
+                    float invWidth = rcp(max(width,liquid ? 0.00002 : 0.0001));
+                    float3 offset = (p - a.xyz - axis * axialFraction) * invWidth;
+                    float beyond = abs(axialFraction-u) * sqrt(axisSq) * invWidth;
+                    float shape;
+                    if (sheet)
+                    {
+                        // Flatten the cloud above the wing. Vary the curl in
+                        // aircraft space so it stays attached as the camera pans.
+                        float normal = dot(offset,_RT_WingNormal);
+                        float lateral = dot(offset,cross(axis*rsqrt(axisSq),_RT_WingNormal));
+                        float eddy = sin(u*13 + 3.7*lateral + style.w - _RT_Time*6.2831853);
+                        normal -= 0.08*eddy;
+                        shape = dot(offset,offset) + 3.1*normal*normal + 2.5*beyond*beyond
+                              + 0.12*sin(8*lateral-2*eddy+style.w)*smoothstep(0,0.6,u);
+                    }
+                    else if (liquid)
+                    {
+                        // A smooth dense centre spreads into a faint halo.
+                        // Sharp end caps prevent beads where two spans meet.
+                        shape = dot(offset,offset) + 20*beyond*beyond;
+                    }
+                    else
+                    {
+                        float bend = sin(dot(p,float3(21.8,36.3,26.8)) + style.w + 0.28 * _RT_Time);
+                        float curl = sin(dot(offset,float3(3.1,2.7,5.6)) + bend);
+                        shape = dot(offset,offset) + 3.1*beyond*beyond + 0.26*curl;
+                    }
                     float density = exp(-2.1 * max(0,shape)) * (1 - smoothstep(1.1,2.4,shape));
-                    float raw = density * style.x * dt / max(width,0.0001);
+                    float raw = density * style.x * dt * invWidth * (style.y > 0.5 ? saturate(core*invWidth) : 1);
                     tau += raw;
                     occluded += raw * smoothstep(cloudT - width,cloudT + width,distance);
                 }
@@ -160,8 +192,8 @@ Shader "ReAtmo/Environment/FlightTrails"
                 float budget = 0.49 + 0.51 * exp(-0.31 * tau);
                 float3 sun = _RA_Sun.rgb * (forward * daylight * budget);
                 float3 air = float3(0.08,0.12,0.19) * daylight + _RA_Reflected.rgb * 0.3;
-                float3 tint = lerp(float3(0.78,0.73,0.68),float3(0.94,0.97,1.0),style.y);
-                float hot = (1 - style.y) * exp(-2.3 * style.z) * 0.12;
+                float3 tint = lerp(float3(0.78,0.73,0.68),float3(0.94,0.97,1.0),saturate(style.y));
+                float hot = (1 - saturate(style.y)) * exp(-2.3 * style.z) * 0.12;
                 float3 lit = (sun * 0.9 + air) * tint + hot * float3(1.0,0.36,0.12);
                 if (_RA_Flags.z > 0) lit = sqrt(max(0,lit));
                 float alpha = coverage * visible;

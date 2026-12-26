@@ -96,18 +96,24 @@ namespace ReAtmo
                 var ports=engine.thrustTransforms;
                 var weights=engine.thrustTransformMultipliers;
                 byte fuel = 0;
+                bool combustion = false;
                 PlumeFuel plume = PlumeFuel.Liquid;
                 if (engine.propellants != null)
                     foreach (var propellant in engine.propellants)
                     {
-                        if (propellant.name == "IntakeAir") fuel = 2;
-                        else if (fuel == 0 && propellant.name == "SolidFuel") fuel = 1;
+                        if (propellant.name == "IntakeAir" || propellant.name == "IntakeAtm" ||
+                            propellant.name == "IntakeAtmosphere") { fuel = 2; continue; }
+                        if (propellant.name != "ElectricCharge" && propellant.name != "IntakeLqd" &&
+                            propellant.name != "Oxidizer" && propellant.name != "StoredCharge") combustion = true;
+                        if (fuel == 0 && propellant.name == "SolidFuel") fuel = 1;
                         else if (propellant.name == "LqdHydrogen") plume = PlumeFuel.Hydrogen;
                         else if (propellant.name == "LqdMethane") plume = PlumeFuel.Methane;
                         else if (propellant.name == "XenonGas") plume = PlumeFuel.Ion;
                     }
                 if (fuel == 1) plume = PlumeFuel.Solid;
                 if (fuel == 2) plume = PlumeFuel.Jet;
+                // Electric fans can consume intake air without emitting water.
+                if (fuel == 2 && !combustion) fuel = 0;
                 bool needsTrailKey = fuel != 0;
                 int trailKey = 0;
                 for(int i=0;i<ports.Count;i++)

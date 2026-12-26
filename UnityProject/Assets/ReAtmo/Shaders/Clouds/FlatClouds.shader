@@ -24,8 +24,37 @@ Shader "ReAtmo/Clouds/Flat"
             #include "../Include/CloudLightning.hlsl"
 
             float _RC_Weight;
+            float _RC_Foreground;
             float _RC_WeatherSize;
             sampler2D _RC_WeatherCache;
+
+            // At the mean ice altitude a zero-thickness shell loses one
+            // hemisphere to a root at t=0. Use the first visible interval
+            // of a finite shell for both the image and the sun mask.
+            bool VisibleShell(float3 o,float3 d,float ro,float rc,float limit,out float tc,out float path)
+            {
+                float a,b;
+                path=1; tc=0;
+                if (_RC_Map.x<1.5 || _RC_Climate.y<0.5)
+                {
+                    if (!RaySphere(o,d,rc,a,b)) return false;
+                    tc=ro<rc ? b:a;
+                    return tc>0 && tc<limit;
+                }
+                float halfDepth=0.5*_RC_Shell.y;
+                if (!RaySphere(o,d,rc+halfDepth,a,b)) return false;
+                float start=max(0,a), end=min(b,limit);
+                float nearInner,farInner;
+                if (RaySphere(o,d,rc-halfDepth,nearInner,farInner) && farInner>0)
+                {
+                    if (nearInner>0) end=min(end,nearInner);
+                    else start=max(start,farInner);
+                }
+                if (end<=start) return false;
+                tc=0.5*(start+end);
+                path=saturate((end-start)*max(0.2,abs(dot(normalize(o+d*tc),d)))/max(_RC_Shell.y,0.001));
+                return true;
+            }
 
             float2 ShellWeather(float3 n, float footprint)
             {
@@ -100,18 +129,18 @@ Shader "ReAtmo/Clouds/Flat"
                 float alpha = 0.0;
                 float3 color = 0.0;
 
-                float c0, c1;
-                if (RaySphere(ray.origin, ray.dir, rc, c0, c1))
+                float tc, path;
+                if (VisibleShell(ray.origin,ray.dir,ray.originRadius,rc,ray.surfaceT,tc,path))
                 {
                     bool below = ray.originRadius < rc;
-                    float tc = below ? c1 : c0;
                     if (tc > 0.0 && tc < ray.surfaceT)
                     {
                         float3 n = normalize(ray.origin + ray.dir * tc);
                         float cosView = abs(dot(n, ray.dir));
                         float footprint = tc * _RA_March.z / (rc * max(cosView, 0.08));
                         float3 dir = mul(toLayer,n);
-                        float2 weather = FlatWeather(dir,footprint);
+                        float2 weather = FlatWeather(dir,footprint,true);
+                        bool highIce = _RC_Map.x > 1.5 && _RC_Climate.y > 0.5;
                         float detailRelief;
                         float a = FlatOpacity(dir,footprint,weather,detailRelief);
 
@@ -124,7 +153,11 @@ Shader "ReAtmo/Clouds/Flat"
                             float3 tangent = sunDir - n * muSun;
                             float tl = length(tangent);
                             float relief = 1.0;
-                            if (tl > 1e-3 && muSun > -0.15)
+                            if (highIce)
+                            {
+                                relief = lerp(0.41, 1.69, weather.y);
+                            }
+                            else if (tl > 1e-3 && muSun > -0.15)
                             {
                                 if (_RC_Climate.x>0)
                                 {
@@ -151,17 +184,27 @@ Shader "ReAtmo/Clouds/Flat"
                             float wrap = saturate((muSun + 0.3) / 1.3);
                             float3 direct = sunLight * wrap * relief;
 
-                            direct *= 1 + detailRelief * (below ? 0.22 : 0.68);
+                            float topView = highIce ? smoothstep(-0.5,0.5,(ray.originRadius-rc)/_RC_Shell.y) : (below ? 0 : 1);
+                            direct *= 1 + detailRelief * lerp(0.22,0.68,topView);
 
                             // From underneath, thick cloud lets little sunlight through; from above it is bright.
-                            float through = exp(-a * 2.2) * 0.9 + 0.1;
+                            // Thin native ice transmits sunlight according to optical
+                            // depth. A bright crest is still mostly transparent.
+                            float optical = highIce ? a * _RC_Shell.w : a;
+                            float through = exp(-optical * (highIce ? 1.16 : 2.2)) * 0.9 + 0.1;
                             float slant = rcp(max(0.18, cosView));
                             float core = 1.0 - exp(-2.8*a*slant);
                             float forward = pow(saturate(dot(ray.dir, sunDir)), 12.0);
                             float silver = forward * (exp(-1.3*a*slant) - exp(-5.2*a*slant));
-                            direct *= below ? through : lerp(0.54, 0.92, core);
+                            direct *= lerp(through,lerp(0.54, 0.92, core),topView);
                             direct += sunLight * silver * 0.27;
-                            alpha = SlantAlpha(a, cosView) * FlatLimb(rc,tc,cosView,ray.originRadius);
+                            float limb = highIce ? path : FlatLimb(rc,tc,cosView,ray.originRadius);
+                            alpha = SlantAlpha(a, cosView) * limb;
+                            // Limb haze follows the eye through the ice shell.
+                            // Pass order changes at the base and the far proxy
+                            // can take over at altitude without changing opacity.
+                            if (highIce)
+                                alpha *= lerp(1.0,lerp(0.23,0.98,smoothstep(0.015,0.29,cosView)),topView);
                             bool corona = _RA_SunDir.w > 0 && _RC_Climate.x > 0 && _RC_Climate.y < 0.5 && _RC_Jets < 0.5;
                             bool sunCorona = corona && dot(ray.dir, sunDir) > 0.99;
                             float thin = saturate(1 - alpha / max(_RC_Weight, 1e-4));
@@ -221,7 +264,7 @@ Shader "ReAtmo/Clouds/Flat"
                 }
 
                 float shadow = 1.0;
-                if (ray.hasSurface && _RC_Shape.w > 0.0 && alpha < 0.995)
+                if (ray.hasSurface && _RC_Shape.w > 0.0 && alpha < 0.995 && _RC_Foreground<0.5)
                 {
                     float3 s = ray.origin + ray.dir * ray.surfaceT;
                     float rs = length(s);
@@ -246,7 +289,7 @@ Shader "ReAtmo/Clouds/Flat"
                                 tau = lerp(tau,SunColumn(s,sunDir,rc+0.17*dh,penumbra,0.67),0.39*split);
                             opacity = 1-exp(-tau*(_RC_Climate.y>0 ? 0.55 : 2.55)/max(0.16,muSurf));
                         }
-                        else opacity = CloudField(mul(toLayer, q), footprint, true);
+                        else opacity = ShellField(mul(toLayer, q), footprint, true);
                         shadow = 1.0 - _RC_Weight * _RC_Shape.w * opacity * _RC_Shell.w * smoothstep(0.02, 0.2, muSurf);
                     }
                 }
@@ -295,10 +338,9 @@ Shader "ReAtmo/Clouds/Flat"
 
                 float rc = _RC_Shell.x;
                 float through = 1.0;
-                float c0, c1;
-                if (RaySphere(o, dir, rc, c0, c1))
+                float tc,path;
+                if (VisibleShell(o,dir,ro,rc,_RS_RangeKm>0 ? _RS_RangeKm : 1e20,tc,path))
                 {
-                    float tc = ro < rc ? c1 : c0;
                     float g0, g1;
                     bool ground = RaySphere(o, dir, rg, g0, g1) && g0 > 0.0;
                     if (tc > 0.0 && (!ground || tc < g0) && (_RS_RangeKm <= 0 || tc < _RS_RangeKm))
@@ -307,8 +349,10 @@ Shader "ReAtmo/Clouds/Flat"
                         float cosView = abs(dot(n, dir));
                         // Judge the cloud at the scale of the star's disc, not of a screen pixel.
                         float footprint = tc * max(_RS_Dir.w, _RA_March.z) / (rc * max(cosView, 0.08));
-                        float a = ShellField(mul((float3x3)_RC_WorldToLayer, n), footprint, true);
-                        through = 1.0 - SlantAlpha(a, cosView);
+                        float3 iceDir = mul((float3x3)_RC_WorldToLayer, n);
+                        float a = _RC_Map.x > 1.5 && _RC_Climate.y > 0.5
+                            ? CloudField(iceDir, footprint, true) : ShellField(iceDir, footprint, true);
+                        through = 1.0 - path*SlantAlpha(a, cosView);
                     }
                 }
                 return float4(through, through, through, 1.0);

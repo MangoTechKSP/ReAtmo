@@ -3,6 +3,54 @@ Shader "ReAtmo/Atmosphere/EntryPlasma"
 {
     SubShader
     {
+        CGINCLUDE
+        // x is measured skin K, y its display range, z the independent
+        // gas heating proxy, w selects natural emission over an artistic look.
+        float4 _RP_Thermal;
+
+        // Display-referred incandescent colours, not a spectral gas model.
+        float3 HotTint(float t)
+        {
+            t=saturate(t);
+            float amber=smoothstep(0.04,0.72,t);
+            float white=smoothstep(0.44,1.0,t);
+            return float3(1,0.035+0.60*amber+0.29*white,0.006+0.09*amber+0.69*white);
+        }
+        float EntryRadiance()
+        {
+            return (0.40+0.60*_RP_Thermal.z)*(0.78+0.63*_RP_Thermal.y);
+        }
+        float3 ShockTint(float cooling)
+        {
+            return HotTint((0.81*_RP_Thermal.z+0.19*_RP_Thermal.y)*cooling);
+        }
+
+        // Age measures distance in flow-scaled projected hull radii.
+        // Light can cool away without collapsing the trail into a point.
+        float EntryAgeScale(float4 air, float4 motion)
+        {
+            return rcp(max(1e-5,air.x*motion.z*(0.82+0.45*air.z+0.12*air.y)));
+        }
+        float EntryMixSpan(float4 e)
+        {
+            return 0.92+1.38*e.x+1.22*e.y;
+        }
+        float EntryRadius(float age, float4 e, float4 air)
+        {
+            float run=age/EntryMixSpan(e);
+            // Detached flow retains the shoulder section for several radii.
+            // Delay mixing, then broaden its envelope gently as it cools.
+            float delay=0.65+0.38*e.y;
+            float drift=max(0,run-delay);
+            float spread=drift*drift/(10+drift*drift);
+            float shoulder=(0.033+0.038*air.z+0.018*air.y)*(1-exp(-0.94*age));
+            // Width scales only positive growth. Never multiply the launch
+            // radius by a value below one, even with narrow saved looks.
+            float growth=e.w*(0.21+0.20*e.z)*spread;
+            return min(1.74,1.02+shoulder+growth);
+        }
+        ENDCG
+
         Pass
         {
             Cull Off
@@ -22,6 +70,7 @@ Shader "ReAtmo/Atmosphere/EntryPlasma"
 
             float4 _RP_Centre, _RP_Wind, _RP_Radii, _RP_Time, _RP_Flow;
             float4x4 _RP_Frame;
+            float4 _RP_Shape, _RP_Envelope, _RP_Motion, _RP_Layers, _RP_Air, _RP_Tone;
 
             bool HitEllipsoid(float3 origin, float3 ray, float radius, out float2 range)
             {
@@ -44,12 +93,12 @@ Shader "ReAtmo/Atmosphere/EntryPlasma"
                     float3 n = normalize(p);
                     float upstream = dot(n,flow);
                     float nose = smoothstep(-0.40,0.83,upstream);
-                    float bands = 0.85 + 0.15*Perlin3(p*float3(7.6,4.5,7.6) + flow * (clock*3.8));
+                    float bands = 0.85 + 0.15*Perlin3(p*float3(7.6,4.5,7.6) + flow * (clock*3.8*_RP_Shape.w));
                     float decay = smoothstep(-0.83,-0.18,upstream);
                     float core = exp(-abs(length(p)-radius+0.048) * 24.0);
-                    float3 tint = lerp(float3(1,0.103,0.30),float3(1,0.80,0.86),nose*core*_RP_Centre.w);
+                    float3 tint = lerp(ShockTint(0.60),ShockTint(1.13),nose*core);
                     float radiated = (lengthRay/3.0) * length(ray) * bands * decay * (0.12 + 1.7*nose*nose) * (0.40+0.60*core);
-                    radiated *= _RP_Centre.w * lerp(1.0, 0.74, smoothstep(0.004,0.026,projected));
+                    radiated *= _RP_Centre.w * EntryRadiance() * lerp(1.0, 0.74, smoothstep(0.004,0.026,projected));
                     emission += tint * radiated;
                     tau += radiated * 0.31;
                 }
@@ -77,14 +126,15 @@ Shader "ReAtmo/Atmosphere/EntryPlasma"
                 float clock = _RP_Time.x;
                 // The shocked air sits outside the obstacle. Hot emission has
                 // a finite inner gap and a broader, cooler secondary layer.
-                float standOff = lerp(0.26,0.14,smoothstep(5,24,_RP_Wind.w));
+                float standOff = lerp(0.26,0.14,smoothstep(5,24,_RP_Wind.w)) *
+                    _RP_Shape.x*(0.82+0.35*_RP_Air.y);
                 float3 localOrigin = mul((float3x3)_RP_Frame,origin)*inverse - localFlow*standOff*0.37;
                 float outerRadius = 1.0 + standOff + 0.13;
                 float innerRadius = 1.0 + standOff*0.45;
                 float2 shell, clear;
                 float3 emission = 0;
                 float tau = 0;
-                UNITY_BRANCH if (HitEllipsoid(localOrigin,localDirection,outerRadius,shell))
+                UNITY_BRANCH if (_RP_Layers.x>0 && HitEllipsoid(localOrigin,localDirection,outerRadius,shell))
                 {
                     shell = float2(max(shell.x,sceneStart), min(shell.y,sceneLimit));
                     if (HitEllipsoid(localOrigin,localDirection,innerRadius,clear))
@@ -96,6 +146,11 @@ Shader "ReAtmo/Atmosphere/EntryPlasma"
                     }
                     else Sheath(shell,localOrigin,localDirection,localFlow,outerRadius,_RA_March.z,clock,emission,tau);
                 }
+
+                // Approximate only the diffuse inner layer by an ellipsoid.
+                // The sharp leading surfaces are fitted in the contour pass.
+                emission *= _RP_Layers.x * (0.82-0.37*_RP_Air.w);
+                tau *= _RP_Layers.x * (0.82-0.37*_RP_Air.w);
 
                 // In unit-hull space the wind-parallel tangents touch a unit
                 // circle. Projecting here preserves the full oblique ellipse,
@@ -118,7 +173,7 @@ Shader "ReAtmo/Atmosphere/EntryPlasma"
                     stop = min(stop,max(caps.x,caps.y));
                 }
                 else if (axialO < -0.32 || axialO > endCap) stop = 0;
-                float wall = 2.72;
+                float wall = 3.12;
                 float slope2 = dot(radialD,radialD);
                 if (slope2 > 1e-9)
                 {
@@ -131,54 +186,98 @@ Shader "ReAtmo/Atmosphere/EntryPlasma"
                 }
                 else if (dot(radialO,radialO) > wall*wall) stop = 0;
 
-                // Estimate the full column before encoding portions into the
-                // gamma target. Otherwise two half columns add up brighter
-                // than the same wake seen by one camera at the split.
-                float share = 1;
-                if (stop > start && (sceneStart > start || cameraEnd < stop))
-                    share = clamp((min(stop,cameraEnd)-max(start,sceneStart))/(stop-start),0.02,1);
-                start = max(start,sceneStart);
-                stop = min(stop,sceneLimit);
-                UNITY_BRANCH if (stop > start)
+                float ageScale=EntryAgeScale(_RP_Air,_RP_Motion);
+                float perChord=length(localFlow*halfSize)*ageScale;
+                float span=EntryMixSpan(_RP_Envelope);
+                // Bound the integration window by the largest possible
+                // section, including downstream diffusion for grazing rays.
+                UNITY_BRANCH if (stop>start && slope2>1e-9)
+                {
+                    float approach=-dot(radialO,radialD)/slope2;
+                    float last=max(0,axialO+axialD*(axialD>0 ? stop:start))*perChord;
+                    float limit=min(wall,1.79*EntryRadius(last,_RP_Envelope,_RP_Air));
+                    float3 perp=radialO+approach*radialD;
+                    float reach=sqrt(max(0,limit*limit-dot(perp,perp))/slope2);
+                    start=max(start,approach-reach);
+                    stop=min(stop,approach+reach);
+                }
+                float share=1;
+                if(stop>start && (sceneStart>start || cameraEnd<stop))
+                    share=clamp((min(stop,cameraEnd)-max(start,sceneStart))/(stop-start),0.02,1);
+                start=max(start,sceneStart);
+                stop=min(stop,sceneLimit);
+                UNITY_BRANCH if (_RP_Layers.y>0 && stop>start)
                 {
                     float farWake=saturate((axialO+0.5*(start+stop)*axialD)/endCap);
-                    int samples = (int)lerp(lerp(11,18,saturate(_RP_Time.y)),8,smoothstep(0.18,0.84,farWake));
-                    float dt = (stop-start)/samples;
-                    float weight = dt*length(float2(sqrt(slope2),2.5*axialD/endCap));
-                    UNITY_LOOP for (int j=0; j<samples; j++)
+                    int samples=(int)lerp(lerp(12,19,saturate(_RP_Time.y)),10,smoothstep(0.18,0.84,farWake));
+                    float dt=(stop-start)/samples;
+                    float projectedStep=dt*length(float2(sqrt(slope2),2.5*axialD/endCap));
+                    float tick=clock*_RP_Motion.x;
+                    float3 fresh=ShockTint(0.90);
+                    float3 mixed=lerp(_RP_Tone.rgb,ShockTint(0.58),_RP_Thermal.w);
+                    float3 spent=lerp(0.58*_RP_Tone.rgb,ShockTint(0.27),_RP_Thermal.w);
+                    float3 across=cross(localFlow,abs(localFlow.x)<0.90 ? float3(1,0,0) : float3(0,1,0));
+                    across=normalize(across);
+                    float3 lift=cross(localFlow,across);
+                    UNITY_LOOP for (int j=0;j<samples;j++)
                     {
-                        float t = start+(j+0.5)*dt;
-                        float back = axialO + axialD*t;
-                        float life = saturate(back/endCap);
-                        float3 radial = radialO + radialD*t;
-                        float r = length(radial);
-                        float spread = 1-exp(-10*life);
-                        float band = 1.075 + 0.69*spread;
-                        float softness = 0.16 + 0.27*spread + 0.29*life;
-                        float edge = (r-band)/softness;
-                        if (abs(edge) > 3.2 || r >= wall) continue;
+                        float t=start+(j+0.5)*dt;
+                        float back=axialO+axialD*t;
+                        float life=saturate(back/endCap);
+                        float age=max(0,back)*perChord;
+                        float run=age/span;
+                        float mixRate=run*run/(1+run*run);
+                        float radius=EntryRadius(age,_RP_Envelope,_RP_Air);
+                        float3 radial=radialO+radialD*t;
+                        float r0=length(radial);
+                        if (r0>=min(1.79*radius,wall)) continue;
 
-                        // Advect hull-relative strands through the expanding
-                        // annulus. Keep the core clear near the silhouette.
-                        float3 grain = radial*(5.3/band) + localFlow*(clock*2.5-life*10.0);
-                        float curl = Perlin3(grain)*(1-0.72*life);
-                        float braid = sin(dot(grain,float3(1.7,2.6,1.2)) + curl*2.4);
-                        float strand = saturate(0.72 + 0.62*curl + 0.13*braid);
-                        edge -= curl*(0.42+0.78*spread);
-                        float plume = exp(-edge*edge) * strand;
-                        plume *= smoothstep(0.89-0.75*spread,1.07-0.55*spread,r)*(1-smoothstep(2.10,wall,r));
-                        plume *= smoothstep(-0.32,0.48,back)*exp(-2.10*life)*(1-smoothstep(0.54,1.0,life));
-                        float light = _RP_Centre.w * plume * weight * 0.27;
-                        emission += light*lerp(float3(1,0.24,0.37),float3(0.68,0.044,0.24),saturate(life*2));
-                        tau += light*0.31;
+                        // Carry texture downstream with a smooth shear. Long
+                        // wavelengths move all the strands together, while
+                        // fine scales exchange energy across the envelope.
+                        float advance=log2(1+age)*2.33;
+                        float bend=advance-tick*1.3;
+                        float wobble=_RP_Motion.y*mixRate;
+                        float3 shift=(across*sin(0.86*bend)+lift*sin(1.22*bend+1.7))*(wobble*0.22);
+                        float3 parcel=radial/radius-shift;
+                        float3 grain=parcel*3.6-localFlow*(advance-tick*2.8);
+                        float swirl=Perlin3(grain);
+                        float thread=sin(dot(grain,float3(2.12,1.73,2.41))+swirl*2.1);
+                        float variation=_RP_Motion.y*(swirl+0.23*thread);
+                        float r=length(parcel);
+                        float pixel=t*_RA_March.z/max(_RP_Air.x*radius,1e-6);
+                        // Keep the emitting band at the expanding shell.
+                        // Do not pull it back towards the flow axis.
+                        float band=1.0;
+                        float softness=0.16+0.085*(1-exp(-age*0.95))+0.15*mixRate;
+                        float filtered=sqrt(softness*softness+0.36*pixel*pixel);
+                        float edge=(r-band-0.40*variation)/filtered;
+                        float strand=saturate(0.60+2.7*variation);
+                        float rimDensity=exp(-edge*edge)*strand*(softness/filtered)*(1-0.29*mixRate);
+                        float interior=(0.18+0.12*mixRate)*(1-exp(-age*0.79))*
+                            exp(-1.45*r*r)*_RP_Layers.z*(0.90+0.42*variation);
+                        float profile=(rimDensity+interior)*(1-smoothstep(1.48,1.79,r0/radius));
+                        // Conserve a soft outline while the hot strands lose
+                        // contrast and the spreading wake dilutes.
+                        float cooling=rsqrt(1+age*0.26)*exp(-1.65*life)/max(1,radius);
+                        float farLight=lerp(1.0,_RP_Motion.w,mixRate);
+                        float weight=projectedStep/max(0.10,radius);
+                        float light=0.111*_RP_Centre.w*profile*weight*farLight*cooling;
+                        light*=smoothstep(-0.32,0.47,back)*(1-smoothstep(0.54,1.0,life));
+                        float tint=saturate(0.07+0.76*mixRate+0.05*age/(1+age)+0.28*variation);
+                        float3 gas=lerp(fresh,lerp(mixed,spent,life),tint);
+                        emission+=light*gas*EntryRadiance();
+                        tau+=light*0.33;
                     }
                 }
-                if (tau < 0.001) discard;
+                tau*=_RP_Layers.w;
+                emission*=_RP_Layers.w;
+                if (tau < 0.000025) discard;
                 emission /= share;
                 float3 color = _RA_Flags.w > 0.5 ? emission*1.6 : 1-exp(-emission*1.10);
                 // Keep gamma encoding from turning the last faint samples
                 // into a visible cutoff on the edge of the wake envelope.
-                float edgeFade = smoothstep(0.001,0.041,tau/share);
+                float edgeFade = smoothstep(0.000025,0.0006,tau/share);
                 return float4(LinearToTarget(color)*(edgeFade*share),min(0.58,1.0-exp(-tau))*edgeFade);
             }
             ENDCG
@@ -307,6 +406,182 @@ Shader "ReAtmo/Atmosphere/EntryPlasma"
                 float2 sampleUV = (SceneCopyUV(i) + shift - _RB_Crop.xy) * _RB_Crop.zw;
                 float3 scene = tex2Dlod(_RB_Scene, float4(saturate(sampleUV), 0, 0)).rgb;
                 return float4(scene, visibility);
+            }
+            ENDCG
+        }
+        // Projected contour elements. All fragments stay relative to this
+        // camera and use the same near/far ownership as the volume pass.
+        Pass
+        {
+            Name "EntryRim"
+            Cull Off ZWrite Off ZTest Always
+            Blend One One
+            ColorMask RGB
+            CGPROGRAM
+            #pragma target 3.5
+            #pragma vertex RimVertex
+            #pragma fragment RimPixel
+            #include "UnityCG.cginc"
+            #include "../Include/Fullscreen.hlsl"
+
+            UNITY_DECLARE_DEPTH_TEXTURE(_CameraDepthTexture);
+            float4 _RP_Outline[16], _RP_Centre, _RP_Wind, _RP_Time, _RP_Edge;
+            float4 _RP_Shape, _RP_Envelope, _RP_Motion, _RP_Layers, _RP_Air, _RP_Tone;
+            float _RP_Unit;
+
+            struct EmberVertex
+            {
+                float4 pos : SV_POSITION;
+                float4 uv : TEXCOORD0;
+                float4 color : TEXCOORD1;
+                float3 shape : TEXCOORD2;
+            };
+
+            float Seed(float seed)
+            {
+                float x=frac(seed*0.1099);
+                return frac(x*(x+17.71)*(x+5.47));
+            }
+
+            float3 Front(float3 rim, float u)
+            {
+                float3 axis=_RP_Wind.xyz;
+                float3 spread=rim-axis*dot(rim,axis);
+                float gap=_RP_Shape.x*_RP_Air.x*(0.078+0.11*_RP_Air.y);
+                float curve=pow(u,1+1.3*_RP_Shape.y);
+                float front=lerp(_RP_Edge.z,dot(rim,axis),curve)+gap*(1-0.64*u*u);
+                return spread*(u*(1.0+0.036*_RP_Shape.x))+axis*front;
+            }
+
+            float3 Shoulder(float3 rim, float offsetKm, float age)
+            {
+                float3 axis=_RP_Wind.xyz;
+                float3 contact=Front(rim,1);
+                float lead=dot(contact,axis);
+                float3 edge=contact-lead*axis;
+                float radius=EntryRadius(age,_RP_Envelope,_RP_Air);
+                return axis*(lead-offsetKm)+edge*(radius/1.02);
+            }
+
+            EmberVertex RimVertex(uint id:SV_VertexID)
+            {
+                uint itemId=id/6, v=id%6;
+                uint j=itemId%16;
+                float4 rim=_RP_Outline[j], next=_RP_Outline[(j+1)%16];
+                float3 wind=_RP_Wind.xyz;
+                float3 normal=rim.xyz-dot(rim.xyz,wind)*wind;
+                float scale=_RP_Air.x;
+                float3 radial=normal*rsqrt(max(dot(normal,normal),1e-12));
+                float tick=_RP_Time.x;
+                float heat=_RP_Centre.w;
+                float flicker=0.82+0.18*sin(tick*_RP_Shape.w*5.4+float(j)*3.53);
+                float3 a,b;
+                float3 shade=ShockTint(0.78);
+                float width=scale*0.046;
+                float strength=0;
+                if (itemId<64)
+                {
+                    // Four sections from the detached nose to each shoulder.
+                    float t=float(itemId/16)*0.25;
+                    a=Front(rim.xyz,t);
+                    b=Front(rim.xyz,t+0.25);
+                    strength=(0.042+0.11*t)*_RP_Edge.x*flicker;
+                    width*=1.35+t;
+                    shade=lerp(ShockTint(1.12),shade,t);
+                }
+                else if (itemId<80)
+                {
+                    a=Front(rim.xyz,1);
+                    b=Front(next.xyz,1);
+                    strength=_RP_Layers.x*(0.30+0.26*rim.w)*flicker;
+                    shade=lerp(shade,ShockTint(1.03),heat);
+                }
+                else if (itemId<208)
+                {
+                    // Join each contour point to its own curved streamline.
+                    // Interpolate end widths and energy across segment joins.
+                    float along0=float((itemId-80)/16)/8;
+                    float along1=along0+0.125;
+                    float sampleU=(v==1 || v==2 || v==4) ? along1 : along0;
+                    float rate=EntryAgeScale(_RP_Air,_RP_Motion);
+                    float fibre=Seed(float(j)+3);
+                    float arc=min((2.2+4.8*fibre)*EntryMixSpan(_RP_Envelope)/rate,_RP_Edge.w);
+                    a=Shoulder(rim.xyz,arc*along0,arc*along0*rate);
+                    b=Shoulder(rim.xyz,arc*along1,arc*along1*rate);
+                    float hotter=fibre*fibre*fibre*heat*heat;
+                    float pulse=0.84+0.16*sin(13*sampleU-tick*_RP_Motion.x*6+float(j));
+                    shade=lerp(ShockTint(1.04),lerp(_RP_Tone.rgb,ShockTint(0.51),_RP_Thermal.w),
+                        0.07+0.82*sampleU);
+                    strength=(0.032+0.74*hotter)*_RP_Layers.y*flicker*pulse*
+                        (1-smoothstep(0.01,0.99,sampleU))*lerp(1,saturate(_RP_Motion.w),sampleU);
+                    width*=(0.47+0.64*fibre)*(1+0.36*sampleU);
+                }
+                else
+                {
+                    // Deterministic ballistic fragments start on the sampled
+                    // shoulder. Their scattered lifetimes avoid visible resets.
+                    float seed=float(itemId-208);
+                    float phase=tick*_RP_Edge.y*(0.97+1.22*Seed(seed+13))+Seed(seed);
+                    float age=frac(phase);
+                    float birth=seed+17*floor(phase);
+                    float mass=Seed(birth+3);
+                    mass*=mass;
+                    float lengthKm=min(_RP_Edge.w,scale*_RP_Motion.z*(3.2+29*mass));
+                    float3 base=lerp(rim.xyz,next.xyz,Seed(birth+8));
+                    float3 drift=radial*(0.45+1.85*Seed(birth+5)) +
+                        cross(wind,radial)*(Seed(birth+9)-0.5)*1.7;
+                    float3 start=base+radial*(scale*0.033);
+                    float3 travel=scale*drift;
+                    float endAge=min(1,age+0.012+0.025*Seed(birth+16)+0.095*mass*mass);
+                    a=start+travel*age-wind*(lengthKm*age*(0.37+0.63*age));
+                    b=start+travel*endAge-wind*(lengthKm*endAge*(0.37+0.63*endAge));
+                    width=scale*(0.004+0.009*Seed(birth+11)+0.013*mass);
+                    strength=(0.34+1.29*Seed(birth+14)+2.3*mass)*smoothstep(0,0.06,age)*(1-smoothstep(0.12,0.98,age));
+                    // Larger fragments cool more slowly. Evaluate both ends
+                    // so the trail behind a hot speck also reddens and fades.
+                    float u=(v==1 || v==2 || v==4) ? endAge : age;
+                    float kelvin=300+max(0,_RP_Thermal.x-300)*exp(-u*(0.79-0.47*mass));
+                    float t=saturate((kelvin-750)/2150);
+                    shade=HotTint(t);
+                    strength*=t*(0.55+2.86*t);
+                }
+                if (itemId<208) strength*=EntryRadiance();
+                float3 p=mul(a+_RP_Centre.xyz,(float3x3)_RA_CamToWorld)/_RP_Unit;
+                float3 q=mul(b+_RP_Centre.xyz,(float3x3)_RA_CamToWorld)/_RP_Unit;
+                float4 pa=mul(UNITY_MATRIX_P,float4(p,1));
+                float4 pb=mul(UNITY_MATRIX_P,float4(q,1));
+                float2 lineDir=(pb.xy/max(pb.w,0.001)-pa.xy/max(pa.w,0.001))*_ScreenParams.xy;
+                lineDir*=rsqrt(max(1e-8,dot(lineDir,lineDir)));
+                float along=(v==1 || v==2 || v==4) ? 1 : 0;
+                float side=(v==2 || v==4 || v==5) ? 1 : -1;
+                float4 pos=lerp(pa,pb,along);
+                float depth=-lerp(p.z,q.z,along);
+                float radius=0.5*_ScreenParams.y*abs(UNITY_MATRIX_P._m11)*width/(_RP_Unit*max(depth,0.001));
+                float px=clamp(radius,itemId>=208 ? 0.88 : 0.65,itemId>=208 ? 3.0 : 36.0);
+                pos.xy+=float2(-lineDir.y,lineDir.x)*side*px*5.4*pos.w/_ScreenParams.xy;
+                EmberVertex o;
+                o.pos=pos;
+                o.uv=ComputeScreenPos(pos);
+                // Preserve the integrated energy of unresolved sparks as
+                // the camera recedes, using the same minimum filter width.
+                float coverage=saturate(radius/0.48);
+                if (itemId>=208) coverage=sqrt(coverage);
+                o.color=float4(shade,strength*heat*_RP_Layers.w*coverage);
+                o.shape=float3(side*2.7,depth,itemId>=208 ? along : 0);
+                return o;
+            }
+
+            float4 RimPixel(EmberVertex i):SV_Target
+            {
+                float z=i.shape.y*_RP_Unit;
+                if(z<_RP_Time.z || (_RP_Time.w>0 && z>=_RP_Time.w)) discard;
+                float ground=SceneEyeDepth(SAMPLE_DEPTH_TEXTURE_PROJ(_CameraDepthTexture,UNITY_PROJ_COORD(i.uv)));
+                if(i.shape.y>ground) discard;
+                float r2=i.shape.x*i.shape.x;
+                // A hot leading speck and a much dimmer, constant-width afterglow.
+                float luminosity=(1-i.shape.z)*(0.30+0.70*exp(-18*i.shape.z));
+                float light=(exp(-2.85*r2)+0.21*exp(-0.59*r2))*luminosity*i.color.w;
+                return float4(i.color.rgb*light,0);
             }
             ENDCG
         }

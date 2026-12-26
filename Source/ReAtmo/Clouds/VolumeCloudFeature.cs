@@ -236,7 +236,11 @@ namespace ReAtmo.Clouds
                 if (view.UseDepth || view.UseScaledTerrainDepth) rc.RequireDepth();
                 CommandBuffer cb = rc.CameraBuffer(InjectionPoint.AfterOpaque, settings);
 
-                if (!VolumeCloudPass.Draw(cb, volumeMaterial, view, rc.Camera, settings, current)) continue;
+                if (!VolumeCloudPass.Draw(cb, volumeMaterial, view, rc.Camera, settings, current))
+                {
+                    if (!air.CanDraw(view)) PlanetPasses.DrawForegroundIce(cb, view, rc.Camera, settings);
+                    continue;
+                }
                 lastDivisor = current.Downscale;
                 lastSteps = current.Steps;
                 lastLight = current.LightSteps;

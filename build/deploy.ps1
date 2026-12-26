@@ -42,8 +42,13 @@ if (-not $NoBuild) {
     if ($LASTEXITCODE -ne 0) { Write-Output "build failed"; exit 1 }
 }
 
+$atlas = Join-Path $PSScriptRoot 'local-clouds/atlas'
+foreach ($name in 'Earth.rav','Stock.rav') {
+    if (!(Test-Path -LiteralPath (Join-Path $atlas $name))) { throw 'Run build/build-atlas.py before deployment.' }
+}
+
 # Static content. Each folder is mirrored so files deleted from the repo also disappear from the game.
-# PluginData (settings, diagnostics) and Imported (generated configs) belong to the install and are never touched.
+# Only the packaged Weather files are copied into PluginData. Preserve settings and imports.
 foreach ($sub in 'Configs', 'Localization') {
     $from = Join-Path $root "GameData\ReAtmo\$sub"
     if (Test-Path $from) {
@@ -58,6 +63,12 @@ Copy-Item (Join-Path $root "build\out\$Configuration\ReAtmo.dll") (Join-Path $ds
 $bundles = Get-ChildItem (Join-Path $root "build\shaders") -Filter *.bundle -File -ErrorAction SilentlyContinue
 foreach ($b in $bundles) { Copy-Item $b.FullName (Join-Path $dst "Shaders\$($b.Name)") -Force }
 Copy-Item (Join-Path $root "LICENSE") (Join-Path $dst "LICENSE") -Force -ErrorAction SilentlyContinue
+Copy-Item (Join-Path $root "THIRD_PARTY_NOTICES.md") $dst -Force
+$weather = Join-Path $dst "PluginData/Weather"
+New-Item -ItemType Directory -Force $weather | Out-Null
+foreach ($name in 'Earth.rav','Stock.rav') {
+    Copy-Item -LiteralPath (Join-Path $atlas $name) -Destination $weather -Force
+}
 
 if ($LocalEarth) {
     New-Item -ItemType Directory -Force $localDst | Out-Null

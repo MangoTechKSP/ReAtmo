@@ -9,6 +9,9 @@
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="..\..\Source\ReAtmo\ReAtmo.csproj" />
+    <Compile Include="..\..\Source\ReAtmo\Environment\InlandIce.cs" Link="InlandIce.cs" />
+    <Compile Include="..\..\Source\ReAtmo\Environment\JetContrail.cs" Link="JetContrail.cs" />
+    <Compile Include="..\..\Source\ReAtmo\Environment\WingVortices.cs" Link="WingVortices.cs" />
     <Reference Include="$(KspManaged)\Assembly-CSharp.dll" />
     <Reference Include="$(KspManaged)\Assembly-CSharp-firstpass.dll" />
     <Reference Include="$(KspManaged)\UnityEngine.dll" />
