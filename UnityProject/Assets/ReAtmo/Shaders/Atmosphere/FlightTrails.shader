@@ -159,10 +159,16 @@ Shader "ReAtmo/Environment/FlightTrails"
                         // aircraft space so it stays attached as the camera pans.
                         float normal = dot(offset,_RT_WingNormal);
                         float lateral = dot(offset,cross(axis*rsqrt(axisSq),_RT_WingNormal));
-                        float eddy = sin(u*13 + 3.7*lateral + style.w - _RT_Time*6.2831853);
-                        normal -= 0.08*eddy;
+                        // Two downstream scales carry condensate aft at slightly
+                        // different rates. Both close on the 8 s clock boundary.
+                        float clock = frac(_RT_Time*0.125)*6.2831853;
+                        float roll = sin(11.5*u + 3.7*lateral + style.w - clock*31);
+                        float wisp = sin(21*u - 6.1*lateral + 1.7*style.w - clock*53 + 0.65*roll);
+                        float eddy = 0.68*roll + 0.32*wisp;
+                        float downstream = smoothstep(0.02,0.55,u);
+                        normal -= (0.06+0.10*downstream)*eddy;
                         shape = dot(offset,offset) + 3.1*normal*normal + 2.5*beyond*beyond
-                              + 0.12*sin(8*lateral-2*eddy+style.w)*smoothstep(0,0.6,u);
+                              + downstream*(0.15*sin(8*lateral-2*eddy+style.w) - 0.19*eddy);
                     }
                     else if (liquid)
                     {

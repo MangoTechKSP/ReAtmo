@@ -138,7 +138,7 @@ namespace ReAtmo
             float load=(float)craft.geeForce;
             float pressure=0.5f*(float)craft.atmDensity*speed*speed;
             Vector2 target=Strength(speed,pressure,incidence,load,humidity,(float)craft.atmosphericTemperature);
-            canopy=sheets ? Smooth(canopy,target.x,dt) : 0;
+            canopy=sheets ? SheetResponse(canopy,target.x,dt) : 0;
             filament=tips ? Smooth(filament,target.y,dt) : 0;
             if (!tips) count=0;
             if (filament < 0.015f) { emitting=false; return; }
@@ -159,6 +159,11 @@ namespace ReAtmo
             head=(head+1)%Samples;
             count=Mathf.Min(Samples,count+1);
         }
+
+        // The pressure drop over a wing follows a pull-up much faster
+        // than a trailing vortex dissipates. Keep the tip history separate.
+        internal static float SheetResponse(float current,float target,float dt)
+            => Mathf.Lerp(current,target,1-Mathf.Exp(-dt*(target>current ? 36f : 23f)));
 
         static float Smooth(float current,float target,float dt)
             => Mathf.Lerp(current,target,1-Mathf.Exp(-dt*(target>current?16:6.5f)));

@@ -713,6 +713,7 @@ namespace ReAtmo.RenderCore
                         {
                             if (!ice.NativeAtlas || !ice.Cirrus || ice.CoverageMap==null) continue;
                             block.SetMatrix("_RV_UpperFrame",PlanetPasses.LayerMatrix(pv,ice));
+                            block.SetVector("_RC_BankRotation",ice.BankRotation(pv.Time));
                             block.SetTexture("_RV_UpperCoverage",ice.CoverageMap);
                             block.SetVector("_RV_Upper",new Vector4(pv.RadiusKm+ice.AltitudeKm,
                                 ice.MapLongitudeOffset,ice.Opacity,-ice.CoverageMap.width));

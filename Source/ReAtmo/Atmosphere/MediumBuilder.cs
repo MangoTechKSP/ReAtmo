@@ -32,6 +32,7 @@ namespace ReAtmo.Atmosphere
                 Height = heightKm,
                 LimbHaze = Mathf.Clamp(Float(atmo.GetValue("limbHaze"), 0), 0f, 0.08f),
                 OceanDaylight = Mathf.Clamp01(Float(atmo.GetValue("oceanDaylight"), 0f)),
+                HighSurfaceGain = Mathf.Clamp(Float(atmo.GetValue("highSurfaceGain"), 1f), 1f, 4f),
                 HdrDaylightGain = Mathf.Clamp(Float(atmo.GetValue("hdrDaylightGain"), 1f), 1f, 10f),
                 SkyGain = Mathf.Clamp(Float(atmo.GetValue("skyGain"), 1f), 0.25f, 4f),
                 HdrSkyGain = Mathf.Clamp(Float(atmo.GetValue("hdrSkyGain"), 1f), 0.25f, 10f),

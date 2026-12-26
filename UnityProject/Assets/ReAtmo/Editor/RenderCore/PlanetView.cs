@@ -95,6 +95,17 @@ namespace ReAtmo.RenderCore
         }
         public double ForecastTime(double time) => NativeAtlas ? YearPhase(time) * EarthWeather.Year : time;
 
+        // The stock layer already rotates. Earth's high banks travel
+        // independently of its fixed geographic wind and weather textures.
+        internal Vector4 BankRotation(double time)
+        {
+            if (!AnnualWeather || !WindField.Enabled || ShellRadiusM<=0)
+                return new Vector4(1,0,0,0);
+            double turns = System.Math.Round(YearSeconds*WindSpeed/(2*System.Math.PI*ShellRadiusM));
+            double angle = -2*System.Math.PI*((turns*YearPhase(time))%1);
+            return new Vector4((float)System.Math.Cos(angle),(float)System.Math.Sin(angle),0,0);
+        }
+
         public Matrix4x4 Drift(double time)
         {
             if (AnnualWeather) return Matrix4x4.identity;
