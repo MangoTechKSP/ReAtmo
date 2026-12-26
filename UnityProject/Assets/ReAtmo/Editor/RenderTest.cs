@@ -1328,15 +1328,9 @@ namespace ReAtmo.EditorTools
                 VolumeCloudLayer deck;
                 if (earth)
                 {
-                    // SolarSystem.cfg TradeWinds at the 140 km reference atmosphere.
-                    deck = new VolumeCloudLayer {
-                        Name="TradeWinds", BottomKm=1.15f, ThicknessKm=10, Density=3.3f,
-                        ShapeSizeKm=12, DetailSizeKm=1.26f, Erosion=0.48f, MinTop=0.19f,
-                        Wisps=0.44f, Waves=0.19f, Shafts=0.72f, ShadowStrength=0.42f,
-                        Flat=new FlatCloudLayer { Name="TradeWinds", WindSpeed=15, Evolution=0.76f,
-                            Coverage=0.52f, Bands=1.2f, Erosion=0.72f, Seed=9.82f,
-                            ShadowStrength=0.42f, Opacity=0.88f }
-                    };
+                    // Use the layer shipped in the zip, including its density and light response.
+                    string file = Path.Combine(Application.dataPath, "../../GameData/ReAtmo/Configs/Bodies/Earth.cfg");
+                    deck = ReadLayer("CLOUD_LAYER" + Regex.Split(File.ReadAllText(file), @"\bCLOUD_LAYER\b")[1]);
                 }
                 else
                 {
@@ -2402,6 +2396,8 @@ namespace ReAtmo.EditorTools
                     GroundRadius = radius, Height = height, RayleighScaleHeight = hr, MieScaleHeight = hm,
                     LimbHaze = name == "Earth" ? Parse(Read("ATMOSPHERE","limbHaze")) : 0,
                     SkyGain = name == "Earth" ? Parse(Read("ATMOSPHERE","skyGain"), 1f) : 1,
+                    HdrDaylightGain = Parse(Read("ATMOSPHERE","hdrDaylightGain"), 1f),
+                    OceanDaylight = Parse(Read("ATMOSPHERE","oceanDaylight")),
                     HdrSkyGain = name == "Earth" ? Parse(Read("ATMOSPHERE","hdrSkyGain"), 1f) : 1,
                     RayleighScattering = Optical("RAYLEIGH") / hr, MieScattering = mie,
                     MieExtinction = mie * (1f + Parse(Read("MIE", "absorptionRatio"), 0.11f)),
@@ -2461,9 +2457,12 @@ namespace ReAtmo.EditorTools
                         planet.SetActive(false);
                         medium.SkyGain = 1;
                         medium.HdrSkyGain = 1;
+                        float day = medium.HdrDaylightGain;
+                        medium.HdrDaylightGain = 1;
                         Ground("sol-scatter-flight-before-hdr", only, cam, light, 4300, 7, 41, 15, 64, true, false);
                         medium.SkyGain = sky;
                         medium.HdrSkyGain = hdr;
+                        medium.HdrDaylightGain = day;
                         Ground("sol-scatter-limb-45km", only, cam, light, 45000, -6.6f, 90, 8, 58, true, false);
                         Ground("sol-scatter-limb-400km", only, cam, light, 400000, -19.7f, 95, 14, 58, true, false);
                         Ground("sol-scatter-limb-400km-twilight", only, cam, light, 400000, -19.7f, 95, -14, 58, true, false);
@@ -2473,6 +2472,41 @@ namespace ReAtmo.EditorTools
                         Ground("sol-scatter-flight-cloud-legacy-hdr", only, cam, light, 6200, -19, 58, 23, 64, true, true);
                         Ground("sol-scatter-flight-cloud-hdr", only, cam, light, 6200, -19, 58, 23, 64, true, true);
                         Ground("sol-scatter-flight-night-cloud-hdr", only, cam, light, 6200, -19, 58, -22, 64, true, true);
+                        // Fly over the same patch of sea at multiple heights using
+                        // the actual release atlas, without loading KSP or TUFX.
+                        string atlasPath = Path.Combine(Application.dataPath, "../../build/local-clouds/atlas/Earth.rav");
+                        if (File.Exists(localPath) && File.Exists(atlasPath) && only == "sol-scatter")
+                        {
+                            SetupWeather("Earth");
+                            var atlas = VectorWeatherMap.Decode(File.ReadAllBytes(atlasPath), "Earth");
+                            try
+                            {
+                                var cirrus = volumeLayer.ApplyAtlas("Earth", atlas, 6371000, 140000, 31557600, false);
+                                void Look(string tag, float altitude, float pitch, float yaw=218, float elevation=48)
+                                {
+                                    Ground("sol-scatter-final-" + tag + "-hdr", only, cam, light, altitude, pitch,
+                                        86, elevation, 64, true, true, oceanIce: cirrus, oceanYaw: yaw);
+                                }
+                                Look("base", 450, 18);
+                                Look("low", 5100, 0);
+                                Look("deck", 7200, -18);
+                                Look("high", 11500, -19);
+                                Look("wide", 13500, -22, 323);
+                                Look("sea", 8500, -37, 133);
+                                Look("banks", 7200, -9, 335);
+                                Look("angle", 9000, -6, 218, 27);
+                                Look("sun", 10300, -23, 217, 63);
+                                Look("edge", 8200, -12, 219, 55);
+                                Look("islands", 9600, -25, 322, 57);
+                            }
+                            finally
+                            {
+                                volumeLayer.Release();
+                                volumeLayer = null;
+                                usePreset = false;
+                                UnityEngine.Object.DestroyImmediate(atlas);
+                            }
+                        }
                         volumetric = false;
                         planet.SetActive(true);
                     }
@@ -2562,7 +2596,8 @@ namespace ReAtmo.EditorTools
         static StormField snowField;
         static float coldPeak, coldWet;
         private static void Ground(string name, string only, Camera cam, Light sun, float altitude, float pitch,
-            float sunAzimuth, float sunElevation, float fov, bool atmosphere, bool clouds, float travel=0)
+            float sunAzimuth, float sunElevation, float fov, bool atmosphere, bool clouds, float travel=0,
+            FlatCloudLayer oceanIce=null, float oceanYaw=0)
         {
             if (!string.IsNullOrEmpty(only) && name.IndexOf(only, StringComparison.OrdinalIgnoreCase) < 0) return;
 
@@ -2602,6 +2637,19 @@ namespace ReAtmo.EditorTools
                 Vector3 center = EarthWeather.Cyclone(TyphoonTime, 0, out data);
                 pv.Time = name == "climate-typhoon" ? TyphoonTime : 0;
                 pv.WorldToBody = Matrix4x4.Rotate(Quaternion.FromToRotation(Vector3.up, center));
+            }
+            if (oceanIce != null)
+            {
+                pv.Name = "Earth";
+                pv.Clouds.Add(oceanIce);
+                pv.SunOccluders.Add(oceanIce);
+                pv.WorldToBody = Matrix4x4.Rotate(Quaternion.Euler(0, oceanYaw, 96));
+                pv.Surface = new Vector4(1, 0, 0, 61);
+                pv.SeaState = new Vector4(6, 3, 7, 2);
+                pv.WaveOffset = new Vector4(12, 54, 82, 94);
+                pv.WaterEast = Vector3.right;
+                pv.OceanOrigin = new Vector4(0, 0, altitude, 1);
+                WindSwell.Advance(pv.Swell, pv.SeaState, 9.81f, Vector2.zero, 1);
             }
             if (clouds) AddClouds(pv);
             if (name == "tornado-reference")
@@ -6344,16 +6392,17 @@ namespace ReAtmo.EditorTools
 
         private static void Render(string name, Camera cam, PlanetView pv, bool warmup=false, Action<Color32[]> capture=null)
         {
-            bool runtimeCloud = name.StartsWith("runtime-cloud-");
+            bool oceanFlight = name.StartsWith("sol-scatter-final-");
+            bool runtimeCloud = name.StartsWith("runtime-cloud-") || oceanFlight;
             bool adaptivePreview = name == "runtime-cloud-pressure-preview";
-            bool perf=runtimeCloud || name.StartsWith("perf-");
+            bool perf=(runtimeCloud && !oceanFlight) || name.StartsWith("perf-");
             bool bench=perf || name=="fix-water-clear" || name=="fix-water-below" || name=="zoom-move6" ||
                 name=="zoom-base-raw" || name=="local-blue" || name=="local-rain" || name=="local-jetty" ||
                 name=="local-pools" || name=="aurora-Kerbin" || name=="aurora-control" || name=="orbit-shadow-volume" ||
                 name=="climate-kerbin";
             // Record again after the first submission: it can contain a one-time
             // tile bake which should not be repeated for every measured frame.
-            if(bench && !warmup && pv.Volumes.Count>0) Render(name,cam,pv,true);
+            if((bench || oceanFlight) && !warmup && pv.Volumes.Count>0) Render(name,cam,pv,true);
             bool hdrCapture = name.EndsWith("-hdr",StringComparison.Ordinal);
             RenderingPath hdrPath = name.StartsWith("sol-scatter-menu-", StringComparison.Ordinal)
                 ? RenderingPath.Forward : RenderingPath.DeferredShading;
@@ -6367,7 +6416,7 @@ namespace ReAtmo.EditorTools
                 name.StartsWith("cloud-decks-", StringComparison.Ordinal) ||
                 name.StartsWith("cloud-density-", StringComparison.Ordinal);
             var rt = new RenderTexture(adaptivePreview ? 480 : sequence ? SequenceWidth : perf ? 1920 : Width,
-                adaptivePreview ? 300 : sequence ? SequenceHeight : runtimeCloud ? 1200 : perf ? 1080 : Height, 24,
+                adaptivePreview ? 300 : sequence ? SequenceHeight : runtimeCloud && !oceanFlight ? 1200 : perf ? 1080 : Height, 24,
                 hdrCapture ? RenderTextureFormat.ARGBHalf : RenderTextureFormat.ARGB32);
             var cb = new CommandBuffer { name = "ReAtmo test" };
             var flareCb = new CommandBuffer { name = "ReAtmo test flare" };
@@ -6434,6 +6483,7 @@ namespace ReAtmo.EditorTools
                             vs.LightSteps = 8;
                             vs.StepLength = 12f;
                             vs.CoverageSize = adaptivePreview ? 512 : 4096;
+                            if (oceanFlight) vs.WeatherSize = 16384;
                             if (adaptivePreview) vs.WeatherSize = 0;
                             var budget = new CloudFrameBudget();
                             bool underPressure = adaptivePreview || name == "runtime-cloud-pressure";

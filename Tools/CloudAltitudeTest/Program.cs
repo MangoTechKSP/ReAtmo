@@ -110,6 +110,10 @@ internal static class CloudAltitudeTest
             var ice = volume.ApplyAtlas(body,null,radius,atmosphere,1234567,embedded);
             double altitude = (embedded ? 0.02 * height : 1500) * scale;
             double depth = (embedded ? 0.05 * height : 4000) * scale;
+            double crown = body == "Earth" ? Math.Min(1.8 * scale, 0.22 * depth / 1000) : 0;
+            if (Math.Abs(volume.AtlasCrownKm - crown)>1e-5 ||
+                ice.AltitudeKm + 1e-5 < volume.BottomKm + volume.ThicknessKm + crown + 0.65 * scale)
+                throw new Exception("Atlas crown or ice clearance mismatch " + body + " " + scale);
             if (Math.Abs(volume.BottomKm*1000-altitude)>0.01 || Math.Abs(volume.ThicknessKm*1000-depth)>0.01 ||
                 Math.Abs(volume.Density*scale-9)>0.001 || !ice.Cirrus || ice.VolumeProxy ||
                 ice.AltitudeKm < volume.BottomKm+volume.ThicknessKm || !volume.Flat.NativeAtlas ||
@@ -118,6 +122,25 @@ internal static class CloudAltitudeTest
                 throw new Exception("Atlas scale mismatch "+body+" "+scale);
         }
         Console.WriteLine("PASS {0} {1} atlas at 1x, 1/4x and 2x",body,embedded ? "embedded" : "default");
+    }
+
+    static void Daylight()
+    {
+        var up = new UnityEngine.Vector3(0, 1, 0);
+        foreach (float scale in new[] { 1f, 0.25f, 2f })
+        {
+            var m = new AtmosphereMedium { GroundRadius = 6371f * scale };
+            var cruise = up * (6382f * scale);
+            if (m.DaylightGain(cruise, up) != 1) throw new Exception("Default profile exposure");
+            m.HdrDaylightGain = 5.6f;
+            float dusk = m.DaylightGain(cruise, new UnityEngine.Vector3(0.99277f, 0.12f, 0));
+            float limb = m.DaylightGain(up * (6416f * scale), up);
+            if (Math.Abs(m.DaylightGain(cruise, up) - 5.6f) > 0.001 ||
+                m.DaylightGain(cruise, -up) != 1 || m.DaylightGain(up * (6771f * scale), up) != 1 ||
+                Math.Abs(dusk - 3.3f) > 0.001 || limb <= 1 || limb >= 5.6f)
+                throw new Exception("Flight daylight mismatch at scale " + scale);
+        }
+        Console.WriteLine("PASS flight, sunset, night and orbit daylight at 1x, 1/4x and 2x");
     }
 
     static void Lightning()
@@ -201,6 +224,7 @@ internal static class CloudAltitudeTest
             AtlasScale("Kerbin",600000,70000,builtIn);
             AtlasScale("Laythe",500000,50000,builtIn);
         }
+        Daylight();
         Lightning();
         Contrails();
         WingVapour();

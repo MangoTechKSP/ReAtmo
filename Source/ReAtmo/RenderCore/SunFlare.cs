@@ -246,7 +246,7 @@ namespace ReAtmo.RenderCore
             {
                 float outer = planet.RadiusKm;
                 foreach (var layer in planet.Volumes)
-                    outer = Mathf.Max(outer, planet.RadiusKm + layer.BottomKm + Mathf.Max(0.05f, layer.ThicknessKm));
+                    outer = Mathf.Max(outer, planet.RadiusKm + layer.BottomKm + Mathf.Max(0.05f, layer.ThicknessKm) + VolumeCloudPass.CrownKm(planet.Volumes,layer));
                 foreach (var layer in planet.SunOccluders)
                     outer = Mathf.Max(outer, planet.RadiusKm + layer.AltitudeKm);
                 if (radius <= outer + 0.003f) return true;
@@ -260,7 +260,7 @@ namespace ReAtmo.RenderCore
             float reach = distance * 0.001f * ray.magnitude + 0.003f;
             foreach (var layer in planet.Volumes)
                 if (layer.CoverageReady && altitude + reach >= layer.BottomKm &&
-                    altitude - reach <= layer.BottomKm + Mathf.Max(0.05f, layer.ThicknessKm)) return true;
+                    altitude - reach <= layer.BottomKm + Mathf.Max(0.05f, layer.ThicknessKm) + VolumeCloudPass.CrownKm(planet.Volumes,layer)) return true;
             foreach (var layer in planet.SunOccluders)
                 if (Mathf.Abs(altitude - layer.AltitudeKm) <= reach) return true;
             return false;

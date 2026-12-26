@@ -21,6 +21,9 @@ namespace ReAtmo.RenderCore
 
         /// <summary>Extinction per kilometre where the cloud is fully dense.</summary>
         public float Density = 9f;
+        // Extra room above the nominal top for convective heads. The density
+        // field still controls each column, including the lower sheet clouds.
+        public float AtlasCrownKm;
 
         // Default lengths are authored in metres, embedded profiles in H or R.
         // Keep angular extent and integrated extinction fixed under rescaling.
@@ -37,6 +40,7 @@ namespace ReAtmo.RenderCore
             Density /= scale;
             ShapeSizeKm *= embedded && earth ? vertical : scale;
             DetailSizeKm *= embedded && earth ? vertical : scale;
+            AtlasCrownKm=earth ? Mathf.Min(1.8f*scale,0.22f*ThicknessKm) : 0;
             Flat.ThicknessKm = ThicknessKm;
             Flat.AltitudeKm = BottomKm + ThicknessKm * 0.5f;
             Flat.ShellRadiusM = (float)radius + 1000 * Flat.AltitudeKm;
@@ -50,7 +54,7 @@ namespace ReAtmo.RenderCore
             Flat.YearSeconds = year > 0 && !double.IsInfinity(year) ? year :
                 earth ? EarthWeather.Year : moon ? 104661432 : 9203545;
             float iceKm = Mathf.Max((earth ? 11.8f : moon ? 8.6f : 10.8f) * scale,
-                BottomKm + ThicknessKm + 1.2f * scale);
+                BottomKm + ThicknessKm + Mathf.Max(1.2f * scale, AtlasCrownKm + 0.65f * scale));
             return new FlatCloudLayer
             {
                 Name = body + "Cirrus", NativeAtlas = true, CoverageMap = atlas,
@@ -434,13 +438,13 @@ namespace ReAtmo.RenderCore
         // elevation. A static height map is sufficient for cloud clearance.
         // Reserve room for overshooting liquid towers without extending into
         // another deck. The density field decides which columns use this room.
-        internal static float CrownKm(List<VolumeCloudLayer> layers, VolumeCloudLayer layer)
+        internal static float CrownKm(IList<VolumeCloudLayer> layers, VolumeCloudLayer layer)
         {
             if (layer.Flat == null || layer.Flat.Cirrus || layer.Flat.Jets >= .5f) return 0;
-            float cap = Mathf.Min(.30f, .08f * Mathf.Max(.05f, layer.ThicknessKm));
+            float cap = layer.AtlasCrownKm > 0 ? layer.AtlasCrownKm : Mathf.Min(.30f, .08f * Mathf.Max(.05f, layer.ThicknessKm));
             float top = layer.BottomKm + Mathf.Max(.05f, layer.ThicknessKm);
             for (int i = 0; i < layers.Count; i++)
-                if (layers[i].BottomKm > layer.BottomKm)
+                if (layers[i]!=null && layers[i].BottomKm > layer.BottomKm)
                     cap = Mathf.Min(cap, Mathf.Max(0, layers[i].BottomKm - top - .01f));
             return cap;
         }

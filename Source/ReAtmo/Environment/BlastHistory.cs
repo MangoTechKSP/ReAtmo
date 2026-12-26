@@ -202,7 +202,7 @@ namespace ReAtmo
             // for float rounding when the camera is at an Earth-scale radius.
             float margin = radius * 1.038f + 0.007f;
             foreach (var layer in view.Volumes)
-                if (height + margin >= layer.BottomKm && height - margin <= layer.BottomKm + layer.ThicknessKm)
+                if (height + margin >= layer.BottomKm && height - margin <= layer.BottomKm + layer.ThicknessKm + VolumeCloudPass.CrownKm(view.Volumes,layer))
                     return true;
             return false;
         }

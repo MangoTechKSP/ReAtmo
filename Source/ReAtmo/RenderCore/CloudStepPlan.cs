@@ -109,13 +109,14 @@ namespace ReAtmo.RenderCore
             {
                 VolumeCloudLayer layer = layers[i];
                 if (layer == null || (layer.Flat != null && layer.Flat.Cirrus)) continue;
-                float top = layer.BottomKm + layer.ThicknessKm;
+                float depth = layer.ThicknessKm + VolumeCloudPass.CrownKm(layers,layer);
+                float top = layer.BottomKm + depth;
                 float gap = altitudeKm < layer.BottomKm ? layer.BottomKm - altitudeKm
                     : altitudeKm > top ? altitudeKm - top : 0f;
                 if (gap >= best) continue;
                 best = gap;
                 bottomKm = layer.BottomKm;
-                thicknessKm = layer.ThicknessKm;
+                thicknessKm = depth;
             }
         }
     }

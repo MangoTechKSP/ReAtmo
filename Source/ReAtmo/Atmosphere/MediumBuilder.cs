@@ -31,6 +31,8 @@ namespace ReAtmo.Atmosphere
                 GroundRadius = radiusKm,
                 Height = heightKm,
                 LimbHaze = Mathf.Clamp(Float(atmo.GetValue("limbHaze"), 0), 0f, 0.08f),
+                OceanDaylight = Mathf.Clamp01(Float(atmo.GetValue("oceanDaylight"), 0f)),
+                HdrDaylightGain = Mathf.Clamp(Float(atmo.GetValue("hdrDaylightGain"), 1f), 1f, 10f),
                 SkyGain = Mathf.Clamp(Float(atmo.GetValue("skyGain"), 1f), 0.25f, 4f),
                 HdrSkyGain = Mathf.Clamp(Float(atmo.GetValue("hdrSkyGain"), 1f), 0.25f, 10f),
                 GroundAlbedo = Vec3(atmo.GetValue("groundAlbedo"), new Vector3(0.3f, 0.3f, 0.3f))

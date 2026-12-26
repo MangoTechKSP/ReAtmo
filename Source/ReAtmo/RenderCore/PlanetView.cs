@@ -351,7 +351,7 @@ namespace ReAtmo.RenderCore
                 float r = RadiusKm + Aurora.Top;
                 if (Medium != null && !Medium.IsVacuum) r = Mathf.Max(r, Medium.TopRadius);
                 for (int i = 0; i < Clouds.Count; i++) r = Mathf.Max(r, RadiusKm + Clouds[i].AltitudeKm);
-                for (int i = 0; i < Volumes.Count; i++) r = Mathf.Max(r, RadiusKm + Volumes[i].BottomKm + Volumes[i].ThicknessKm);
+                for (int i = 0; i < Volumes.Count; i++) r = Mathf.Max(r, RadiusKm + Volumes[i].BottomKm + Volumes[i].ThicknessKm + VolumeCloudPass.CrownKm(Volumes,Volumes[i]));
                 return r;
             }
         }

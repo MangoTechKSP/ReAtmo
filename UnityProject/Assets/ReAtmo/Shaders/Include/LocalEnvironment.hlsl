@@ -9,7 +9,7 @@ float4x4 _RE_Body;
 sampler2D _RE_Waves, _RE_Mirror;
 Texture2D _RE_Ripples, _RE_Sky, _RE_WaterTrail;
 UNITY_DECLARE_TEX2DARRAY(_RE_OceanSpectrum);
-float _RE_SpectralOcean, _RE_SceneReflection, _RE_WaterClearance;
+float _RE_SpectralOcean, _RE_SceneReflection, _RE_WaterClearance, _RE_OceanDaylight;
 
 float2 SpectrumWarp(float2 metres)
 {
@@ -666,7 +666,11 @@ void ApplyEnvironment(FullscreenVaryings i,inout float3 scene,inout float3 lum,i
             float path=bottom/max(0.16,abs(dot(viewInWater,up)));
             float beam=CloudBeam(hit,length(hit));
             float sunlit=(0.065+0.935*sun*(1-storm*0.56))*lerp(0.66,1,beam);
-            float3 deep=TargetToLinear(lerp(float3(0.022,0.117,0.193),float3(0.038,0.163,0.260),crest)*sunlit);
+            // A blue-green return from the sunlit water column, attenuated
+            // under cloud shadows. Keep glint and the shallow seabed separate.
+            float3 deepTint=lerp(float3(0.022,0.117,0.193),float3(0.038,0.163,0.260),crest);
+            float waterDay=_RE_OceanDaylight*smoothstep(0.035,0.55,solar)*(1-storm)*lerp(0.20,1,beam);
+            float3 deep=TargetToLinear((deepTint + waterDay*float3(0.024,0.136,0.216))*sunlit);
             float3 bed=TargetToLinear(float3(0.41,0.41,0.31)*sunlit);
             float sediment=(1-smoothstep(4,25,bottom))*0.29;
             float turbidity=saturate(rain*0.7+storm*0.28+sediment);

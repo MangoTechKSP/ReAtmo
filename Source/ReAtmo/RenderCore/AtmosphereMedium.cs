@@ -21,6 +21,22 @@ namespace ReAtmo.RenderCore
         public float MieAnisotropy = 0.8f;
         public float LimbHaze;
         public float SkyGain = 1f, HdrSkyGain = 1f;
+        public float HdrDaylightGain = 1f;
+        public float OceanDaylight;
+
+        // Calibrate in-scattered daylight and cloud emission together, upstream
+        // of external post-processing. The ground and vessel keep their exposure.
+        public float DaylightGain(Vector3 eye, Vector3 sun)
+        {
+            if (HdrDaylightGain==1f || GroundRadius<=0) return 1f;
+            float radius=eye.magnitude;
+            if (!(radius>0)) return 1f;
+            float solar=Vector3.Dot(eye,sun)/radius;
+            float day=Mathf.SmoothStep(0,1,Mathf.InverseLerp(0f,0.24f,solar));
+            float height=(radius-GroundRadius)/GroundRadius;
+            float local=1f-Mathf.SmoothStep(0,1,Mathf.InverseLerp(0.003f,0.012f,height));
+            return 1f+(HdrDaylightGain-1f)*day*local;
+        }
 
         /// <summary>Absorbing layer (ozone on Earth): peak absorption, centre altitude and half width of a tent profile.</summary>
         public Vector3 Absorption;

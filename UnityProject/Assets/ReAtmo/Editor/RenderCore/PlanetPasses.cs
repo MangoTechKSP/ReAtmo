@@ -124,7 +124,10 @@ namespace ReAtmo.RenderCore
             // The extra component carries the source radius only for cloud diffraction.
             sunDir.w = s.CloudCorona ? pv.SunDiscRadius : 0;
             block.SetVector(ShaderIds.SunDir, sunDir);
-            block.SetVector(ShaderIds.Sun, new Vector4(pv.SunColor.r, pv.SunColor.g, pv.SunColor.b, s.Exposure));
+            float exposure=s.Exposure;
+            if (s.HdrTarget && pv.UseDepth && !pv.RestoreMenuDaylight && pv.UnitsToKm<=0.00101f)
+                exposure*=medium.DaylightGain(pv.CameraPosKm,pv.SunDir);
+            block.SetVector(ShaderIds.Sun, new Vector4(pv.SunColor.r, pv.SunColor.g, pv.SunColor.b, exposure));
             block.SetFloat(ShaderIds.DropletOptics, s.DisableDropletOptics ? 0 : 1);
             if (s.IceHalo) block.SetFloat(ShaderIds.IceHalo, 1);
             if (pv.ReflectedLight.w > 0)
@@ -902,6 +905,7 @@ namespace ReAtmo.RenderCore
                     block.SetVector("_RE_CamMotion",pv.CamMotion);
                     block.SetVector("_RE_Origin",pv.OceanOrigin);
                     block.SetFloat("_RE_WaterClearance",pv.WaterClearance);
+                    block.SetFloat("_RE_OceanDaylight",pv.Medium != null ? pv.Medium.OceanDaylight : 0);
                     block.SetVector("_RE_Strike",pv.Strike);
                     block.SetVector("_RE_East",pv.WaterEast);
                     block.SetVector("_RE_Wind",pv.WaterAxis);
