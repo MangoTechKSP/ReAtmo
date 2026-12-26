@@ -544,6 +544,8 @@ Shader "ReAtmo/Clouds/Flat"
                 float footprint = max(ray.surfaceT*_RA_March.z,0.005*farT)/rc;
                 float3 p = mul((float3x3)_RC_WorldToLayer,normalize(surface+sun*farT));
                 float3 wind;
+                float bank = CirrusLayout(p,footprint);
+                UNITY_BRANCH if (bank<=0) return 1;
                 float2 chart = IceChartAt(p,footprint,wind);
                 float mean = 0.118+0.178*chart.y;
                 float depth = smoothstep(0.83-_RC_Shell.z,1.43-_RC_Shell.z,mean);
@@ -555,7 +557,7 @@ Shader "ReAtmo/Clouds/Flat"
                     depth = lerp(depth,field,nearWeight*0.80);
                 }
                 float opacity = 1-exp(-depth*0.55/max(0.16,mu));
-                return 1-_RC_Weight*_RC_Shape.w*opacity*_RC_Shell.w*smoothstep(0.02,0.2,mu);
+                return 1-bank*_RC_Weight*_RC_Shape.w*opacity*_RC_Shell.w*smoothstep(0.02,0.2,mu);
             }
 
             float4 FragIceVolume(FullscreenVaryings i) : SV_Target
@@ -564,6 +566,7 @@ Shader "ReAtmo/Clouds/Flat"
                 if (BehindBody(ray.worldDir) || (!ray.geometry && _RA_Flags.y<=0.5)) discard;
                 float alpha = 0;
                 float3 color = 0;
+                float shadow = IceGroundShadow(ray);
                 float2 span;
                 UNITY_BRANCH if (IceSpan(ray,span))
                 {
@@ -583,8 +586,17 @@ Shader "ReAtmo/Clouds/Flat"
                         *(1-smoothstep(0.016,0.085,pitch));
                     float3x3 frame = (float3x3)_RC_WorldToLayer;
                     float3 n = normalize(ray.origin+ray.dir*lerp(tc,tNear,mix3D));
+                    float3 direction = mul(frame,n);
+                    float cone = lerp(footprint,tNear*_RA_March.z/rc,mix3D);
+                    float bank = CirrusLayout(direction,cone);
+                    // Empty regions still receive shadows from up-sun banks.
+                    UNITY_BRANCH if (bank<=0)
+                    {
+                        if (shadow>=0.999) discard;
+                        return float4(0,0,0,_RA_Flags.z>0.5 ? pow(shadow,1.0/2.2) : shadow);
+                    }
                     float3 wind;
-                    float2 chart = IceChartAt(mul(frame,n),lerp(footprint,tNear*_RA_March.z/rc,mix3D),wind);
+                    float2 chart = IceChartAt(direction,cone,wind);
                     float eyeH = (ray.originRadius-rc)/depth;
                     float top = smoothstep(-0.5,0.5,eyeH);
                     float limb = lerp(1.0,lerp(0.23,0.98,smoothstep(0.015,0.29,cosine)),top);
@@ -633,8 +645,8 @@ Shader "ReAtmo/Clouds/Flat"
                         float through = exp(-1.16*a*_RC_Shell.w)*0.9+0.1;
                         color = IceRadiance(ray.dir,n,a,face,transmission,slant,through);
                     }
+                    alpha *= bank;
                 }
-                float shadow = IceGroundShadow(ray);
                 if (alpha<=0 && shadow>=0.999) discard;
                 float keep = (1-alpha)*(_RA_Flags.z>0.5 ? pow(shadow,1.0/2.2) : shadow);
                 return float4(LinearToTarget(color)*alpha,keep);

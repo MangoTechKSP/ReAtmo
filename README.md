@@ -29,10 +29,11 @@ ReAtmo targets KSP 1.12.x and is a ground-up visual system spanning rendering th
 ## Compatibility
 
 - Targets **KSP 1.12.x**. Windows bundles include Direct3D 11, OpenGL Core and Vulkan. Linux includes OpenGL Core and Vulkan. macOS includes Metal and OpenGL Core.
-- **Parallax Continued** and **KSPCommunityFixes** are recommended. Choose terrain and texture packs that match your planetary system. ReAtmo itself does not require Harmony.
+- **KSP Community Fixes** is required from ReAtmo 1.5.3 onward. CKAN resolves its Module Manager and Harmony 2 dependencies.
+- **Parallax Continued** is recommended. Choose terrain and texture packs that match your planetary system.
 - ReAtmo scans loaded plugins once on each game launch. Check **Overview** for detected mods, affected controls and automatic handoffs. Restart after changing plugins. The scan leaves your saved settings intact.
 
-| Mod or combination | What happens in 1.5.2 |
+| Mod or combination | What happens in 1.5.3 |
 | --- | --- |
 | **Scatterer**, **Environmental Visual Enhancements (EVE / EVE Redux)**, **Blackrack’s Volumetric Clouds** with those runtimes | **Incompatible.** ReAtmo stays off when it finds Scatterer or the EVE runtime. Remove the competing render plugins, including copies bundled with visual packs. |
 | StockVolumetricClouds, StockScatterConfigs, other EVE or Scatterer packs | Remove any required competing plugins. Configuration files alone are allowed as import sources. Some effects cannot be converted. |
@@ -57,7 +58,7 @@ The table describes detection rules and likely visual overlaps. Live combination
 
 For CKAN, see the [indexing request](https://github.com/KSP-CKAN/NetKAN/pull/12087) and [maintained metadata](Distribution/ReAtmo.netkan). While indexing is pending, download the matching `.ckan` from the [latest release](https://github.com/MangoTechKSP/ReAtmo/releases/latest) and use **File → Install from .ckan**. This downloads the ZIP from GitHub. Choose either CKAN or manual installation.
 
-The release package places its contents under `GameData/ReAtmo/`. To install:
+For a manual installation, first install [KSP Community Fixes](https://github.com/KSPModdingLibs/KSPCommunityFixes/releases) with Module Manager and Harmony 2. Remove Scatterer and the EVE runtime, including EVE Redux. These dependencies and conflicting plugins are not included in the ReAtmo ZIP.
 
 1. Download the latest `ReAtmo-<version>.zip` from [Releases](https://github.com/MangoTechKSP/ReAtmo/releases), or build and package it yourself as described below.
 2. Copy the `GameData/ReAtmo` folder from the archive into the `GameData` folder of your KSP installation, or extract the archive directly into the KSP root folder.
@@ -75,9 +76,11 @@ The release package places its contents under `GameData/ReAtmo/`. To install:
 
 The default and built-in Earth, Kerbin and Laythe decks follow the actual body radius. Drift repeats over the planet's orbital period, or Jool's year for Laythe. With wind enabled, Earth's low clouds move with the local flow as one air mass gradually replaces the next. Each transition takes about six game hours on a full-size Earth and about 90 minutes at quarter scale. The cycle returns to the original chart each orbital year. Earth keeps its seasonal cyclone generator. Explicit imported coverage maps keep their own settings.
 
-**High ice clouds.** The green channel stores an independently seeded coverage field. The generator balances its mean over 128 equal-area regions and uses three-dimensional coordinates around both poles. At runtime a gently curving wave pattern guides where small cloudlets cluster. Thin patches taper into wisps. A shared 64³ noise texture adds rounded edges and fine strands, with finer detail fading at distance. The sim generates this texture locally. These clouds cannot trigger precipitation or lightning. The 2D clouds switch still controls the upper layer independently of low volumetric clouds. Near the layer, ReAtmo samples density and sunlight through its depth. The detailed path uses six samples per ray, or four with cloud detail disabled. At long range the same weather field fades into a single optical column. The menu keeps the cheaper path.
+**High ice clouds.** The green channel stores an independently seeded coverage field. The generator balances its mean over 128 equal-area regions and uses three-dimensional coordinates around both poles. At runtime the native high clouds gather into scattered banks. Across the globe they occupy about 5% of locations with little low cloud. A bank can still fill the sky locally. The same pattern gates reflections and shadows. Slow crosswind shifts gently bend the wave crests and strands. Thin patches taper into wisps. A shared 64³ noise texture adds rounded edges and fine strands, with finer detail fading at distance. The sim generates this texture locally. These clouds cannot trigger precipitation or lightning. The 2D clouds switch still controls the upper layer independently of low volumetric clouds. Near the layer, ReAtmo samples density and sunlight through its depth. The detailed path uses six samples per ray, or four with cloud detail disabled. At long range the same weather field fades into a single optical column. The menu keeps the cheaper path.
 
 **Low clouds.** From an aircraft, the native volumetric cumulus rises in clusters of rounded towers. Weaker updrafts leave patches of open water between taller groups. The fringes transmit more light than the dense cores. Skylight and light scattered from nearby droplets soften the shaded faces. The broad ice field above also attenuates sunlight when cloud shadows are enabled. Distant views retain the larger structures while the renderer filters out unresolved lines across the wind.
+
+**High-altitude Earth views.** The Earth profile brightens darker terrain and water during high flight with exact compositing. The effect follows the local sun angle and fades at grazing angles, near sea level and in orbit. The altitude range scales with the planet's radius. Set `highSurfaceGain = 1` in the Earth profile's `ATMOSPHERE` block to disable it. The supplied value is `2.85`, a limit on linear shadow gain. Bright surfaces receive less correction.
 
 **Clouds over water.** Near the surface, the ocean reflects the visible low clouds and a filtered view of the upper ice field. A cloud between the Sun and the water reduces direct glint. A cloud between the camera and the water obscures the view according to its own thickness. The local scene reflection switch controls nearby geometry. The sky reflection remains active.
 
@@ -174,7 +177,7 @@ Live emission follows airspeed, Mach and density. The onset control runs from 40
 
 **Aircraft condensation.** Under **Wind and local environment**, three independent effects are on by default for the active aircraft. They work with weather off and leave flight forces unchanged.
 
-- **Vapour over wings** briefly covers the wing roots and upper fuselage during a hard pull-up or loaded turn in moist air. Airspeed, angle of attack and load influence how much vapour forms.
+- **Vapour over wings** briefly covers the wing roots and upper fuselage during a hard pull-up or loaded turn in moist air. Airspeed, angle of attack and load influence how much vapour forms. The sheet responds to a sudden pull in about 0.06 seconds and clears in about 0.10 seconds after release, measured at 90% of a step change. Fine wisps travel aft even at constant load.
 - **Wingtip vortex trails** can appear before the broader cloud forms. Two thin trails trace the turn, drift with the wind and dissipate. Both wing effects need an oxygenated ocean world and identifiable lifting surfaces. Custom wing meshes can shift the estimated tips.
 - **Aircraft contrails** form behind individual burning jet nozzles in cold, oxygenated air. Thrust and airspeed affect the clear gap behind the engine and the width of the trail. Estimated humidity controls how long the ice persists after shutdown. Electric fans are excluded. [NASA contrail formation and persistence](https://ntrs.nasa.gov/api/citations/20230014633/downloads/NASA-TM-202300014633.pdf)
 

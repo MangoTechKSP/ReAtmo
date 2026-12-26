@@ -23,6 +23,18 @@ namespace ReAtmo.RenderCore
         public float SkyGain = 1f, HdrSkyGain = 1f;
         public float HdrDaylightGain = 1f;
         public float OceanDaylight;
+        public float HighSurfaceGain = 1f;
+
+        // Calibrate dark terrain in flight, across the local/scaled camera
+        // handoff. A fraction of radius keeps the same framing on resized RSS.
+        public float SurfaceLift(float eyeRadius)
+        {
+            if (GroundRadius<=0 || HighSurfaceGain<=1f) return 0;
+            float height = (eyeRadius-GroundRadius)/GroundRadius;
+            float climb = Mathf.SmoothStep(0,1,Mathf.InverseLerp(0.00085f,0.0036f,height));
+            float orbit = Mathf.SmoothStep(0,1,Mathf.InverseLerp(0.018f,0.055f,height));
+            return (HighSurfaceGain-1f)*climb*(1-orbit);
+        }
 
         // Calibrate in-scattered daylight and cloud emission together, upstream
         // of external post-processing. The ground and vessel keep their exposure.

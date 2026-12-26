@@ -187,6 +187,13 @@ internal static class CloudAltitudeTest
             var m = new AtmosphereMedium { GroundRadius = 6371f * scale };
             var cruise = up * (6382f * scale);
             if (m.DaylightGain(cruise, up) != 1) throw new Exception("Default profile exposure");
+            if (m.SurfaceLift(6416f*scale)!=0) throw new Exception("Uncalibrated terrain changed");
+            m.HighSurfaceGain=2.85f;
+            if (m.SurfaceLift(6374f*scale)!=0 || m.SurfaceLift(6771f*scale)!=0 ||
+                Math.Abs(m.SurfaceLift(6416f*scale)-1.85f)>0.001 ||
+                !(m.SurfaceLift(6382f*scale)>0 && m.SurfaceLift(6382f*scale)<1.85f) ||
+                !(m.SurfaceLift(6550f*scale)>0 && m.SurfaceLift(6550f*scale)<1.85f))
+                throw new Exception("High surface exposure at scale "+scale);
             m.HdrDaylightGain = 5.6f;
             float dusk = m.DaylightGain(cruise, new UnityEngine.Vector3(0.99277f, 0.12f, 0));
             float limb = m.DaylightGain(up * (6416f * scale), up);
@@ -195,6 +202,7 @@ internal static class CloudAltitudeTest
                 Math.Abs(dusk - 3.3f) > 0.001 || limb <= 1 || limb >= 5.6f)
                 throw new Exception("Flight daylight mismatch at scale " + scale);
         }
+        Console.WriteLine("PASS high surface exposure at 1x, 1/4x and 2x");
         Console.WriteLine("PASS flight, sunset, night and orbit daylight at 1x, 1/4x and 2x");
     }
 
@@ -253,6 +261,13 @@ internal static class CloudAltitudeTest
 
     static void WingVapour()
     {
+        float rising=WingVortices.SheetResponse(0,1,0.064f);
+        float falling=WingVortices.SheetResponse(1,0,0.10f);
+        float half=WingVortices.SheetResponse(0,1,0.032f);
+        if (rising<0.89f || rising>=1 || falling<0.09f || falling>0.11f ||
+            Math.Abs(rising-WingVortices.SheetResponse(half,1,0.032f))>1e-5f)
+            throw new Exception("Wing sheet response time or timestep dependence");
+        Console.WriteLine("PASS wing sheet onset, release and split timestep");
         var pull = WingVortices.Strength(181,14500,21,4.7f,0.77f,282);
         var turn = WingVortices.Strength(181,14500,7,5.5f,0.77f,282);
         var light = WingVortices.Strength(181,14500,7,1,0.77f,282);

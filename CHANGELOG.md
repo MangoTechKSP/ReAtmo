@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.5.3
+
+- Require KSP Community Fixes in CKAN. Keep Parallax Continued optional and explicitly flag the EVE and Scatterer runtime conflicts.
+- Break the high ice veil into drifting banks across roughly one twentieth of previously covered clear sky. Keep the brightness of individual tufts, add gentle crosswind bends and align the shadow and reflection masks.
+- Speed up the formation and release of wing condensation. Two scales of airflow carry wisps aft during sustained turns. Wingtip trail lifetime is unchanged.
+
+- Brighten dark terrain and water when looking down from high altitude on Earth in Sol or RSS. Use the solar angle at each surface hit, protect highlights and fade the correction out in orbit. Keep the map, menu and night side unchanged.
+
 ## 1.5.2
 
 - Render nearby native ice clouds through a volume with wind shear and soft self-shadowing. Blend into a simpler view as individual wisps become too small to resolve.

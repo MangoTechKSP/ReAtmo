@@ -129,7 +129,7 @@ Shader "ReAtmo/Clouds/Volume"
                 float span=max(footprint,b*0.009);
                 float lod=log2(max(1.4,span*(-_RV_Upper.w)/(6.283185*_RV_Upper.x)));
                 float ice=tex2Dlod(_RV_UpperCoverage,float4(st,0,lod)).g;
-                float tau=_RV_Upper.z*(0.029+0.31*ice*ice);
+                float tau=CirrusLayout(chart,span/_RV_Upper.x)*_RV_Upper.z*(0.029+0.31*ice*ice);
                 return exp(-tau/max(0.32,dot(n,_RA_SunDir.xyz)));
             }
             float2 uv = OctEncode(chart);

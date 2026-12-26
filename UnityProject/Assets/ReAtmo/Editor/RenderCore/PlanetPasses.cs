@@ -128,7 +128,10 @@ namespace ReAtmo.RenderCore
                 hdrSky = Mathf.Min(10f, hdrSky * 3.6f);
             block.SetVector(ShaderIds.SkyExposure, new Vector4(medium.SkyGain, hdrSky,
                 pv.RestoreMenuDaylight ? 1f : 0f, discSin > 0 ? discSin : 0.00465f));
-            block.SetVector(ShaderIds.CamPos, pv.AtmosphereFrame.MultiplyVector(pv.CameraPosKm));
+            Vector3 eye = pv.AtmosphereFrame.MultiplyVector(pv.CameraPosKm);
+            block.SetVector(ShaderIds.CamPos, eye);
+            block.SetFloat("_RA_SurfaceLift", pv.MapView || pv.RestoreMenuDaylight || !s.ExactComposite
+                ? 0f : medium.SurfaceLift(eye.magnitude));
             Vector4 sunDir = pv.AtmosphereFrame.MultiplyVector(pv.SunDir).normalized;
             // The extra component carries the source radius only for cloud diffraction.
             sunDir.w = s.CloudCorona ? pv.SunDiscRadius : 0;
@@ -424,6 +427,7 @@ namespace ReAtmo.RenderCore
                 if (ready) target.SetTexture("_RC_IceCells", CloudNoise.Ice);
                 // Split UT before casting to float. Both staggered wind samples
                 // must meet exactly at the end of the planet's year.
+                target.SetVector("_RC_BankRotation",layer.BankRotation(time));
                 double turns = layer.YearPhase(time) * 43830.0;
                 target.SetVector("_RC_IceClock", new Vector4((float)(turns-System.Math.Floor(turns)),
                     ready ? 1 : 0, 0, 0));
@@ -1043,6 +1047,7 @@ namespace ReAtmo.RenderCore
                     {
                         if (!ice.NativeAtlas || !ice.Cirrus || ice.CoverageMap==null) continue;
                         block.SetMatrix("_RE_IceFrame",LayerMatrix(pv,ice));
+                        block.SetVector("_RC_BankRotation",ice.BankRotation(pv.Time));
                         block.SetTexture("_RE_IceMap",ice.CoverageMap);
                         block.SetVector("_RE_Ice",new Vector4(pv.RadiusKm+ice.AltitudeKm,
                             ice.MapLongitudeOffset,ice.Opacity,ice.CoverageMap.width));

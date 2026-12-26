@@ -12,7 +12,9 @@ description: >-
   Aircraft can leave wing vortices and jet contrails and cast shadows on nearby clouds.
   Use F7 in flight to adjust reentry effects and the spark temperature threshold.
   Firefly and Emberwake take priority over ReAtmo entry effects.
-  Incompatible with Scatterer and EVE, including Blackrack's Volumetric Clouds.
+  Requires KSP Community Fixes. Incompatible with Scatterer and Environmental
+  Visual Enhancements (EVE and EVE Redux), including Blackrack's Volumetric
+  Clouds when using those runtimes.
   Do not run a second cloud renderer such as Low End Volumetric Clouds or JebRaymarch
   alongside ReAtmo clouds. TUFX is partially compatible. From 1.4.1 FAR takes
   priority for aerodynamics.
@@ -25,12 +27,13 @@ tags:
   - config
   - graphics
   - plugin
+depends:
+  - name: KSPCommunityFixes
 conflicts:
   - name: Scatterer
   - name: EnvironmentalVisualEnhancements
 recommends:
   - name: ParallaxContinued
-  - name: KSPCommunityFixes
 install:
   - file: GameData/ReAtmo
     install_to: GameData

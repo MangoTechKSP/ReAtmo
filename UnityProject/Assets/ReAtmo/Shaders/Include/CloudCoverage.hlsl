@@ -1,5 +1,6 @@
 #ifndef REATMO_CLOUD_COVERAGE_INCLUDED
 #define REATMO_CLOUD_COVERAGE_INCLUDED
+#include "CirrusLayout.hlsl"
 
 // Where a cloud layer has cloud: the large-scale field shared by the 2D layers (evaluated per pixel) and the
 // volumetric layers (baked into a map). Requires AtmosphereCommon.hlsl and Noise.hlsl.
@@ -229,10 +230,13 @@ float2 IceWeather(float3 p, float footprint, float2 atlas, float3 wind, bool res
     float bend = sin(dot(q,float3(0.068,0.025,0.052))+0.28*_RC_Shape.z);
     float phase = dot(q,axis) + 4.2*bend
         + 2.4*cos(dot(q,float3(0.038,-0.026,-0.073))) + _RC_Shape.z;
+    // A little crosswind shear. Only the slow bank and advected fold
+    // steer the fibres. Do not turn them with the fine crystal noise.
+    float4 mass = IceSample(q*0.066 - 0.047*_RC_Shape.z, pitch*0.066);
+    phase += 0.46*mass.x + 0.28*mass.z;
     float crest = sin(2.4*phase + 1.10*sin(0.58*phase) + 0.46*sin(0.94*phase));
     float wave = gentle*crest*(1-smoothstep(0.035,0.116,pitch));
 
-    float4 mass = IceSample(q*0.066 - 0.047*_RC_Shape.z, pitch*0.066);
     float3 parcel = q + 0.54*mass.xyz;
     float4 fold;
     // Wind displaces the edges of the deck. Blend two staggered backtraces
@@ -262,7 +266,7 @@ float2 IceWeather(float3 p, float footprint, float2 atlas, float3 wind, bool res
 
     // Across the edge, the same cloud thins into long combed fall streaks.
     // The phase warp bends over kilometres, fine noise frays the ends.
-    float3 comb = q*0.34 + across*(0.48*phase + 1.35*mass.y + 0.39*fold.x);
+    float3 comb = q*0.34 + across*(0.48*phase + 1.35*mass.y + 0.39*fold.x + 0.085*fold.z);
     float4 feather = IceSample(comb, pitch*5.6);
     float4 hair = IceSample(2.67*comb.zxy + 0.17*feather.xyz, pitch*16);
     float filaments = smoothstep(-0.12,0.27,0.71*feather.x+0.63*hair.y+0.54*fold.y+0.29*rim.z);
@@ -336,7 +340,14 @@ float2 CloudWeather(float3 p, float footprint, bool resolveIce = false)
             atlas.x += (atlas.x-climate)*(contrast-1.0)*transport;
         }
     }
-    if (iceChart) return IceWeather(p, footprint, atlas, wind, resolveIce);
+    if (iceChart)
+    {
+        float region = CirrusLayout(p,footprint);
+        UNITY_BRANCH if (region<=0) return float2(0,0.5);
+        float2 cloud = IceWeather(p,footprint,atlas,wind,resolveIce);
+        cloud.x = lerp(1-_RC_Shell.z,cloud.x,region);
+        return cloud;
+    }
     if (!annual) return saturate(float2(atlas.x + (weather.x-0.5)*0.36,
         weather.y + (atlas.x-0.5)*0.39));
     if (_RC_Map.x > 0.5)

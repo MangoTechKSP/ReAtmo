@@ -175,7 +175,7 @@ namespace ReAtmo.EditorTools
                     CryogenicViews();
                     ReferenceViews();
                 }
-                else if (only == "profiles") PresetViews(only);
+                else if (only == "profiles" || only == "sol-scatter-surface") PresetViews(only);
                 else if (only == "airflow") TestAirflowPrecisions();
                 else if (!string.IsNullOrEmpty(only) && only.StartsWith("dynamic"))
                     DynamicViews(only);
@@ -1317,6 +1317,28 @@ namespace ReAtmo.EditorTools
                         Debug.Log($"[ReAtmoTest] {key}-{kind} changed pixels={changed}");
                         if(changed < 25) throw new Exception("No visible vapour in "+key+"-"+kind);
                     });
+                    if (!far && kind=="sheet")
+                    {
+                        // Fixed camera, constant load. Isolate the movement of
+                        // the condensate from changes in the aircraft's pose.
+                        double epoch=pv.Time;
+                        Color32[] previous=null;
+                        long motion=0;
+                        const int frames=30;
+                        for (int f=0;f<frames;f++)
+                        {
+                            pv.Time=epoch+f/30.0;
+                            Render("vapour-flow-"+f.ToString("D2"),cam,pv,capture:pixels=>
+                            {
+                                if (previous!=null)
+                                    for (int k=0;k<pixels.Length;k++) motion+=Math.Abs(pixels[k].r-previous[k].r);
+                                previous=pixels;
+                            });
+                        }
+                        pv.Time=epoch;
+                        Debug.Log("[ReAtmoTest] vapour motion per frame="+motion/(frames-1));
+                        if(motion<1000*(frames-1)) throw new Exception("Wing sheet stopped moving");
+                    }
                 }
             }
         }
@@ -1455,10 +1477,12 @@ namespace ReAtmo.EditorTools
                     double time = view=="year" ? ice.YearSeconds : view=="drift" ? ice.YearSeconds*0.17 : 0;
                     bool zoom = view=="waves" || view=="patches";
                     block.SetFloat("_Poles", view=="poles" ? 1 : 0);
-                    block.SetFloat("_Zoom", zoom ? 11f/ice.DetailFrequency : 0);
+                    // Sample inside two banks for the detail checks. The global
+                    // pass below independently measures their actual footprint.
+                    block.SetFloat("_Zoom", zoom ? Mathf.Min(0.012f,11f/ice.DetailFrequency) : 0);
                     PlanetPasses.FillField(block, ice, VolumeCloudPass.Phase(ice, time), time);
                     block.SetVector("_RC_Shell", new Vector4(ice.ShellRadiusM/1000, ice.ThicknessKm, ice.Coverage, ice.Opacity));
-                    var rotation = view=="waves" ? Quaternion.Euler(0,243,96) : Quaternion.Euler(0,54,65);
+                    var rotation = view=="waves" ? Quaternion.Euler(0,75,96) : Quaternion.Euler(0,196,65);
                     block.SetMatrix("_RC_WorldToLayer", zoom ? ice.Drift(time)*Matrix4x4.Rotate(rotation) : ice.Drift(time));
                     using (var cb = new CommandBuffer())
                     {
@@ -1489,26 +1513,28 @@ namespace ReAtmo.EditorTools
                             alpha += weight*pixels[k].b/255*ice.Opacity;
                         }
                         Debug.Log($"[ReAtmoTest] {body} 16K clear columns ice coverage={covered/clear:P2} mean alpha={alpha/clear:P2}");
-                        if (clear <= 0 || covered/clear < 0.90 || alpha/clear > 0.08)
+                        // Density of banks, not the optical depth of each tuft.
+                        if (clear<=0 || covered/clear<0.040 || covered/clear>0.060 ||
+                            alpha/covered<0.012 || alpha/covered>0.12)
                             throw new Exception("Clear sky ice coverage or opacity");
-                        for (int c=0;c<2;c++)
+                        for (int c=0;c<3;c++)
                         {
                             var grey = new Color32[pixels.Length];
                             for (int k=0;k<pixels.Length;k++)
                             {
-                                byte value = c==0 ? pixels[k].r : pixels[k].g;
+                                byte value = c==0 ? pixels[k].r : c==1 ? pixels[k].g : (byte)Math.Min(255,5*pixels[k].b);
                                 grey[k] = new Color32(value,value,value,255);
                             }
                             preview.SetPixels32(grey);
                             preview.Apply();
-                            File.WriteAllBytes(Path.Combine(outDir,body+(c==0 ? "-low.png" : "-ice.png")),preview.EncodeToPNG());
+                            File.WriteAllBytes(Path.Combine(outDir,body+(c==0 ? "-low.png" : c==1 ? "-ice.png" : "-banks.png")),preview.EncodeToPNG());
                         }
                     }
                     else
                     {
                         int moved=0;
                         for(int k=0;k<pixels.Length;k++) if(pixels[k].b!=initial[k].b) moved++;
-                        if(time==ice.YearSeconds ? moved!=0 : moved<w*h/5) throw new Exception("Ice motion or year seam");
+                        if (time==ice.YearSeconds ? moved!=0 : moved<w*h/40) throw new Exception("Ice motion or year seam");
                     }
                 }
                 RenderTexture.active=old;
@@ -1550,7 +1576,7 @@ namespace ReAtmo.EditorTools
                     {
                         earthLuts.Build(lutMaterial, air);
                         var pv = new PlanetView { Name=body, CameraPosKm=Vector3.up*(air.GroundRadius+0.16f),
-                            RadiusKm=air.GroundRadius, WorldToBody=Matrix4x4.Rotate(Quaternion.Euler(0,243,96)),
+                            RadiusKm=air.GroundRadius, WorldToBody=Matrix4x4.Rotate(Quaternion.Euler(0,75,96)),
                             UnitsToKm=0.001f, SunDir=light, UseDepth=true, ApplyBackground=true, Medium=air, Luts=earthLuts };
                         pv.Clouds.Add(ice);
                         pv.SunOccluders.Add(ice);
@@ -1558,7 +1584,7 @@ namespace ReAtmo.EditorTools
                         pv.Time=1100;
                         Render("Earth-drift",cam,pv);
                         pv.Time=0;
-                        pv.WorldToBody=Matrix4x4.Rotate(Quaternion.Euler(0,54,65));
+                        pv.WorldToBody=Matrix4x4.Rotate(Quaternion.Euler(0,196,65));
                         Render("Earth-feathers",cam,pv);
                         foreach (int yaw in new[] { 133, 218, 323, 335, 0 })
                         {
@@ -1579,24 +1605,38 @@ namespace ReAtmo.EditorTools
                 if (!earth && Environment.GetEnvironmentVariable("REATMO_ATLAS_CHARTS_ONLY") != "1")
                 {
                     var pv = new PlanetView { Name=body, CameraPosKm=Vector3.up*(medium.GroundRadius+0.16f),
-                        RadiusKm=medium.GroundRadius, WorldToBody=Matrix4x4.Rotate(Quaternion.Euler(0,183,88)),
+                        RadiusKm=medium.GroundRadius, WorldToBody=Matrix4x4.Rotate(Quaternion.Euler(0,124,88)),
                         UnitsToKm=0.001f, SunDir=light, UseDepth=true, ApplyBackground=true, Medium=medium, Luts=luts };
                     Color32[] clear = null;
                     Render("clear-control",cam,pv,capture: pixels => clear=pixels);
                     pv.Clouds.Add(ice);
                     pv.SunOccluders.Add(ice);
-                    Render("clear-ice",cam,pv,capture: pixels =>
+                    void CheckBank(Color32[] pixels,bool overhead)
                     {
                         int changed=0;
                         for(int i=0;i<pixels.Length;i++)
                             if(Math.Abs(pixels[i].r-clear[i].r)>1) changed++;
-                        Debug.Log("[ReAtmoTest] visible high ice pixels="+changed);
-                        if(changed < pixels.Length/20) throw new Exception("Missing ice against clear sky");
-                    });
+                        Debug.Log($"[ReAtmoTest] visible high ice pixels={changed}, overhead={overhead}");
+                        if(overhead && changed<pixels.Length/20) throw new Exception("Missing overhead bank");
+                        if(!overhead && (changed<pixels.Length/200 || changed>pixels.Length/4))
+                            throw new Exception("Expected sparse ice at the bank edge");
+                    }
+                    // The oblique view samples an edge. Aim up into the same
+                    // bank to verify the interior still has substantial cover.
+                    Render("clear-ice",cam,pv,capture:pixels=>CheckBank(pixels,false));
+                    var oblique=cam.transform.rotation;
+                    cam.transform.rotation=Quaternion.Euler(-88,0,0);
+                    pv.Clouds.Clear();
+                    pv.SunOccluders.Clear();
+                    Render("zenith-control",cam,pv,capture:pixels=>clear=pixels);
+                    pv.Clouds.Add(ice);
+                    pv.SunOccluders.Add(ice);
+                    Render("zenith-ice",cam,pv,capture:pixels=>CheckBank(pixels,true));
+                    cam.transform.rotation=oblique;
                     pv.Time=1100;
                     Render("clear-drift",cam,pv);
                     pv.Time=0;
-                    pv.WorldToBody=Matrix4x4.Rotate(Quaternion.Euler(0,243,96));
+                    pv.WorldToBody=Matrix4x4.Rotate(Quaternion.Euler(0,75,96));
                     Render("clear-waves",cam,pv);
                     var forward = cam.transform.rotation;
                     cam.transform.rotation = Quaternion.Euler(-48,90,0);
@@ -1604,9 +1644,9 @@ namespace ReAtmo.EditorTools
                     cam.transform.rotation = Quaternion.Euler(-62,-90,0);
                     Render("clear-waves-backlit",cam,pv);
                     cam.transform.rotation = forward;
-                    pv.WorldToBody=Matrix4x4.Rotate(Quaternion.Euler(0,63,92));
+                    pv.WorldToBody=Matrix4x4.Rotate(Quaternion.Euler(0,277,92));
                     Render("clear-waves-west",cam,pv);
-                    pv.WorldToBody=Matrix4x4.Rotate(Quaternion.Euler(0,54,65));
+                    pv.WorldToBody=Matrix4x4.Rotate(Quaternion.Euler(0,196,65));
                     Render("clear-patches",cam,pv);
                     pv.WorldToBody=Matrix4x4.identity;
                     Render("clear-polar",cam,pv);
@@ -1615,7 +1655,7 @@ namespace ReAtmo.EditorTools
                     {
                         pv.SunDir=Quaternion.Euler(-elevation,66,0)*Vector3.forward;
                         sun.transform.rotation=Quaternion.LookRotation(-pv.SunDir);
-                        pv.WorldToBody=Matrix4x4.Rotate(Quaternion.Euler(0,243,96));
+                        pv.WorldToBody=Matrix4x4.Rotate(Quaternion.Euler(0,75,96));
                         Render("ice-sun-"+elevation,cam,pv);
                     }
                     pv.Volumes.Add(deck);
@@ -1735,7 +1775,7 @@ namespace ReAtmo.EditorTools
                 pv.WorldToBody=Matrix4x4.Rotate(Quaternion.Euler(0,rss ? 323 : 183,96));
                 // Cross the ice with the liquid volume still live. A separate
                 // ice-only test below cannot catch a foreground handoff pop.
-                pv.WorldToBody=Matrix4x4.Rotate(Quaternion.Euler(0,rss ? 218 : 243,96));
+                pv.WorldToBody=Matrix4x4.Rotate(Quaternion.Euler(0,rss ? 75 : 217,96));
                 Color32[] prior = null;
                 foreach (int meters in new[] { -20, -1, 0, 1, 20 })
                 {
@@ -1763,7 +1803,7 @@ namespace ReAtmo.EditorTools
                 pv.Clouds.Remove(deck.Flat);
                 // Inspect the same high cloudlets from inside and from
                 // opposite sides without the lower deck occluding them.
-                pv.WorldToBody = Matrix4x4.Rotate(Quaternion.Euler(0,rss ? 218 : 243,96));
+                pv.WorldToBody = Matrix4x4.Rotate(Quaternion.Euler(0,rss ? 75 : 217,96));
                 foreach (int offset in new[] { -120, -36, 0, 36, 120, 320, 2100, 6400 })
                 {
                     float depth = offset*0.01f;
@@ -1773,7 +1813,7 @@ namespace ReAtmo.EditorTools
                 }
                 // Exactly on the nominal ice sphere the near root is zero.
                 // Compare against an empty sky at the same position.
-                pv.WorldToBody = Matrix4x4.Rotate(Quaternion.Euler(0,rss ? 218 : 243,96));
+                pv.WorldToBody = Matrix4x4.Rotate(Quaternion.Euler(0,rss ? 75 : 217,96));
                 point(ice.AltitudeKm,0,0);
                 pv.Clouds.Remove(ice);
                 pv.SunOccluders.Remove(ice);
@@ -2451,6 +2491,138 @@ namespace ReAtmo.EditorTools
             Debug.Log("[ReAtmoTest] PNG, DDS, tiled G and cube A directions passed");
         }
 
+        // Validate the actual composition on a curved surface. The optional SOL
+        // colour chart is supplied by the tester and never enters the bundle.
+        private static void SurfaceViews(Camera cam, Light sun)
+        {
+            string path = Environment.GetEnvironmentVariable("REATMO_TEST_EARTH_DDS");
+            var surface = new GameObject("Surface exposure patch");
+            garbage.Add(surface);
+            var mesh = new Mesh();
+            var material = new Material(Shader.Find("Standard"));
+            garbage.Add(mesh);
+            garbage.Add(material);
+            material.SetFloat("_Glossiness",0);
+            material.color = new Color(0.28f,0.37f,0.32f);
+            if (!string.IsNullOrEmpty(path))
+            {
+                // Read only the BC7 blocks around the coast, at native resolution.
+                using (var reader = new BinaryReader(File.OpenRead(path)))
+                {
+                    var header = reader.ReadBytes(148);
+                    if (header.Length!=148 || BitConverter.ToInt32(header,0)!=0x20534444 ||
+                        BitConverter.ToInt32(header,16)!=16384 || BitConverter.ToInt32(header,12)!=8192 ||
+                        BitConverter.ToInt32(header,128)!=98 || BitConverter.ToInt32(header,28)<3)
+                        throw new InvalidDataException("Expected a 16K BC7 Earth colour chart");
+                    var patch = new byte[2048*2048];
+                    for(int row=0;row<2048/4;row++)
+                    {
+                        reader.BaseStream.Position=148+((row+3968/4)*16384+14336)*4;
+                        if(reader.Read(patch,row*8192,8192)!=8192) throw new EndOfStreamException();
+                    }
+                    var texture = new Texture2D(2048,2048,TextureFormat.BC7,false);
+                    garbage.Add(texture);
+                    texture.wrapMode=TextureWrapMode.Clamp;
+                    texture.LoadRawTextureData(patch);
+                    texture.Apply(false,true);
+                    material.mainTexture=texture;
+                    material.color=Color.white;
+                }
+            }
+            surface.AddComponent<MeshFilter>().sharedMesh=mesh;
+            surface.AddComponent<MeshRenderer>().sharedMaterial=material;
+            int side=201;
+            var vertices=new Vector3[side*side];
+            var uv=new Vector2[side*side];
+            var triangles=new int[6*(side-1)*(side-1)];
+            int t=0;
+            float radius=medium.GroundRadius;
+            for(int y=0;y<side;y++)
+            for(int x=0;x<side;x++)
+            {
+                int k=x+y*side;
+                Vector3 dir = new Vector3((x-100)*8,radius,(y-40)*8).normalized;
+                vertices[k]=(dir-Vector3.up)*radius;
+                // Look east over Hainan. SOL's DDS wraps at 90 E and U decreases eastward.
+                const float latitude=19.4f, longitude=110.35f;
+                uv[k]=new Vector2(1.25f-longitude/360f-Mathf.Atan2(dir.z,dir.y)/(2*Mathf.PI*Mathf.Cos(latitude*Mathf.Deg2Rad)),
+                    0.5f+latitude/180f-Mathf.Asin(dir.x)/Mathf.PI);
+                uv[k]=new Vector2((uv[k].x*16384-14336)/2048,(uv[k].y*8192-3968)/2048);
+                if(x==0 || y==0) continue;
+                triangles[t++]=k-side-1; triangles[t++]=k-1; triangles[t++]=k;
+                triangles[t++]=k-side-1; triangles[t++]=k; triangles[t++]=k-side;
+            }
+            mesh.vertices=vertices;
+            mesh.uv=uv;
+            mesh.triangles=triangles;
+            mesh.RecalculateNormals();
+            mesh.RecalculateBounds();
+            float gain=medium.HighSurfaceGain;
+            if(gain<=1) throw new Exception("Missing Earth surface calibration");
+            void Pair(string label,float height,float elevation,bool expectLift,bool scaled=false,
+                bool map=false,bool hdr=true)
+            {
+                float unit=scaled ? 6 : 0.001f;
+                cam.nearClipPlane=0.025f/unit;
+                cam.farClipPlane=1400/unit;
+                surface.transform.localScale=Vector3.one/unit;
+                cam.transform.position=Vector3.up*(height/unit);
+                cam.transform.rotation=Quaternion.Euler(22,0,0);
+                cam.fieldOfView=60;
+                Vector3 light=Quaternion.Euler(-elevation,31,0)*Vector3.forward;
+                sun.transform.rotation=Quaternion.LookRotation(-light);
+                sun.intensity=elevation>0 ? 1 : 0;
+                RenderSettings.ambientLight=elevation>0 ? new Color(0.31f,0.33f,0.36f) : new Color(0.02f,0.02f,0.02f);
+                var pv=new PlanetView
+                {
+                    Name="Earth", CameraPosKm=Vector3.up*(radius+height), SunDir=light,
+                    RadiusKm=radius, UnitsToKm=unit, Medium=medium, Luts=luts,
+                    UseDepth=true, UseMeshSurface=scaled, MapView=map, ApplyBackground=true
+                };
+                string prefix="sol-scatter-surface-"+label, suffix=hdr ? "-hdr" : "-ldr";
+                Color32[] before=null, after=null;
+                medium.HighSurfaceGain=1;
+                Render(prefix+"-before"+suffix,cam,pv,capture:p=>before=p);
+                medium.HighSurfaceGain=gain;
+                Render(prefix+"-after"+suffix,cam,pv,capture:p=>after=p);
+                long delta=0;
+                int changed=0, sky=0, clipped=0;
+                for(int n=0;n<after.Length;++n)
+                {
+                    int d=after[n].g-before[n].g;
+                    if(n<after.Length/2)
+                    {
+                        delta+=d;
+                        if(d>0) changed++;
+                        if(after[n].g==255 && before[n].g<255) clipped++;
+                    }
+                    if(n>after.Length*97/100 && d!=0) sky++;
+                    if(!expectLift && (d!=0 || after[n].r!=before[n].r || after[n].b!=before[n].b))
+                        throw new Exception("Unexpected surface calibration in "+label);
+                }
+                Debug.Log($"[ReAtmoTest] SOL {label} mean green lift {2.0*delta/after.Length:F2}, water/land changed {changed}, sky {sky}, clipped {clipped}");
+                if(expectLift && (changed<after.Length/15 || delta<=0 || clipped>after.Length/500 || sky>0))
+                    throw new Exception("High surface or sky mismatch in "+label);
+            }
+            try
+            {
+                Pair("day",38,42,true);
+                Pair("dusk",38,5,true);
+                Pair("ldr",38,12,true,hdr:false);
+                Pair("scaled",65,12,true,true);
+                Pair("upper",110,30,true,true);
+                Pair("night",38,-18,false);
+                Pair("low",3,40,false);
+                Pair("orbit",400,40,false,true);
+                Pair("map",65,40,false,true,true);
+            }
+            finally
+            {
+                medium.HighSurfaceGain=gain;
+                surface.SetActive(false);
+            }
+        }
+
         private static void PresetViews(string only)
         {
             bool gallery = only == "profiles";
@@ -2499,6 +2671,7 @@ namespace ReAtmo.EditorTools
                     LimbHaze = name == "Earth" ? Parse(Read("ATMOSPHERE","limbHaze")) : 0,
                     SkyGain = name == "Earth" ? Parse(Read("ATMOSPHERE","skyGain"), 1f) : 1,
                     HdrDaylightGain = Parse(Read("ATMOSPHERE","hdrDaylightGain"), 1f),
+                    HighSurfaceGain = Parse(Read("ATMOSPHERE","highSurfaceGain"), 1f),
                     OceanDaylight = Parse(Read("ATMOSPHERE","oceanDaylight")),
                     HdrSkyGain = name == "Earth" ? Parse(Read("ATMOSPHERE","hdrSkyGain"), 1f) : 1,
                     RayleighScattering = Optical("RAYLEIGH") / hr, MieScattering = mie,
@@ -2515,6 +2688,13 @@ namespace ReAtmo.EditorTools
                 luts.Release();
                 luts = new AtmosphereLuts();
                 luts.Build(lutMaterial, medium);
+                if (only=="sol-scatter-surface")
+                {
+                    planet.SetActive(false);
+                    drawFlare=false;
+                    SurfaceViews(cam,light);
+                    return;
+                }
                 if (gallery)
                 {
                     mat.color = surface;
@@ -2703,7 +2883,7 @@ namespace ReAtmo.EditorTools
                                 {
                                     Ground("sol-scatter-water-" + tag + "-hdr", only, cam, light,
                                         altitude, -down, 0, down, 64, true, liquid, oceanIce: cirrus,
-                                        oceanYaw: 218, omitIce: !ice, capture: pixels => CheckWater(tag,pixels));
+                                        oceanYaw: 75, weatherUT: 0, omitIce: !ice, capture: pixels => CheckWater(tag,pixels));
                                 }
                                 Water("clear", 8500, 37, false, false);
                                 Water("glint", 8500, 37, true, true);

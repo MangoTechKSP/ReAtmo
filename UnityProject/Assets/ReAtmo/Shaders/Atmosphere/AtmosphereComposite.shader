@@ -27,7 +27,9 @@ Shader "ReAtmo/Atmosphere/Composite"
         float4 _RE_East;
         float4x4 _RV_SkyFrame;
         float4 _RV_SkyIce;
+        float _RA_SurfaceLift;
         #include "../Include/StormField.hlsl"
+        #include "../Include/CirrusLayout.hlsl"
         Texture2D _RE_IceMap;
         float4x4 _RE_IceFrame;
         float4 _RE_Ice; // radius, longitude offset, opacity, atlas width
@@ -45,7 +47,8 @@ Shader "ReAtmo/Atmosphere/Composite"
                              asin(clamp(p.y,-1,1))/RA_PI+0.5);
             float lod=log2(max(1.4,b*0.009*_RE_Ice.w/(2*RA_PI*_RE_Ice.x)));
             float ice=_RE_IceMap.SampleLevel(re_linear_clamp_sampler,uv,lod).g;
-            return exp(-_RE_Ice.z*(0.029+0.31*ice*ice)/max(0.32,dot(normal,dir)));
+            float bank=CirrusLayout(p,b*0.009/_RE_Ice.x);
+            return exp(-bank*_RE_Ice.z*(0.029+0.31*ice*ice)/max(0.32,dot(normal,dir)));
         }
 
         // Optically thin ice: one shell intersection per deck. No extra
@@ -119,12 +122,13 @@ Shader "ReAtmo/Atmosphere/Composite"
         }
 
         // Returns false when the pixel is not affected by this planet's atmosphere.
-        bool MarchAtmosphere(FullscreenVaryings i, bool skyPass, out float3 inscatter, out float3 transmittance, out float shadow, out float beam)
+        bool MarchAtmosphere(FullscreenVaryings i, bool skyPass, out float3 inscatter, out float3 transmittance, out float shadow, out float beam, out float surfaceLift)
         {
             inscatter = 0.0;
             transmittance = 1.0;
             shadow = 1.0;
             beam = 1.0;
+            surfaceLift = 0.0;
 
             PlanetRay ray = BuildPlanetRay(i,!skyPass);
             float cloudVisibility=1;
@@ -164,7 +168,21 @@ Shader "ReAtmo/Atmosphere/Composite"
             if (tEnd <= tStart) return false;
 
             float span = tEnd - tStart;
-            float hB = length(ray.origin + ray.dir * tEnd) - rg;
+            float3 endPoint = ray.origin + ray.dir * tEnd;
+            float hB = length(endPoint) - rg;
+            // Only a ground hit can receive the flight exposure. The sun may
+            // already be below the horizon here while the aircraft is in sun.
+            // Reuse the existing ray so no additional depth read is needed.
+            UNITY_BRANCH if (!skyPass && _RA_SurfaceLift>0 && ray.hasSurface && ray.surfaceT<=a1)
+            {
+                float3 up = endPoint / max(rg+hB,1e-4);
+                float day = smoothstep(-0.105,0.055,dot(up,_RA_SunDir.xyz));
+                float incidence = smoothstep(0.025,0.24,-dot(up,ray.dir));
+                float land = 1-smoothstep(0.0016,0.0026,abs(hB)/rg);
+                float height = max(0.0005,ray.originRadius-rg);
+                float distant = smoothstep(0.40,0.82,ray.surfaceT/height);
+                surfaceLift = _RA_SurfaceLift * day * incidence * land * distant;
+            }
             // The two endpoints of a limb ray can both be in vacuum, while
             // its midpoint is in dense air. Allocate samples on both sides
             // of closest approach without increasing the ray's step budget.
@@ -391,14 +409,14 @@ Shader "ReAtmo/Atmosphere/Composite"
             float4 Frag(FullscreenVaryings i) : SV_Target
             {
                 float3 lum, trans;
-                float shadow,beam;
+                float shadow,beam,surfaceLift;
                 // The water integral replaces the air path even in shallow
                 // water. ApplyEnvironment still checks which camera owns the pixel.
                 if(_RE_Surface.x>0.5 && _RE_Origin.w>0.5 && _RE_WaterClearance<0)
                 {
-                    lum=0; trans=1; shadow=1; beam=1;
+                    lum=0; trans=1; shadow=1; beam=1; surfaceLift=0;
                 }
-                else if (!MarchAtmosphere(i, false, lum, trans, shadow, beam)) discard;
+                else if (!MarchAtmosphere(i, false, lum, trans, shadow, beam, surfaceLift)) discard;
 
                 float4 scene = tex2Dlod(_RA_SceneCopy, float4(SceneCopyUV(i), 0.0, 0.0));
                 UNITY_BRANCH if (any(_RE_Surface.xyz > 0.001) || any(_RE_Weather.xyz > 0.001) ||
@@ -408,6 +426,12 @@ Shader "ReAtmo/Atmosphere/Composite"
                 scene.rgb *= _RA_Flags.z > 0.5 ? pow(shadow, 1.0 / 2.2) : shadow;
 
                 float3 sceneLinear = TargetToLinear(scene.rgb);
+                // Lift surface colour before view extinction. Preserve the
+                // colour ratios and leave sun glitter, sky and cloud emission
+                // alone. This curve remains monotonic up to the profile cap.
+                float peak = max(sceneLinear.r,max(sceneLinear.g,sceneLinear.b));
+                float shoulder = saturate(1-peak);
+                sceneLinear *= 1+surfaceLift*shoulder*shoulder/(1+3*max(0,peak));
                 UNITY_BRANCH if (_RA_SkyExposure.z > 0.5)
                 {
                     PlanetRay ray = BuildPlanetRay(i);
@@ -457,8 +481,8 @@ Shader "ReAtmo/Atmosphere/Composite"
             float4 Frag(FullscreenVaryings i) : SV_Target
             {
                 float3 lum, trans;
-                float shadow,beam;
-                if (!MarchAtmosphere(i, false, lum, trans, shadow, beam)) discard;
+                float shadow,beam,unusedLift;
+                if (!MarchAtmosphere(i, false, lum, trans, shadow, beam, unusedLift)) discard;
 
                 float3 sky = LinearToTarget(Tonemap(lum));
                 float t = dot(trans, float3(0.2126, 0.7152, 0.0722)) * shadow;
@@ -488,8 +512,8 @@ Shader "ReAtmo/Atmosphere/Composite"
             #pragma fragment Sky
             float4 Sky(FullscreenVaryings i):SV_Target
             {
-                float3 light,trans; float shadow,beam;
-                if(!MarchAtmosphere(i,true,light,trans,shadow,beam)) return 0;
+                float3 light,trans; float shadow,beam,unusedLift;
+                if(!MarchAtmosphere(i,true,light,trans,shadow,beam,unusedLift)) return 0;
                 return float4(LinearToTarget(Tonemap(light)),1);
             }
             ENDCG
