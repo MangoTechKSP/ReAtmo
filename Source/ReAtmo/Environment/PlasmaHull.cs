@@ -1,4 +1,6 @@
 using UnityEngine;
+using ReAtmo.RenderCore;
+using System.Collections.Generic;
 
 namespace ReAtmo
 {
@@ -17,6 +19,11 @@ namespace ReAtmo
             public Vector3 Center, X, Y, Z;
             public bool Wing;
         }
+        // The bounding boxes are still useful for area, sparks and fallback.
+        // Only the first opaque intersection along each stream emits a bow.
+        public readonly List<EntrySurface> Surfaces = new List<EntrySurface>(64);
+        readonly List<Material> materials = new List<Material>(8);
+        bool haveSurfaces;
         const int Points = 16;
         const int Normals = Points * 2;
         readonly System.Collections.Generic.List<HullBox> boxes = new System.Collections.Generic.List<HullBox>(64);
@@ -50,6 +57,8 @@ namespace ReAtmo
         {
             canopies.Clear();
             boxes.Clear();
+            Surfaces.Clear();
+            haveSurfaces = false;
             profileReady = false;
             vessel = null;
             reference = null;
@@ -57,7 +66,7 @@ namespace ReAtmo
             nextFit = 0;
         }
 
-        internal bool TryFit(Vessel craft, out Vector3 worldCenter, out Vector3 halfSize)
+        internal bool TryFit(Vessel craft, out Vector3 worldCenter, out Vector3 halfSize, bool needSurfaces)
         {
             if (craft == null || craft.ReferenceTransform == null)
             {
@@ -67,7 +76,7 @@ namespace ReAtmo
             }
             Transform frame = craft.ReferenceTransform;
             float now = Time.realtimeSinceStartup;
-            if (craft != vessel || frame != reference || partCount != craft.parts.Count ||
+            if (craft != vessel || frame != reference || partCount != craft.parts.Count || (needSurfaces && !haveSurfaces) ||
                 (now >= nextFit && Time.timeScale > 0))
             {
                 vessel = craft;
@@ -77,6 +86,8 @@ namespace ReAtmo
                 valid = false;
                 profileReady = false;
                 boxes.Clear();
+                Surfaces.Clear();
+                haveSurfaces = needSurfaces;
                 canopies.Clear();
                 bounds = default;
                 Quaternion inverse = Quaternion.Inverse(frame.rotation);
@@ -120,7 +131,19 @@ namespace ReAtmo
                         if (!(center.sqrMagnitude < 250f*250f && span.sqrMagnitude < 125f*125f &&
                               span.sqrMagnitude > 1e-8f)) continue;
                         if (!part.ShieldedFromAirstream)
+                        {
                             boxes.Add(new HullBox { Center = center, X = x, Y = y, Z = z, Wing = wing });
+                            if (needSurfaces)
+                            {
+                                renderer.GetSharedMaterials(materials);
+                                int count = Mathf.Min(materials.Count, filter.sharedMesh.subMeshCount);
+                                for (int sub = 0; sub < count; sub++)
+                                    if (materials[sub] != null && materials[sub].renderQueue <= 2500 &&
+                                        filter.sharedMesh.GetTopology(sub) == MeshTopology.Triangles)
+                                        Surfaces.Add(new EntrySurface(filter, sub, wing));
+                                materials.Clear();
+                            }
+                        }
                         if (!valid) bounds = new Bounds(center, 2f * span);
                         else
                         {
@@ -131,11 +154,16 @@ namespace ReAtmo
                     }
                     canopies.Clear();
                 }
+                // Prefer large surfaces over small fittings on highly detailed craft.
+                if (Surfaces.Count > 128) Surfaces.Sort(BySize);
             }
             worldCenter = frame.position + frame.rotation * bounds.center;
             halfSize = bounds.extents;
             return valid;
         }
+
+        static int BySize(EntrySurface a, EntrySurface b) =>
+            b.Renderer.bounds.size.sqrMagnitude.CompareTo(a.Renderer.bounds.size.sqrMagnitude);
 
         // The first radial direction is projected starboard. The second basis
         // axis completes a right-handed frame with the upstream direction.

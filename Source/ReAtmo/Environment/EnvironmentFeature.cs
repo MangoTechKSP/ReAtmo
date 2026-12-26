@@ -557,7 +557,11 @@ namespace ReAtmo
             var entry = EntryControls.Current;
             bool plasma = reentryPlasma.Value && !externalPlasma && entry.Enabled && entry.Intensity > 0 &&
                 (entry.Glow || entry.Bow || entry.Plasma || entry.Fill || entry.Sparks);
+#if DEBUG
             bool preview = plasma && EntryControls.Preview;
+#else
+            const bool preview = false;
+#endif
             float density = (float)craft.atmDensity;
             bool inAir = density > 0 && !float.IsInfinity(density);
             if ((!plasma && !bowShock.Value) || (!inAir && !preview)) return;
@@ -591,7 +595,8 @@ namespace ReAtmo
             if (!preview && strength <= 0 && (!moving ||
                 !(PlanetPasses.EntryHeat(speed, mach, density, 0.65f, ambient, gamma, threshold) > 0))) return;
             var radius = 0.5f * craft.vesselSize;
-            bool fitted = plasmaHull.TryFit(craft, out Vector3 hullCenter, out Vector3 hullRadius);
+            bool fitted = plasmaHull.TryFit(craft, out Vector3 hullCenter, out Vector3 hullRadius,
+                entry.Geometry && (preview || moving));
             if (fitted)
             {
                 at = (hullCenter - camera) * 0.001f;
@@ -613,6 +618,7 @@ namespace ReAtmo
                 if (strength > 0) BowShockPass.Fit(view, at, radius * 0.001f, frame, upstream, mach, strength, pressurePa);
             }
 
+#if DEBUG
             // Override visual inputs only after all real shock data is final.
             if (preview)
             {
@@ -621,11 +627,17 @@ namespace ReAtmo
                 if (upstream.sqrMagnitude < 0.5f) upstream = craft.ReferenceTransform.up;
                 mach = Mathf.Lerp(2f, 24f, heat);
             }
+#endif
             if (!(heat > 0)) return;
             view.Entry = entry;
             // Ignore hot cargo in closed bays. Preview changes visual input only.
+#if DEBUG
             view.PlasmaSkinK = preview ? Mathf.Lerp(300f, 3000f, heat) : HottestExposedSkin(craft);
+#else
+            view.PlasmaSkinK = HottestExposedSkin(craft);
+#endif
             view.PlasmaProfileCount = 0;
+            view.PlasmaSurfaces = fitted && entry.Geometry ? plasmaHull.Surfaces : null;
             if (fitted && entry.Geometry)
                 view.PlasmaProfileCount = plasmaHull.Profile(upstream, view.PlasmaProfile, entry.Wings,
                     out view.PlasmaArea, out view.PlasmaBluntness);

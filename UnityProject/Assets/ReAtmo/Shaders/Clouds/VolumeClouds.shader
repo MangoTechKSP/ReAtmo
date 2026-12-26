@@ -439,6 +439,11 @@ Shader "ReAtmo/Clouds/Volume"
                 // Keep several vertical samples even on a nadir ray through a
                 // thin deck. The remaining-step floor still bounds grazing work.
                 float orbitalStride = span / max(1e-6, highOrbit * (8.0 - 2.0 * unresolved));
+                // Invert a gently accelerating quadratic schedule over
+                // the remaining path. A distant horizon must not force
+                // kilometre-sized intervals through the nearest cumulus.
+                float concentrate = _RV_NativeDeck * (1-highOrbit) *
+                    smoothstep(0.012,0.078,span*_RV_Noise.x/stepBudget);
                 bool second = false;
                 float fineStep = 0;
                 int substeps = 0;
@@ -464,8 +469,10 @@ Shader "ReAtmo/Clouds/Volume"
                     // classifying the surface from a separate weather sample.
                     float stride = lerp(1.22, 0.72, smoothstep(0.002, 0.045, prevDensity))
                         + 0.52 * smoothstep(0.16, 0.42, prevDensity);
-                    float spacing = max(min(nominal * stride, orbitalStride),
-                        pathLeft / remainingSteps);
+                    float progress = saturate(s / stepBudget);
+                    float weight = (0.12+1.76*progress+0.88/stepBudget)/(1+0.88*progress);
+                    float floorStep = pathLeft / remainingSteps * lerp(1,weight,concentrate);
+                    float spacing = max(min(nominal * stride, orbitalStride),floorStep);
                     if (!second && s < localSteps && localWeight > 0.0)
                     {
                         float u = (s + 0.5) / localSteps;
@@ -504,7 +511,10 @@ Shader "ReAtmo/Clouds/Volume"
                     // The ray covers a whole reduced-buffer texel. Preserve
                     // the near detail and filter progressively at distance.
                     float footprint = t * _RA_March.z;
-                    footprint *= lerp(1.0,sqrt(max(1.0,_RV_Light.z)),smoothstep(0.002,0.038,footprint*_RV_Noise.x));
+                    // PixelAngle already includes the buffer divisor. Keep a
+                    // small extra margin at distance without blurring nearby cells.
+                    footprint *= lerp(1.0,sqrt(max(1.0,_RV_Light.z)),smoothstep(0.002,0.038,footprint*_RV_Noise.x) *
+                        (1 - 0.72*_RV_NativeDeck));
                     // Keep density filtering continuous across the wake bound.
                     // Local substeps resolve the displacement without resampling finer noise.
                     // Coarsen the integration intervals under a manual work
@@ -544,12 +554,12 @@ Shader "ReAtmo/Clouds/Volume"
                     // dense interface. Start at the last empty sample so an
                     // edge between the two coarse samples is included. These
                     // samples come out of the existing march budget.
-                    UNITY_BRANCH if(!refining && edgeBudget>0 && nearTop>0.5 && prevDensity<0.012 && density>=0.012 &&
+                    UNITY_BRANCH if(!refining && edgeBudget>0 && nearTop>0.01 && prevDensity<0.012 && density>=0.012 &&
                         dt*sigma>0.09 && s+14<maxSteps && dt>nearStep*1.1 && wake.x+wake.y==0)
                     {
                         float back = prevDensity<=0 && through>0.999 && !second ? dt*(1.0-samplePhase) : 0;
                         cursor=max(startA,lo-back);
-                        fineStep=dt*0.32;
+                        fineStep=dt*lerp(0.86,0.32,smoothstep(0.01,0.62,nearTop));
                         substeps=12;
                         edgeBudget--;
                         continue;
@@ -627,7 +637,7 @@ Shader "ReAtmo/Clouds/Volume"
                         float blocker;
                         UNITY_BRANCH if(localCover<=0) blocker=0;
                         else if (k > 0 && _RV_Morphology > 0.5 && _RV_Morphology < 1.5 &&
-                                 !(k==1 && overhead>0.25 && lightSteps>=4 && lightSpan*_RV_Noise.x<0.045))
+                                 !(k==1 && _RV_NativeDeck>0 && lightSteps>=4 && lightSpan*_RV_Noise.x<0.045))
                             blocker = BroadSolarDensity(q, qr, lightSpan);
                         else
                         {
@@ -656,7 +666,7 @@ Shader "ReAtmo/Clouds/Volume"
                         float3 farPoint=p+sunL*(along+tail*0.31);
                         float farR=length(farPoint);
                         float tailWeight=TerrainProbe(relative+_RA_SunDir.xyz*(along+tail*.31),farPoint,farR);
-                        float farHeight=saturate((farR-rb)/thickness);
+                        float farHeight=saturate((farR-rb)/thickness*(1+_RV_Crown));
                         float2 field=LayerWeather(farPoint/farR,tail*0.11/r);
                         float coverage=field.x;
                         float ceiling=_RV_Morphology>0 ? 0.28+0.43*smoothstep(0.14,0.87,field.y)+0.28*coverage
@@ -707,6 +717,18 @@ Shader "ReAtmo/Clouds/Volume"
                         float exposed = exp(-depth*0.84);
                         float baseShade = (1-smoothstep(0.05,0.43,h))*(1-exposed);
                         source *= lerp(float3(1,1,1), float3(0.73,0.81,0.92),baseShade);
+                        // Bright, nearly neutral droplets where the sunward
+                        // path is short. Retain the blue bounce in cavities,
+                        // twilight colour and the original shadow visibility.
+                        float daylight = smoothstep(0.06,0.54,muSun);
+                        float litFace = daylight * exp(-depth*0.60) * occlusion;
+                        // Soft skylight reaches shaded flanks via neighbouring
+                        // droplets. It vanishes in the lower, dense interior.
+                        source += sky * (0.012*daylight*_RV_Light.y*(0.30+0.70*skylight));
+                        float white = dot(source,float3(0.2126,0.7152,0.0722));
+                        float headroom = rcp(1+white*2.2);
+                        source += litFace * (1.26*headroom*source*(0.61+0.39*rim)
+                            + 0.68*(white-source));
                         float silver = smoothstep(0.46,0.99,cosTheta) * exposed;
                         source += sun*occlusion*(0.012*silver*saturate(1-density)*saturate(0.5+facing));
                     }

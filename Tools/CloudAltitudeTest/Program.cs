@@ -95,6 +95,28 @@ internal static class CloudAltitudeTest
         if (!ok) failures++;
     }
 
+    static void IceBounds(float radiusKm, FlatCloudLayer ice, FlatCloudLayer liquid)
+    {
+        var view = new PlanetView { RadiusKm = radiusKm };
+        view.Clouds.Add(liquid);
+        if (view.OuterRadiusKm != radiusKm + liquid.AltitudeKm)
+            throw new Exception("Liquid proxy should still intersect its centre sphere");
+        view.Clouds.Add(ice);
+        view.SunOccluders.Add(ice);
+        float centre = radiusKm + ice.AltitudeKm, half = 0.5f * ice.ThicknessKm;
+        if (view.OuterRadiusKm != centre + half)
+            throw new Exception("Ice top clipped by planet bounds");
+        // Both the distant Sun and a nearby light can be obscured in the
+        // upper half of the layer, where a zero-thickness shell misses both.
+        var up = UnityEngine.Vector3.up;
+        view.CameraPosKm = up * (centre + 0.5f * half);
+        if (!SunFlarePass.CloudsInRange(view, up, 0, 0) || !SunFlarePass.CloudsInRange(view, up, 2, 0))
+            throw new Exception("Light mask clipped inside upper ice");
+        view.CameraPosKm = up * (centre + 2 * half);
+        if (SunFlarePass.CloudsInRange(view, up, 0, 0) || SunFlarePass.CloudsInRange(view, up, 2, 0))
+            throw new Exception("Light mask retained above ice");
+    }
+
     static void AtlasScale(string body, double reference, double height, bool embedded)
     {
         foreach (double scale in new[] { 1, 0.25, 2 })
@@ -108,6 +130,7 @@ internal static class CloudAltitudeTest
             var config = new CloudLayerConfig { Name = "Test", Volumetric = true, Node = node };
             var volume = VolumeLayerBuilder.Build(config,body+"@Test",radius,atmosphere);
             var ice = volume.ApplyAtlas(body,null,radius,atmosphere,1234567,embedded);
+            IceBounds((float)(radius * 0.001), ice, volume.Flat);
             double altitude = (embedded ? 0.02 * height : 1500) * scale;
             double depth = (embedded ? 0.05 * height : 4000) * scale;
             double crown = body == "Earth" ? Math.Min(1.8 * scale, 0.22 * depth / 1000) : 0;
@@ -122,6 +145,38 @@ internal static class CloudAltitudeTest
                 throw new Exception("Atlas scale mismatch "+body+" "+scale);
         }
         Console.WriteLine("PASS {0} {1} atlas at 1x, 1/4x and 2x",body,embedded ? "embedded" : "default");
+    }
+
+    static void WeatherMotion()
+    {
+        bool enabled = WindField.Enabled;
+        try
+        {
+            foreach (double scale in new[] { 1d, 0.25d, 2d })
+            {
+                double year = EarthWeather.Year * Math.Pow(scale, 1.5);
+                double radius = 6371000d * scale;
+                int count = (int)Math.Round(year / (21600d * scale));
+                WindField.Enabled = true;
+                EarthWeather.AirMasses(0, year, radius, out var start, out var next);
+                EarthWeather.AirMasses(1, year, radius, out var end, out var repeat);
+                EarthWeather.AirMasses(-1e-7 / count, year, radius, out var prior, out var last);
+                EarthWeather.AirMasses(0.5 / count, year, radius, out var mid, out var midNext);
+                EarthWeather.AirMasses(1.0000001 / count, year, radius, out var joined, out var successor);
+                if (start.sqrMagnitude != 0 || end.sqrMagnitude != 0 || (next-repeat).sqrMagnitude > 1e-12f ||
+                    (last-start).sqrMagnitude - last.w*last.w > 1e-10f || prior.w < 0.99999f ||
+                    Math.Abs(mid.w - 0.5f)>1e-5f || (midNext-next).sqrMagnitude>1e-10f ||
+                    Math.Abs(next.w * radius - year/count)>0.01 || joined.sqrMagnitude<1e-6f ||
+                    Math.Abs(joined.x-next.x)+Math.Abs(joined.y-next.y)+Math.Abs(joined.z-next.z)>1e-5f ||
+                    (successor-next).sqrMagnitude<1e-6f)
+                    throw new Exception("Air mass trajectory or annual seam mismatch at " + scale);
+                WindField.Enabled = false;
+                EarthWeather.AirMasses(0.17, year, radius, out var a, out var b);
+                if (a.sqrMagnitude != 0 || b.sqrMagnitude != 0) throw new Exception("Disabled atlas wind");
+            }
+        }
+        finally { WindField.Enabled = enabled; }
+        Console.WriteLine("PASS advancing air masses, forecast joins, wind switch and year seam at 1x, 1/4x and 2x");
     }
 
     static void Daylight()
@@ -183,6 +238,19 @@ internal static class CloudAltitudeTest
         Console.WriteLine("PASS per-nozzle thrust, ice persistence, spacing and spreading");
     }
 
+    static void JetPlumes()
+    {
+        var method = typeof(VolumeCloudLayer).Assembly.GetType("ReAtmo.EngineWind")
+            .GetMethod("AirBreathing", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static);
+        var jet = (Func<EngineType, bool, bool>)Delegate.CreateDelegate(typeof(Func<EngineType, bool, bool>), method);
+        if (!jet(EngineType.Turbine, false) || !jet(EngineType.ScramJet, false) ||
+            !jet(EngineType.Generic, true) || !jet(EngineType.LiquidFuel, true) ||
+            jet(EngineType.LiquidFuel, false) || jet(EngineType.SolidBooster, false) ||
+            jet(EngineType.Generic, false) || jet(EngineType.Nuclear, false))
+            throw new Exception("Jet and rocket plume classification");
+        Console.WriteLine("PASS air-breathing and closed-cycle plume classification");
+    }
+
     static void WingVapour()
     {
         var pull = WingVortices.Strength(181,14500,21,4.7f,0.77f,282);
@@ -225,9 +293,11 @@ internal static class CloudAltitudeTest
             AtlasScale("Laythe",500000,50000,builtIn);
         }
         Daylight();
+        WeatherMotion();
         Lightning();
         Contrails();
         WingVapour();
+        JetPlumes();
         Check("Kerbin", 600000, 70000, "0m", "200m", 0, 200);
         Check("Earth", 6371000, 140000, "0H", "1km", 0, 1000);
         Check("Scaled", 1500000, 90000, "0R", "0.0002H", 0, 50);

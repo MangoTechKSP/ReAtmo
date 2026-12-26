@@ -399,6 +399,40 @@ namespace ReAtmo.RenderCore
             return velocity;
         }
 
+        // Choose a different neighbourhood of the native climate field at
+        // each forecast boundary. Random access makes time warp, reverts and
+        // negative UT deterministic. Interval zero is the original chart.
+        static Vector4 AirMass(int index)
+        {
+            if (index == 0) return Vector4.zero;
+            uint state = unchecked((uint)index * 2654435761u);
+            return new Vector4((Random01(ref state) - 0.5f) * 0.22f,
+                (Random01(ref state) - 0.5f) * 0.43f,
+                (Random01(ref state) - 0.5f) * 0.22f, 0);
+        }
+
+        // Use about six hours per system at full size. The interval scales
+        // with radius so the same wind in m/s covers the same angular arc.
+        // Rounding the number of systems, not the time, closes the orbit.
+        public static void AirMasses(double phase, double year, double radius,
+            out Vector4 current, out Vector4 next)
+        {
+            if (!WindField.Enabled)
+            {
+                current = next = Vector4.zero;
+                return;
+            }
+            radius = Math.Max(1, radius);
+            int periods = (int)Math.Min(65536, Math.Max(2,
+                Math.Round(year * 6371000.0 / (21600.0 * radius))));
+            double position = (phase - Math.Floor(phase)) * periods;
+            int slot = Math.Min(periods - 1, (int)position);
+            current = AirMass(slot);
+            next = AirMass((slot + 1) % periods);
+            current.w = (float)(position - slot);
+            next.w = (float)(year / periods / radius);
+        }
+
         public static void Bind(MaterialPropertyBlock block, double time)
         {
             double phase = Phase(time);

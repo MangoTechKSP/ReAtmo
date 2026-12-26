@@ -53,6 +53,11 @@ namespace ReAtmo
 
         public bool IsOwnerPort(int index) => sources[index] != null && sources[index].vessel == Owner;
 
+        // Use the firing module, not the whole part. A dual-mode engine
+        // can switch from an air-breathing jet to a closed-cycle rocket.
+        internal static bool AirBreathing(EngineType type, bool hasIntake) =>
+            hasIntake || type == EngineType.Turbine || type == EngineType.ScramJet;
+
         public bool HasTrailSource(bool smoke, bool contrails)
         {
             for (int i = 0; i < Count; i++)
@@ -111,7 +116,7 @@ namespace ReAtmo
                         else if (propellant.name == "XenonGas") plume = PlumeFuel.Ion;
                     }
                 if (fuel == 1) plume = PlumeFuel.Solid;
-                if (fuel == 2) plume = PlumeFuel.Jet;
+                if (AirBreathing(engine.engineType, fuel == 2)) plume = PlumeFuel.Jet;
                 // Electric fans can consume intake air without emitting water.
                 if (fuel == 2 && !combustion) fuel = 0;
                 bool needsTrailKey = fuel != 0;

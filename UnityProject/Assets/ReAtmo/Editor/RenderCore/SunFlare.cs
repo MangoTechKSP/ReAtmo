@@ -74,8 +74,12 @@ namespace ReAtmo.RenderCore
     public static class SunFlarePass
     {
         public const string FlareShader = "ReAtmo/Optics/Lens";
-        private static readonly int sensor = Shader.PropertyToID("_RL_Sensor");
-        private static readonly int cloudMask = Shader.PropertyToID("_RL_CloudMask");
+        // Keep geometry queries independent of the graphics device.
+        private static class LensTargets
+        {
+            internal static readonly int Sensor = Shader.PropertyToID("_RL_Sensor");
+            internal static readonly int CloudMask = Shader.PropertyToID("_RL_CloudMask");
+        }
 
         // Thin spherical surfaces in millimetres, traced once per domain. Each
         // selected path reflects at the rear surface, then a front surface,
@@ -248,7 +252,7 @@ namespace ReAtmo.RenderCore
                 foreach (var layer in planet.Volumes)
                     outer = Mathf.Max(outer, planet.RadiusKm + layer.BottomKm + Mathf.Max(0.05f, layer.ThicknessKm) + VolumeCloudPass.CrownKm(planet.Volumes,layer));
                 foreach (var layer in planet.SunOccluders)
-                    outer = Mathf.Max(outer, planet.RadiusKm + layer.AltitudeKm);
+                    outer = Mathf.Max(outer, layer.OuterRadiusKm(planet.RadiusKm));
                 if (radius <= outer + 0.003f) return true;
                 float margin = radius * (disc + 0.000002f) + 0.003f;
                 float size = ray.magnitude;
@@ -262,7 +266,7 @@ namespace ReAtmo.RenderCore
                 if (layer.CoverageReady && altitude + reach >= layer.BottomKm &&
                     altitude - reach <= layer.BottomKm + Mathf.Max(0.05f, layer.ThicknessKm) + VolumeCloudPass.CrownKm(planet.Volumes,layer)) return true;
             foreach (var layer in planet.SunOccluders)
-                if (Mathf.Abs(altitude - layer.AltitudeKm) <= reach) return true;
+                if (Mathf.Abs(altitude - layer.AltitudeKm) <= reach + layer.ShellHalfDepthKm) return true;
             return false;
         }
 
@@ -328,6 +332,7 @@ namespace ReAtmo.RenderCore
             float weight = controls.Intensity * view.Style.Intensity * view.Brightness * edge;
             if (weight <= 0.0001f) return;
 
+            int sensor = LensTargets.Sensor, cloudMask = LensTargets.CloudMask;
             bool masked = (volume != null || flat != null) && view.Clouds.Count > 0;
             if (masked)
             {

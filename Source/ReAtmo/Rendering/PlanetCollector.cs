@@ -104,10 +104,12 @@ namespace ReAtmo.Rendering
             pv.UseScaledTerrainDepth = false;
             pv.TerrainLift=pv.MountainClouds=false;
             pv.RestoreMenuDaylight = false;
+            pv.MapView = false;
             pv.TornadoOrigin = pv.TornadoMotion = Vector4.zero;
             pv.PlasmaCenter = Vector4.zero;
             pv.Entry=null;
             pv.PlasmaProfileCount=0;
+            pv.PlasmaSurfaces=null;
             pv.PlasmaPreview=false;
             pv.PlasmaSkinK=pv.PlasmaArea=pv.PlasmaBluntness=pv.PlasmaActualHeat=0;
             pv.BowShock = pv.BowFlow = Vector4.zero;
@@ -188,6 +190,7 @@ namespace ReAtmo.Rendering
 
                 PlanetView pv = Rent(e, a);
                 SetBodyPosition(pv, b.Body, camLocal);
+                pv.MapView = ReAtmoScene.MapActive;
                 pv.UnitsToKm = (float)(ScaledSpace.ScaleFactor / 1000.0);
                 pv.ApplyBackground = true;
                 Renderer renderer = b.ScaledRenderer;
@@ -209,6 +212,11 @@ namespace ReAtmo.Rendering
 
                 pv.UseMeshSurface = UsesMirageScaledSurface(renderer, cam, kind);
                 pv.UseDepth = pv.UseMeshSurface;
+                // Map depth may belong to a marker or another body. Accept only
+                // front-facing relief near the map planet, otherwise use its
+                // analytic sphere. Gas giants keep their oblate mesh.
+                if (pv.MapView && pv.UseMeshSurface && kind == ScaledMaterial.Mirage)
+                    pv.UseScaledTerrainDepth = true;
                 if (b.Body == rc.Frame.MainBody)
                 {
                     var lighting = FeatureRegistry.Get<Atmosphere.AtmosphereFeature>();
@@ -256,7 +264,7 @@ namespace ReAtmo.Rendering
         {
             float radius = 0;
             if (layers != null)
-                foreach (FlatCloudLayer layer in layers) radius = Mathf.Max(radius,pv.RadiusKm+layer.AltitudeKm);
+                foreach (FlatCloudLayer layer in layers) radius = Mathf.Max(radius,layer.OuterRadiusKm(pv.RadiusKm));
             return radius;
         }
 

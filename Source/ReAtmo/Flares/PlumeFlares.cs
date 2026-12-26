@@ -25,7 +25,6 @@ namespace ReAtmo.Flares
             switch (fuel)
             {
                 case EngineWind.PlumeFuel.Solid: gain = 1.10f; return new Color(1, .57f, .28f);
-                case EngineWind.PlumeFuel.Jet: gain = .55f; return new Color(1, .73f, .51f);
                 case EngineWind.PlumeFuel.Hydrogen: gain = .38f; return new Color(.63f, .79f, 1);
                 case EngineWind.PlumeFuel.Methane: gain = .70f; return new Color(.67f, .77f, 1);
                 case EngineWind.PlumeFuel.Ion: gain = .06f; return new Color(.40f, .73f, 1);
@@ -56,6 +55,8 @@ namespace ReAtmo.Flares
                 // snapshot. Check current ownership and follow interpolated gimbals.
                 if (!engines.IsOwnerPort(i)) continue;
                 EngineWind.PlumePort port = engines.Plumes[i];
+                // Skip jets before projection so they cannot compete with rocket nozzles.
+                if (port.Fuel == EngineWind.PlumeFuel.Jet) continue;
                 Transform tr = port.Transform;
                 if (tr == null || !tr.gameObject.activeInHierarchy || !(port.Thrust > 0)) continue;
                 Vector3 nozzle = tr.position, axis = tr.forward;
