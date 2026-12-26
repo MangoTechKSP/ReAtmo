@@ -95,7 +95,7 @@ namespace ReAtmo.RenderCore
             return off - angular < halfDiagonal;
         }
 
-        internal static void FillCommon(PlanetView pv, Camera cam, PassSettings s)
+        internal static void FillCommon(PlanetView pv, Camera cam, PassSettings s, bool flightLight=false)
         {
             block.Clear();
             if(pv.Terrain!=null)
@@ -119,6 +119,17 @@ namespace ReAtmo.RenderCore
             float discSin = pv.SunDiscRadius > 0 ? pv.SunDiscRadius : pv.GloryFallbackDiscRadius;
             // Only the exact HDR pass divides in-scattering by ten. Blend
             // and LDR already apply their own display curve.
+            // In exact HDR, shell emission and volumetric radiance have the
+            // same conversion. Add the orbital term to the local one so the
+            // transition cannot multiply both. SkyExposure affects air alone.
+            bool flight = flightLight && s.HdrTarget && s.ExactComposite && pv.HasAtmosphere
+                && pv.FlightView && !pv.MapView && !pv.RestoreMenuDaylight;
+            float orbit = flight ? pv.OrbitalLightWeight() : 0;
+            float daylight = 1f;
+            if (s.HdrTarget && !pv.RestoreMenuDaylight &&
+                ((pv.UseDepth && pv.UnitsToKm<=0.00101f) || (flight && pv.Name=="Earth")))
+                daylight = medium.DaylightGain(pv.CameraPosKm,pv.SunDir);
+            float cloudGain = daylight + 2.2f*orbit;
             float hdrSky = medium.HdrSkyGain;
             if (pv.MapView && s.HdrTarget && s.ExactComposite)
                 hdrSky = Mathf.Min(10f, hdrSky * PlanetView.MapRadianceGain);
@@ -126,6 +137,7 @@ namespace ReAtmo.RenderCore
                 // The menu model already has its own surface light. Calibrate
                 // only the air and leave the thin grazing attenuation intact.
                 hdrSky = Mathf.Min(10f, hdrSky * 3.6f);
+            if (orbit>0) hdrSky *= (daylight + 3.65f*orbit)/cloudGain;
             block.SetVector(ShaderIds.SkyExposure, new Vector4(medium.SkyGain, hdrSky,
                 pv.RestoreMenuDaylight ? 1f : 0f, discSin > 0 ? discSin : 0.00465f));
             Vector3 eye = pv.AtmosphereFrame.MultiplyVector(pv.CameraPosKm);
@@ -136,9 +148,7 @@ namespace ReAtmo.RenderCore
             // The extra component carries the source radius only for cloud diffraction.
             sunDir.w = s.CloudCorona ? pv.SunDiscRadius : 0;
             block.SetVector(ShaderIds.SunDir, sunDir);
-            float exposure=s.Exposure;
-            if (s.HdrTarget && pv.UseDepth && !pv.RestoreMenuDaylight && pv.UnitsToKm<=0.00101f)
-                exposure*=medium.DaylightGain(pv.CameraPosKm,pv.SunDir);
+            float exposure=s.Exposure*cloudGain;
             block.SetVector(ShaderIds.Sun, new Vector4(pv.SunColor.r, pv.SunColor.g, pv.SunColor.b, exposure));
             block.SetFloat(ShaderIds.DropletOptics, s.DisableDropletOptics ? 0 : 1);
             if (s.IceHalo) block.SetFloat(ShaderIds.IceHalo, 1);
@@ -275,7 +285,7 @@ namespace ReAtmo.RenderCore
                 if (s.HdrTarget && pv.HasAtmosphere) s.Exposure *= 3.25f;
             }
             // DrawProcedural snapshots each layer. The planet and camera stay fixed.
-            FillCommon(pv, cam, s);
+            FillCommon(pv, cam, s, flightLight:true);
             if (s.DrawCloudGlory) CloudGloryLookup.Bind(block, pv, s, PixelAngle(cam));
             bool bounded = BeginScissor(cb, pv, cam, s);
             for (int n = 0; n < scratch.Count; n++)
@@ -320,7 +330,7 @@ namespace ReAtmo.RenderCore
             // Preserve the user's flat-layer controls across the handoff.
             s.CloudShadows=pv.FlatShadows;
             s.CloudDetail=pv.FlatDetail;
-            FillCommon(pv,cam,s);
+            FillCommon(pv,cam,s,flightLight:true);
             FillLayer(pv,pv.ForegroundIce,s);
             block.SetFloat("_RC_Foreground",1);
             cb.DrawProcedural(Matrix4x4.identity,pv.ForegroundCloudMaterial,
@@ -950,7 +960,7 @@ namespace ReAtmo.RenderCore
             bool clipped = s.ExactComposite && s.ScissorDistantBodies && TryGetScissor(pv, cam, out clip);
             bool eligible = clipped && run.Eligible(pv, cam, s);
             if (!eligible) run.Close(cb);
-            FillCommon(pv, cam, s);
+            FillCommon(pv, cam, s, flightLight:true);
 
             // Volumetric clouds rendered earlier in this frame are placed inside the air by this pass.
             VolumeCloudPass.FillComposite(pv);

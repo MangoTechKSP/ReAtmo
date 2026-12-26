@@ -210,6 +210,20 @@ namespace ReAtmo.RenderCore
         public bool RestoreMenuDaylight;
         /// <summary>Map or tracking station. A scaled camera can also serve ordinary flight.</summary>
         public bool MapView;
+        public bool FlightView;
+
+        // Use planet-relative altitude on both flight cameras. Earth's ramp
+        // exactly complements DaylightGain's falloff, including resized RSS.
+        // Kerbin has a much deeper atmosphere relative to its radius.
+        public float OrbitalLightWeight()
+        {
+            if (!FlightView || MapView || RestoreMenuDaylight || RadiusKm<=0) return 0;
+            float height=(CameraPosKm.magnitude-RadiusKm)/RadiusKm;
+            if (Name=="Earth") return Mathf.SmoothStep(0,1,Mathf.InverseLerp(0.003f,0.012f,height));
+            if (Name=="Kerbin") return Mathf.SmoothStep(0,1,Mathf.InverseLerp(0.04f,0.115f,height));
+            return 0;
+        }
+
         // These cameras composite air and flat shells into an HDR target even
         // when no flight post-processing is active. Keep the ground, UI and
         // unrelated effects at their original scene exposure.
