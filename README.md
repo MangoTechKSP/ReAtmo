@@ -39,7 +39,8 @@ ReAtmo targets KSP 1.12.x and is a ground-up visual system spanning rendering th
 | Low End Volumetric Clouds, JebRaymarch Clouds | Use one cloud renderer. Disable competing cloud layers to avoid overlapping decks, shadows or rain. |
 | **TUFX** | **Partially compatible.** A startup warning leaves ReAtmo running. Disable TUFX post-processing when comparing exposure and image artifacts. |
 | **FAR / FAR Continued** | FAR controls vessel aerodynamics. ReAtmo skips its flight loads and wind forces on the craft. Visual wind, wakes and weather remain available. |
-| **Firefly**, ShineFix, Realistic Volumetric Aurorae | ReAtmo yields reentry plasma, vessel material reflections or auroras respectively. FireflyAPI alone leaves plasma enabled. External auroras also suppress ReAtmo hull arcs. |
+| **Firefly**, **Emberwake** | ReAtmo yields its entry effects and F7 preview to either installed renderer. FireflyAPI alone leaves plasma enabled. |
+| ShineFix, Realistic Volumetric Aurorae | ReAtmo yields vessel material reflections or auroras respectively. External auroras also suppress ReAtmo hull arcs. |
 | Raymarched Plume Trails, Volumetric Smoke | Either plugin takes over booster smoke. Plume flares are independent. |
 | **Contrails**, **WingtipVortex** | Contrails takes over jet contrails. WingtipVortex takes over wingtip trails. Vapour over the wings stays available with either plugin. |
 | **TiltEm** | ReAtmo reads the Sun's direction in the planet's rotating frame. TiltEm's tilt is already included and needs no second adjustment. |
@@ -141,7 +142,13 @@ The Overview shows the latest 3D cloud resolution and march settings while the m
 
 In scaled space, cloud clearance can use visible main-body terrain depth when the body radius spans at least 20 pixels. Mirage keeps its displaced surface path. Where no usable depth exists, the renderer falls back to the reference sphere.
 
-**Bow shock refraction** bends the view along a detached front in supersonic flight. Reentry adds a hot sheath and a longer, fading wake shaped by the projected hull. During a ReAtmo reentry effect, the stock heating overlay and its camera shake are suppressed.
+**Bow shock refraction** bends the view along a detached front in supersonic flight. Its strength uses the actual airflow even during an entry preview.
+
+**Entry effects and F7.** In external flight view, use **F7 → Start preview** to try the current craft on the runway. Compare 0°, 35° and 75°, switch the leading end or run a five-second sweep. Hiding the window leaves a stop button. Switching vessels or leaving external flight view ends the preview. Keep ReAtmo atmosphere, local environment and reentry plasma enabled. A local view of a supported atmospheric world is required. Simulated heat changes only the rendering.
+
+The bow, skin, plasma, interior light and sparks have separate controls. The **Wake** page adjusts the near envelope, the long taper and the response to the measured hull. The three quality levels vary the sampling and spark budget. F7 also offers three starting looks and five named slots. Changes stay in ReAtmo's own `PluginData/entry-look.cfg` with a backup copy. Saved looks leave the shared speed threshold, master switch and stock-effects preference alone.
+
+Live emission follows airspeed, Mach and density. The onset control runs from 400 to 2,000 m/s and defaults to 680 m/s. Early light is an artistic cue. Actual heating, ablation and forces stay under KSP control. The effect uses cached visible mesh bounds, a 16-point outline and a fallback ellipsoid. Concavities, open cargo bays and small control surfaces can be approximated poorly. The local camera must be within 1.35 km of the active vessel. ReAtmo suppresses the stock heating overlay and shake during the effect unless **Keep stock entry effects** is checked. Other plugins can read `ReAtmo.EntryWake.Active` on the game thread for live trails. Sparks alone and previews leave this signal off.
 
 **Volumetric explosions** adds a fireball and smoke to confirmed part explosions. Mass, fuel, velocity and atmosphere influence the effect. Nearby events merge, up to six are visible together, and vacuum flashes have no atmospheric pressure wave. The visual model uses vessel velocity for impact direction and leaves terrain and damage rules unchanged. ReAtmo yields to a detected Procedural Pyrotechnics installation.
 
