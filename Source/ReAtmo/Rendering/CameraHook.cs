@@ -21,6 +21,7 @@ namespace ReAtmo.Rendering
         private readonly FrameContext frame = new FrameContext();
         private RenderContext context;
         private bool depthAdded;
+        private bool originalIntoTexture;
         private bool depthRequested;
 
         public FrameContext Frame { get { return frame; } }
@@ -28,7 +29,14 @@ namespace ReAtmo.Rendering
         public static CameraHook Attach(Camera cam, CameraKind kind)
         {
             CameraHook hook = cam.gameObject.GetComponent<CameraHook>();
-            if (hook == null) hook = cam.gameObject.AddComponent<CameraHook>();
+            if (hook == null)
+            {
+                hook = cam.gameObject.AddComponent<CameraHook>();
+                hook.originalIntoTexture = cam.forceIntoRenderTexture;
+            }
+            // Drawing straight to the screen (antialiasing off) has the opposite vertical
+            // orientation to the cloud buffers, which then appear upside down.
+            cam.forceIntoRenderTexture = true;
             hook.Cam = cam;
             hook.Kind = kind;
             hook.OriginalDepthMode = cam.depthTextureMode;
@@ -156,6 +164,7 @@ namespace ReAtmo.Rendering
             {
                 foreach (KeyValuePair<InjectionPoint, CommandBuffer> kv in buffers)
                     Cam.RemoveCommandBuffer(attachedAt[kv.Key], kv.Value);
+                Cam.forceIntoRenderTexture = originalIntoTexture;
                 if (depthAdded && (OriginalDepthMode & DepthTextureMode.Depth) == 0)
                     Cam.depthTextureMode &= ~DepthTextureMode.Depth;
             }
