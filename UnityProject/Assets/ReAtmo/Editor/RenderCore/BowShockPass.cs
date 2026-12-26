@@ -120,7 +120,7 @@ namespace ReAtmo.RenderCore
                 view.CloudBuffer ? view.VolumeWeight : 0, 0));
             block.SetVector("_RB_Crop", new Vector4(offset.x, offset.y, 1 / scale.x, 1 / scale.y));
             block.SetVector("_RB_Pixel", new Vector4(iw, ih, view.BowSlope, pulse ? view.RefractionGain : 0));
-            block.SetVector("_RB_Heat", new Vector4(pulse ? 0 : view.PlasmaCenter.w, (float)(view.Time % 512), 0, 0));
+            block.SetVector("_RB_Heat", new Vector4(pulse ? 0 : view.PlasmaPreview ? view.PlasmaActualHeat : view.PlasmaCenter.w, (float)(view.Time % 512), 0, 0));
             cb.GetTemporaryRT(Scene, (int)rect.width, (int)rect.height, 0, FilterMode.Bilinear,
                 settings.HdrTarget ? RenderTextureFormat.DefaultHDR : RenderTextureFormat.Default);
             cb.Blit(BuiltinRenderTextureType.CurrentActive, Scene, scale, offset);

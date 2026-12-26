@@ -249,11 +249,12 @@ namespace ReAtmo.RenderCore
             bool bounded = BeginScissor(cb, pv, cam, s);
             for (int n = 0; n < scratch.Count; n++)
             {
-                // Above both decks the volume pass must not cover the ice
-                // sheet. Flat-only cameras already sort both layers by height.
+                // As soon as the eye enters the ice, downward rays see ice
+                // before liquid. At the base that foreground path starts at
+                // zero length, unlike a handoff at the middle of the sheet.
                 var layer=scratch[n];
                 if (layer.NativeAtlas && layer.Cirrus && pv.Volumes.Count>0 &&
-                    pv.CameraPosKm.magnitude >= pv.RadiusKm+layer.AltitudeKm)
+                    pv.CameraPosKm.magnitude >= pv.RadiusKm+layer.AltitudeKm-0.5f*Mathf.Max(layer.ThicknessKm,0.01f))
                 {
                     pv.ForegroundCloudMaterial=material;
                     pv.ForegroundIce=layer;
@@ -503,6 +504,22 @@ namespace ReAtmo.RenderCore
             return glow * Mathf.SmoothStep(0,1,Mathf.InverseLerp(0.014f,0.055f,glow));
         }
 
+        // The low-speed light is an artistic cue, kept separate from the
+        // high-enthalpy response and from all of KSP's thermal calculations.
+        public static float EntryHeat(float speed,float mach,float density,float radius,
+            float ambient,float gamma,float threshold)
+        {
+            threshold=Mathf.Clamp(threshold,400f,2000f);
+            if (!(speed>threshold && density>0 && mach>0 && ambient>0) ||
+                float.IsInfinity(speed) || float.IsInfinity(density) ||
+                float.IsInfinity(mach) || float.IsInfinity(ambient)) return 0;
+            float ramp=Mathf.SmoothStep(0,1,Mathf.InverseLerp(threshold,threshold*1.24f,speed));
+            float q=0.5f*density*speed*speed;
+            float pressure=q/(q+4800f);
+            float early=0.22f*pressure*Mathf.SmoothStep(0,1,Mathf.InverseLerp(1f,2.8f,mach));
+            return ramp*Mathf.Max(early,PlasmaHeat(speed,mach,density,radius,ambient,gamma));
+        }
+
         public static void DrawBlast(CommandBuffer cb, Material material, PlanetView view, Camera camera, PassSettings settings)
         {
             if (view.BlastCount == 0 || material == null || view.BelowWater) return;
@@ -568,6 +585,28 @@ namespace ReAtmo.RenderCore
             return true;
         }
 
+        static readonly EntryLook defaultEntry = new EntryLook();
+        // Shared scratch. DrawProcedural snapshots each property block.
+        static readonly Vector4[] rimPoints = new Vector4[16];
+        static void BindRim(PlanetView view, Vector3 local, Vector3 half, bool sampled)
+        {
+            if (sampled) block.SetVectorArray("_RP_Outline",view.PlasmaProfile);
+            else
+            {
+                Vector3 flow=new Vector3(local.x/half.x,local.y/half.y,local.z/half.z).normalized;
+                Vector3 x=Vector3.Cross(flow,Mathf.Abs(flow.y)<0.95f ? Vector3.up : Vector3.right).normalized;
+                Vector3 y=Vector3.Cross(flow,x);
+                Matrix4x4 turn=view.PlasmaFrame.transpose;
+                for(int j=0;j<16;j++)
+                {
+                    float angle=j*(Mathf.PI/8f);
+                    Vector3 ring=x*Mathf.Cos(angle)+y*Mathf.Sin(angle);
+                    rimPoints[j]=turn.MultiplyVector(Vector3.Scale(ring,half));
+                }
+                block.SetVectorArray("_RP_Outline",rimPoints);
+            }
+        }
+
         public static void DrawPlasma(CommandBuffer cb, Material material, PlanetView view, Camera camera, PassSettings settings)
             => DrawPlasma(cb,material,view,camera,settings,true);
 
@@ -585,10 +624,22 @@ namespace ReAtmo.RenderCore
             float width=Mathf.Sqrt(half.x*half.y*half.z*invChord);
             float speed=Mathf.SmoothStep(0,1,Mathf.InverseLerp(5,24,view.PlasmaWind.w));
             float persistence=Mathf.Sqrt(Mathf.Clamp01(view.PlasmaCenter.w))*(0.48f+0.52f*speed);
-            float length=(2.4f+3*persistence)*support+(9+39*persistence)*width;
+            view.PlasmaLength=0;
+            view.PlasmaSparkCount=0;
+            var look=view.Entry ?? defaultEntry;
+            if (!look.Enabled || look.Intensity<=0) return;
+            bool sampled=look.Geometry && view.PlasmaProfileCount==16 && view.PlasmaArea>0;
+            float blunt=sampled ? Mathf.Clamp01(view.PlasmaBluntness) : 0.35f;
+            if (sampled)
+                width=Mathf.Clamp(0.001f*Mathf.Sqrt(view.PlasmaArea/Mathf.PI),width*0.35f,width*1.6f);
+            float incidence=Mathf.Sqrt(Mathf.Clamp01(1-local.y*local.y));
+            float scale=Mathf.Clamp(width,0.00035f,0.08f);
+            float length=Mathf.Min(7.2f,(0.85f+0.98f*persistence)*width*(look.LongTrail ? look.Trail : Mathf.Min(look.Trail,6f)) +
+                (1.45f+1.5f*persistence)*support*look.Near);
+            length=Mathf.Max(0.002f,length);
             flow/=invChord;
             Vector3 head=view.PlasmaCenter, tail=head-wind*length;
-            float radius=2.78f*Mathf.Max(half.x,Mathf.Max(half.y,half.z));
+            float radius=3.35f*Mathf.Max(half.x,Mathf.Max(half.y,half.z));
             if (!camera.stereoEnabled)
             {
                 Matrix4x4 v=camera.worldToCameraMatrix;
@@ -605,10 +656,35 @@ namespace ReAtmo.RenderCore
             block.SetVector("_RP_Radii", view.PlasmaBounds);
             block.SetMatrix("_RP_Frame", view.PlasmaFrame);
             block.SetVector("_RP_Flow",new Vector4(flow.x,flow.y,flow.z,length*invChord));
-            block.SetVector("_RP_Time", new Vector4((float)(view.Time % 1024.0), settings.WorkScale,
+            int quality=Mathf.Clamp(look.Quality,0,2);
+            float clock=(float)(view.Time%1024.0);
+            block.SetVector("_RP_Time", new Vector4(clock,(0.38f+0.31f*quality)*settings.WorkScale,
                 view.TrailNearClipKm,view.TrailFarClipKm));
+            block.SetVector("_RP_Shape",new Vector4(look.Gap,look.Curve,look.Rim,look.Drift));
+            block.SetVector("_RP_Envelope",new Vector4(look.Bulb,look.Taper,look.Width,look.Spread));
+            block.SetVector("_RP_Motion",new Vector4(look.Speed,look.Breakup,look.Near,look.FarGlow));
+            block.SetVector("_RP_Layers",new Vector4(look.Glow ? look.Wrap : 0,look.Plasma ? 1 : 0,
+                look.Fill ? look.FillLight : 0,look.Intensity));
+            block.SetVector("_RP_Air",new Vector4(scale,blunt,incidence,sampled ? 1 : 0));
+            block.SetVector("_RP_Tone",look.Palette==0 ? new Vector4(1,0.26f,0.052f,0) :
+                look.Palette==2 ? new Vector4(0.12f,0.56f,1,0) : new Vector4(0.55f,0.17f,1,0));
             if(bounded) cb.EnableScissorRect(region);
-            cb.DrawProcedural(Matrix4x4.identity, material, 0, MeshTopology.Triangles, 3, 1, block);
+            if (look.Glow || look.Plasma)
+                cb.DrawProcedural(Matrix4x4.identity,material,0,MeshTopology.Triangles,3,1,block);
+            int sparks=look.Sparks ? Mathf.Clamp(Mathf.RoundToInt((40+quality*64)*look.SparkRate*
+                Mathf.Sqrt(view.PlasmaCenter.w)*settings.WorkScale),0,384) : 0;
+            view.PlasmaLength=look.Plasma ? length*1000f : 0;
+            view.PlasmaSparkCount=sparks;
+            if ((look.Bow && look.Rim>0) || sparks>0 || look.Plasma || look.Glow)
+            {
+                BindRim(view,local,half,sampled);
+                block.SetVector("_RP_Edge",new Vector4(look.Bow ? look.Rim : 0,look.SparkSpeed,
+                    support,Mathf.Min(length,0.45f)));
+                block.SetFloat("_RP_Unit",Mathf.Max(view.UnitsToKm,1e-7f));
+                // 16 windward ribs, 16 perimeter arcs, 16 shoulder streaks,
+                // plus a bounded number of short-lived ballistic fragments.
+                cb.DrawProcedural(Matrix4x4.identity,material,2,MeshTopology.Triangles,(96+sparks)*6,1,block);
+            }
             if(bounded) cb.DisableScissorRect();
         }
 

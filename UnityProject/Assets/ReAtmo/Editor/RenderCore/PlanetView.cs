@@ -3,6 +3,20 @@ using UnityEngine;
 
 namespace ReAtmo.RenderCore
 {
+    // Values shared by the live effect, the on-ground preview and offline tests.
+    // Heights and dimensions remain in the same units as the rest of PlanetView.
+    public sealed class EntryLook
+    {
+        public bool Enabled=true, Glow=true, Bow=true, Plasma=true, Fill=true, Sparks=true, Geometry=true, Wings=true;
+        public bool LongTrail=true, KeepStock=false;
+        public int Quality=1, Palette=1;
+        public float Threshold=680f, Heat=0.84f, Intensity=1f, Trail=90f, Near=1f;
+        public float Bulb=1.35f, Taper=1f, Width=1f, Spread=1f, Speed=1f, Breakup=0.4f;
+        public float FillLight=0.68f, SparkRate=1f, SparkSpeed=1f, Gap=1f, Curve=1f;
+        public float Rim=1f, Drift=1f, Wrap=1f, FarGlow=1f;
+        public EntryLook Copy() => (EntryLook)MemberwiseClone();
+    }
+
     public struct BlastView
     {
         public const int Capacity = 6;
@@ -301,6 +315,12 @@ namespace ReAtmo.RenderCore
         // visible fall above that ground, but never above the source layer.
         public float PrecipitationCeilingKm => StormLayer == null ? 1.7f :
             Mathf.Clamp(SnowSurface.w + 0.32f, StormLayer.BottomKm, StormLayer.BottomKm + StormLayer.ThicknessKm);
+        public EntryLook Entry;
+        public bool PlasmaPreview;
+        public int PlasmaProfileCount, PlasmaSparkCount;
+        public float PlasmaLength;
+        public float PlasmaActualHeat, PlasmaArea, PlasmaBluntness;
+        public readonly Vector4[] PlasmaProfile=new Vector4[16];
         public Vector4 PlasmaCenter, PlasmaWind, PlasmaBounds;
         public Matrix4x4 PlasmaFrame;
         public int BlastCount;

@@ -246,12 +246,13 @@ namespace ReAtmo.Atmosphere
                     PlanetPasses.DrawTornado(cb, tornadoMaterial, pv, rc.Camera, current);
                     if ((rc.Kind == CameraKind.Local || rc.Kind == CameraKind.LocalFar) && pv.PlasmaCenter.w > 0 && plasmaMaterial != null && plasmaMaterial.shader.isSupported)
                     {
-                        if (rc.Kind == CameraKind.Local)
+                        if (rc.Kind == CameraKind.Local && !pv.PlasmaPreview && !(pv.Entry?.KeepStock ?? false))
                         {
                             stockEntry.Suppress();
                             lastPlasmaFrame = Time.frameCount;
                         }
                         PlanetPasses.DrawPlasma(cb, plasmaMaterial, pv, rc.Camera, s);
+                        if (rc.Kind == CameraKind.Local) EntryWake.Record(pv);
                     }
                     if (auroraArcs.Value && s.AuroraGain>0 && pv.Aurora.Top>0 &&
                         (rc.Kind==CameraKind.Local || rc.Kind==CameraKind.LocalFar))

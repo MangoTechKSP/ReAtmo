@@ -532,39 +532,53 @@ namespace ReAtmo
             externalWake = Compat.ConflictDetector.Has("WakeSplashEffects");
             externalAero = Compat.ConflictDetector.Has("FAR");
             externalBlasts = Compat.ConflictDetector.Has("ProceduralPyrotechnics") || Compat.ConflictDetector.Has("VolumetricExplosionFX");
-            externalPlasma = Compat.ConflictDetector.Has("Firefly");
+            externalPlasma = Compat.ConflictDetector.Has("Firefly") || Compat.ConflictDetector.Has("Emberwake");
             externalTrails = Compat.ConflictDetector.Has("RaymarchedPlumeTrails") || Compat.ConflictDetector.Has("VolumetricSmoke");
         }
 
         void PopulatePlasma(PlanetView view, Vessel craft, Vector3 camera, PlanetAssets assets, Matrix4x4 bodyToWorld,
             ref Vector3? vesselAir)
         {
-            bool plasma = reentryPlasma.Value && !externalPlasma;
-            if ((!plasma && !bowShock.Value) || craft == null || craft.isEVA ||
-                craft.ReferenceTransform == null || !(craft.atmDensity > 0)) return;
+            if (craft == null || craft.isEVA || craft.ReferenceTransform == null) return;
+            var entry = EntryControls.Current;
+            bool plasma = reentryPlasma.Value && !externalPlasma && entry.Enabled && entry.Intensity > 0 &&
+                (entry.Glow || entry.Bow || entry.Plasma || entry.Fill || entry.Sparks);
+            bool preview = plasma && EntryControls.Preview;
+            float density = (float)craft.atmDensity;
+            bool inAir = density > 0 && !float.IsInfinity(density);
+            if ((!plasma && !bowShock.Value) || (!inAir && !preview)) return;
             Vector3 at = (Vector3)((craft.GetWorldPos3D() - (Vector3d)camera) * 0.001);
             if (at.sqrMagnitude > 1.35f * 1.35f) return;
-            // The shock follows the same altitude-dependent wind as the vessel,
-            // independent of the surface forecast sampled at the camera.
-            Vector3 air = LocalWind(assets, bodyToWorld, craft.upAxis, view.Time,
-                (float)craft.altitude, (float)craft.radarAltitude, craft.mainBody.ocean && craft.terrainAltitude <= 0);
-            vesselAir = air;
-            Vector3 velocity = (Vector3)craft.srf_velocity - air;
-            float speed = velocity.magnitude;
-            float sound = (float)craft.speedOfSound;
-            if (!(sound > 0 && speed > 0) || float.IsInfinity(speed)) return;
-            float mach = speed / sound;
-            float density = (float)craft.atmDensity;
+
+            // Only measured motion can drive refraction or feed the cloud wake.
+            // A preview in orbit must not request a fictitious local wind.
+            Vector3 upstream = Vector3.zero;
+            float speed = 0, mach = 0, strength = 0, pressurePa = 0;
+            if (inAir)
+            {
+                Vector3 air = LocalWind(assets, bodyToWorld, craft.upAxis, view.Time,
+                    (float)craft.altitude, (float)craft.radarAltitude, craft.mainBody.ocean && craft.terrainAltitude <= 0);
+                vesselAir = air;
+                Vector3 velocity = (Vector3)craft.srf_velocity - air;
+                speed = velocity.magnitude;
+                float sound = (float)craft.speedOfSound;
+                if (speed > 0 && sound > 0 && !float.IsInfinity(speed) && !float.IsInfinity(speed / sound))
+                {
+                    mach = speed / sound;
+                    upstream = velocity / speed;
+                    if (bowShock.Value) strength = BowShockPass.Strength(mach, speed, density, out pressurePa);
+                }
+            }
             float ambient = (float)craft.atmosphericTemperature;
             float gamma = (float)craft.mainBody.atmosphereAdiabaticIndex;
-            float pressurePa = 0;
-            float strength = bowShock.Value ? BowShockPass.Strength(mach, speed, density, out pressurePa) : 0;
-            // The smallest permitted nose gives an upper bound. Skip the
-            // mesh fit in ordinary flight when neither effect can be visible.
-            if (strength <= 0 && (!plasma ||
-                !(PlanetPasses.PlasmaHeat(speed,mach,density,0.65f,ambient,gamma) > 0))) return;
+            float threshold = entry.Threshold;
+            // A minimum nose radius bounds the heat before a costly hull fit.
+            bool moving = plasma && mach > 0;
+            if (!preview && strength <= 0 && (!moving ||
+                !(PlanetPasses.EntryHeat(speed, mach, density, 0.65f, ambient, gamma, threshold) > 0))) return;
             var radius = 0.5f * craft.vesselSize;
-            if (plasmaHull.TryFit(craft, out Vector3 hullCenter, out Vector3 hullRadius))
+            bool fitted = plasmaHull.TryFit(craft, out Vector3 hullCenter, out Vector3 hullRadius);
+            if (fitted)
             {
                 at = (hullCenter - camera) * 0.001f;
                 radius = hullRadius;
@@ -573,19 +587,34 @@ namespace ReAtmo
             radius.y = Mathf.Clamp(radius.y, 0.65f, 62f);
             radius.z = Mathf.Clamp(radius.z, 0.65f, 62f);
             Matrix4x4 frame = Matrix4x4.Rotate(Quaternion.Inverse(craft.ReferenceTransform.rotation));
-            float heat = plasma ? PlanetPasses.PlasmaHeat(speed, mach, density,
-                Mathf.Min(radius.x, Mathf.Min(radius.y, radius.z)), ambient, gamma) : 0;
-            if (bowShock.Value)
+            float heat = moving ? PlanetPasses.EntryHeat(speed, mach, density,
+                Mathf.Min(radius.x, Mathf.Min(radius.y, radius.z)), ambient, gamma, threshold) : 0;
+            view.PlasmaActualHeat = heat;
+            view.PlasmaPreview = preview;
+            if (bowShock.Value && mach > 1)
             {
-                // Hot gas can refract even when the cold dynamic-pressure estimate is weak.
                 if (heat > 0)
-                    strength = Mathf.Max(strength, heat * Mathf.SmoothStep(0,1,
-                        Mathf.InverseLerp(0.000001f,0.00007f,(float)craft.atmDensity)));
-                if (strength > 0) BowShockPass.Fit(view, at, radius * 0.001f, frame, velocity / speed, mach, strength, pressurePa);
+                    strength = Mathf.Max(strength, heat * Mathf.SmoothStep(0, 1,
+                        Mathf.InverseLerp(0.000001f, 0.00007f, density)));
+                if (strength > 0) BowShockPass.Fit(view, at, radius * 0.001f, frame, upstream, mach, strength, pressurePa);
+            }
+
+            // Override visual inputs only after all real shock data is final.
+            if (preview)
+            {
+                heat = Mathf.Clamp01(entry.Heat);
+                upstream = EntryControls.PreviewWind(craft).normalized;
+                if (upstream.sqrMagnitude < 0.5f) upstream = craft.ReferenceTransform.up;
+                mach = Mathf.Lerp(2f, 24f, heat);
             }
             if (!(heat > 0)) return;
+            view.Entry = entry;
+            view.PlasmaProfileCount = 0;
+            if (fitted && entry.Geometry)
+                view.PlasmaProfileCount = plasmaHull.Profile(upstream, view.PlasmaProfile, entry.Wings,
+                    out view.PlasmaArea, out view.PlasmaBluntness);
             view.PlasmaCenter = new Vector4(at.x, at.y, at.z, heat);
-            view.PlasmaWind = velocity / speed;
+            view.PlasmaWind = upstream;
             view.PlasmaWind.w = mach;
             view.PlasmaBounds = radius * 0.001f;
             view.PlasmaFrame = frame;

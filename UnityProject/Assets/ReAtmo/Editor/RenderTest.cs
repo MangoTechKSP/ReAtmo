@@ -1647,6 +1647,28 @@ namespace ReAtmo.EditorTools
                 }
                 pv.SunDir=Quaternion.Euler(-34,100,0)*Vector3.forward;
                 pv.WorldToBody=Matrix4x4.Rotate(Quaternion.Euler(0,rss ? 323 : 183,96));
+                // Cross the ice with the liquid volume still live. A separate
+                // ice-only test below cannot catch a foreground handoff pop.
+                pv.WorldToBody=Matrix4x4.Rotate(Quaternion.Euler(0,rss ? 218 : 243,96));
+                Color32[] prior = null;
+                foreach (int meters in new[] { -20, -1, 0, 1, 20 })
+                {
+                    point(ice.AltitudeKm+meters*0.001f,0,0);
+                    Render(world+"decks-"+meters,cam,pv,capture: pixels =>
+                    {
+                        if (prior!=null && (meters==0 || meters==1))
+                        {
+                            int lo=pixels.Length*45/100, hi=pixels.Length*55/100;
+                            long total=0;
+                            for(int k=lo;k<hi;k++) total+=Math.Abs(pixels[k].r-prior[k].r);
+                            double change=(double)total/(hi-lo);
+                            Debug.Log("[ReAtmoTest] "+world+"decks horizon at "+meters+" m delta="+change);
+                            if(change>3.0) throw new Exception(world+"ice discontinuity with volume clouds");
+                        }
+                        prior=pixels;
+                    });
+                }
+                pv.WorldToBody=Matrix4x4.Rotate(Quaternion.Euler(0,rss ? 323 : 183,96));
                 pv.Volumes.Clear();
                 pv.SunOccluders.Remove(deck.Flat);
                 pv.Clouds.Add(deck.Flat);
@@ -6069,6 +6091,12 @@ namespace ReAtmo.EditorTools
                 if (PlanetPasses.PlasmaHeat(7400,21,0.00009f,4.5f) <= 0.5f ||
                     PlanetPasses.PlasmaHeat(900,3,0.1f,4.5f) > 0.001f)
                     throw new Exception("Reentry heating response");
+                if (PlanetPasses.EntryHeat(8000,24,0,3,215,1.4f,680)!=0 ||
+                    PlanetPasses.EntryHeat(680,2,1,3,280,1.4f,680)!=0 ||
+                    PlanetPasses.EntryHeat(970,3,0.18f,3,280,1.4f,680)<=0 ||
+                    PlanetPasses.EntryHeat(970,3,0.18f,3,280,1.4f,1050)!=0 ||
+                    PlanetPasses.EntryHeat(7400,21,0.00009f,4.5f,220,1.4f,680)<0.5f)
+                    throw new Exception("Speed, atmosphere or reentry response");
                 var ship = GameObject.CreatePrimitive(PrimitiveType.Capsule);
                 garbage.Add(ship);
                 ship.transform.localScale = new Vector3(9.6f,24f,9.6f);
@@ -6116,6 +6144,51 @@ namespace ReAtmo.EditorTools
                     baseView.PlasmaCenter = new Vector4(fromCamera.x,fromCamera.y,fromCamera.z,0.62f+i*0.031f);
                     Render($"dynamic-plasma-wide-{i:00}",cam,baseView);
                 }
+                // Synthetic wing outline, detached leading arc and short
+                // fragments. Compare each layer at identical time and pose.
+                baseView.Entry=new EntryLook { Quality=2, Heat=0.86f };
+                baseView.PlasmaProfileCount=16;
+                baseView.PlasmaArea=212;
+                baseView.PlasmaBluntness=0.58f;
+                baseView.PlasmaCenter.w=0.86f;
+                baseView.PlasmaPreview=true;
+                baseView.Time=408.76;
+                foreach (int pitch in new[]{0,35,75})
+                {
+                    Vector3 d=wing.transform.rotation*Quaternion.Euler(-pitch,0,0)*Vector3.forward;
+                    baseView.PlasmaWind=new Vector4(d.x,d.y,d.z,21);
+                    for(int k=0;k<16;k++)
+                    {
+                        float angle=k*Mathf.PI/8;
+                        Vector3 pt=wing.transform.rotation*new Vector3(0.0205f*Mathf.Cos(angle),
+                            0.0038f*Mathf.Sin(angle),-0.0032f*Mathf.Sin(angle)*pitch/35f);
+                        baseView.PlasmaProfile[k]=new Vector4(pt.x,pt.y,pt.z,Mathf.Abs(Mathf.Cos(angle)));
+                    }
+                    Render("entry-incidence-"+pitch,cam,baseView);
+                }
+                Color32[] bare=null;
+                baseView.Entry.Enabled=false;
+                Render("entry-control",cam,baseView,capture:px=>bare=px);
+                Action<string,EntryLook> compare=(label,look)=>
+                {
+                    baseView.Entry=look;
+                    Render("entry-"+label,cam,baseView,capture:px=>
+                    {
+                        int changed=0;
+                        for(int k=0;k<px.Length;k++)
+                            if(px[k].r-bare[k].r>2 || px[k].b-bare[k].b>2) changed++;
+                        Debug.Log("[ReAtmoTest] entry "+label+" lit pixels="+changed);
+                        if(changed<12 || changed>px.Length*0.75f) throw new Exception("Invalid entry layer "+label);
+                    });
+                };
+                compare("sparks",new EntryLook{ Glow=false,Plasma=false,Bow=false,Quality=2,SparkRate=2 });
+                compare("rim",new EntryLook{ Glow=false,Plasma=false,Sparks=false });
+                compare("skirt",new EntryLook{ Glow=false,Bow=false,Sparks=false,Bulb=4 });
+                compare("warm",new EntryLook{ Palette=0,Intensity=1.2f,Trail=180,Gap=1.5f });
+                compare("blue",new EntryLook{ Palette=2,Trail=36,Bulb=4,Width=1.3f });
+                baseView.Entry=null;
+                baseView.PlasmaPreview=false;
+                baseView.PlasmaProfileCount=0;
                 wing.SetActive(false);
                 ship.SetActive(false);
                 sun.enabled = false;

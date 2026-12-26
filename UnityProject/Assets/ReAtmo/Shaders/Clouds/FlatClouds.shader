@@ -184,7 +184,8 @@ Shader "ReAtmo/Clouds/Flat"
                             float wrap = saturate((muSun + 0.3) / 1.3);
                             float3 direct = sunLight * wrap * relief;
 
-                            direct *= 1 + detailRelief * (below ? 0.22 : 0.68);
+                            float topView = highIce ? smoothstep(-0.5,0.5,(ray.originRadius-rc)/_RC_Shell.y) : (below ? 0 : 1);
+                            direct *= 1 + detailRelief * lerp(0.22,0.68,topView);
 
                             // From underneath, thick cloud lets little sunlight through; from above it is bright.
                             // Thin native ice transmits sunlight according to optical
@@ -195,15 +196,15 @@ Shader "ReAtmo/Clouds/Flat"
                             float core = 1.0 - exp(-2.8*a*slant);
                             float forward = pow(saturate(dot(ray.dir, sunDir)), 12.0);
                             float silver = forward * (exp(-1.3*a*slant) - exp(-5.2*a*slant));
-                            float topView = highIce ? smoothstep(-0.5,0.5,(ray.originRadius-rc)/_RC_Shell.y) : (below ? 0 : 1);
                             direct *= lerp(through,lerp(0.54, 0.92, core),topView);
                             direct += sunLight * silver * 0.27;
                             float limb = highIce ? path : FlatLimb(rc,tc,cosView,ray.originRadius);
                             alpha = SlantAlpha(a, cosView) * limb;
-                            // Foreground ice is composed after the low deck.
-                            // Fade the long grazing path into the limb haze.
-                            if (_RC_Foreground>0)
-                                alpha *= lerp(0.23,0.98,smoothstep(0.015,0.29,cosView));
+                            // Limb haze follows the eye through the ice shell.
+                            // Pass order changes at the base and the far proxy
+                            // can take over at altitude without changing opacity.
+                            if (highIce)
+                                alpha *= lerp(1.0,lerp(0.23,0.98,smoothstep(0.015,0.29,cosView)),topView);
                             bool corona = _RA_SunDir.w > 0 && _RC_Climate.x > 0 && _RC_Climate.y < 0.5 && _RC_Jets < 0.5;
                             bool sunCorona = corona && dot(ray.dir, sunDir) > 0.99;
                             float thin = saturate(1 - alpha / max(_RC_Weight, 1e-4));

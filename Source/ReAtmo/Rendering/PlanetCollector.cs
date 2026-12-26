@@ -106,6 +106,10 @@ namespace ReAtmo.Rendering
             pv.RestoreMenuDaylight = false;
             pv.TornadoOrigin = pv.TornadoMotion = Vector4.zero;
             pv.PlasmaCenter = Vector4.zero;
+            pv.Entry=null;
+            pv.PlasmaProfileCount=0;
+            pv.PlasmaPreview=false;
+            pv.PlasmaArea=pv.PlasmaBluntness=pv.PlasmaActualHeat=0;
             pv.BowShock = pv.BowFlow = Vector4.zero;
             pv.BowSlope = 0;
             pv.FlightTrails?.Clear();
