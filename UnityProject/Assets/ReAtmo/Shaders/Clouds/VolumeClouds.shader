@@ -382,11 +382,11 @@ Shader "ReAtmo/Clouds/Volume"
                 hash += dot(hash, hash.yzx + 33.33);
                 float phaseOffset = frac((hash.x + hash.y) * hash.z + _RV_Temporal.z);
                 float jitterAmount = _RV_Temporal.x > 0.5 ? 0.68 : lerp(0.38,0.19,orbit);
-                // A near, opaque summit can absorb most of a ray within a
-                // few intervals. Use their full width, not a narrow band
-                // around each midpoint, to avoid concentric terrace lines.
+                // Sample a coherent set of intervals along each near ray.
+                // Independent offsets at each step leave gaps and overlaps
+                // exactly where a lit crown first becomes opaque.
                 float nearTop = _RV_NativeDeck*(1-orbit)*smoothstep(0.05,0.40,-dot(dirL,originL)/ray.originRadius);
-                jitterAmount=lerp(jitterAmount,0.95,nearTop);
+                jitterAmount=lerp(jitterAmount,1.0,nearTop);
 
                 float rayleighMax = max(max(_RA_Rayleigh.r, _RA_Rayleigh.g), max(_RA_Rayleigh.b, 1e-9));
                 float3 skyTint = lerp(float3(1.0, 1.0, 1.0), _RA_Rayleigh.rgb / rayleighMax, 0.6) * step(1e-8, rayleighMax);
@@ -442,7 +442,7 @@ Shader "ReAtmo/Clouds/Volume"
                 bool second = false;
                 float fineStep = 0;
                 int substeps = 0;
-                int edgeBudget = 2;
+                int edgeBudget = 1;
                 UNITY_LOOP for (int s = 0; s < maxSteps; s++)
                 {
                     if (cursor >= endT - 1e-5) break;
@@ -473,7 +473,12 @@ Shader "ReAtmo/Clouds/Volume"
                         spacing = lerp(spacing, min(spacing, localStride), localWeight);
                     }
                     bool refining = substeps > 0;
-                    if (refining) { spacing = fineStep; substeps--; }
+                    if (refining)
+                    {
+                        // Ease back to the normal stride behind the lit skin.
+                        spacing = lerp(spacing, fineStep, smoothstep(0.0, 5.0, (float)substeps));
+                        substeps--;
+                    }
                     float lo = cursor;
                     float hi = min(segmentEnd, cursor + spacing);
                     cursor = hi;
@@ -491,7 +496,7 @@ Shader "ReAtmo/Clouds/Volume"
                     }
                     float dt = hi - lo;
                     if (dt <= 0.0) continue;
-                    float samplePhase = 0.5 + jitterAmount * (lerp(phaseOffset,frac(phaseOffset+s*0.618034),nearTop) - 0.5);
+                    float samplePhase = 0.5 + jitterAmount * (phaseOffset - 0.5);
                     float t = lerp(lo, hi, samplePhase);
 
                     float3 p = originL + dirL * t;
@@ -535,15 +540,17 @@ Shader "ReAtmo/Clouds/Volume"
                             density+=mist*smoothstep(0.0,0.17,height)*(1-smoothstep(0.58,0.83,height));
                         }
                     }
-                    // Resolve the leading edge of a dense cell with two
-                    // half steps. The remainder of the ray keeps the same
-                    // budget. An empty ray never enters the finer march.
-                    UNITY_BRANCH if(!refining && edgeBudget>0 && nearTop>0.5 && prevDensity<0.025 && density>0.06 &&
-                        dt*sigma>0.125 && s+4<maxSteps && dt>nearStep*1.1 && wake.x+wake.y==0)
+                    // Place a short, continuous fine march across the first
+                    // dense interface. Start at the last empty sample so an
+                    // edge between the two coarse samples is included. These
+                    // samples come out of the existing march budget.
+                    UNITY_BRANCH if(!refining && edgeBudget>0 && nearTop>0.5 && prevDensity<0.012 && density>=0.012 &&
+                        dt*sigma>0.09 && s+14<maxSteps && dt>nearStep*1.1 && wake.x+wake.y==0)
                     {
-                        cursor=lo;
-                        fineStep=dt*0.5;
-                        substeps=2;
+                        float back = prevDensity<=0 && through>0.999 && !second ? dt*(1.0-samplePhase) : 0;
+                        cursor=max(startA,lo-back);
+                        fineStep=dt*0.32;
+                        substeps=12;
                         edgeBudget--;
                         continue;
                     }
