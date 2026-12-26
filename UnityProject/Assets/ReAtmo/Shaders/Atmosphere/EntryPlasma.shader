@@ -101,8 +101,8 @@ Shader "ReAtmo/Atmosphere/EntryPlasma"
 
                 // Approximate only the diffuse inner layer by an ellipsoid.
                 // The sharp leading surfaces are fitted in the contour pass.
-                emission *= _RP_Layers.x * (1-0.40*_RP_Air.w);
-                tau *= _RP_Layers.x * (1-0.40*_RP_Air.w);
+                emission *= _RP_Layers.x * (0.82-0.37*_RP_Air.w);
+                tau *= _RP_Layers.x * (0.82-0.37*_RP_Air.w);
 
                 // In unit-hull space the wind-parallel tangents touch a unit
                 // circle. Projecting here preserves the full oblique ellipse,
@@ -162,30 +162,61 @@ Shader "ReAtmo/Atmosphere/EntryPlasma"
                         // The detached shoulder expands over a few hull
                         // widths. The distant streak narrows independently
                         // of the length and pitch of the bright envelope.
-                        float neck = min(0.61, _RP_Envelope.x*_RP_Motion.z*
-                            (2.25+3.4*_RP_Air.z+1.1*_RP_Air.y)/max(1.0,endCap));
-                        float flare = 1-exp(-1.25*max(0,back)/_RP_Motion.z);
-                        float close = smoothstep(neck,min(0.95,neck+0.16+0.16*_RP_Envelope.y),life);
-                        float band = lerp(1.03+flare*_RP_Envelope.w*(0.23+0.39*_RP_Air.z+0.19*_RP_Air.y),
-                                          0.15*_RP_Envelope.z,close);
-                        float softness = lerp(0.17+0.24*flare,0.21*_RP_Envelope.z,close);
+                        // Measure expansion in projected hull radii. The
+                        // requested far length must not inflate the hot part
+                        // when watching a wide craft from the side.
+                        float downstream=max(0,back)*length(localFlow*halfSize)/max(_RP_Air.x,1e-6);
+                        float age=downstream/max(0.2,_RP_Motion.z*(0.68+0.59*_RP_Air.z));
+                        float neck=(0.89+0.42*_RP_Air.y)*_RP_Envelope.x;
+                        float flare=1-exp(-1.82*age);
+                        float x=max(0,age-neck)/(1.12+1.65*_RP_Envelope.y);
+                        float close=1-rcp(1+x*x);
+                        float band=lerp(1.01+flare*_RP_Envelope.w*(0.13+0.27*_RP_Air.z+0.13*_RP_Air.y),
+                                          0.11*_RP_Envelope.z,close);
+                        float softness=lerp(0.14+0.16*flare,0.16*_RP_Envelope.z,close);
                         // Integrate a minimum angular width for a remote trail.
                         float span = max(softness,0.48*_RA_March.z*t/max(_RP_Air.x,1e-6));
                         float edge = (r-band)/span;
                         if ((edge>3.2 || (edge< -3.2 && _RP_Layers.z<=0)) || r>=wall) continue;
-                        float3 grain=radial*3.8+localFlow*(clock*2.5*_RP_Motion.x-life*15.0);
+                        float3 grain=radial*4.7+localFlow*(clock*2.5*_RP_Motion.x-2.25*log2(1+age)-life*13.0);
                         float curl=Perlin3(grain)*(1-0.65*life);
                         float braid=sin(dot(grain,float3(1.7,2.6,1.2))+curl*2.4);
-                        float strand=saturate(0.81+_RP_Motion.y*(1.7*curl+0.48*braid));
+                        float strand=saturate(0.68+_RP_Motion.y*(2.25*curl+0.72*braid));
                         edge-=curl*(0.23+0.83*flare);
                         float plume=exp(-edge*edge)*strand*softness/span;
                         float inside=1-smoothstep(0.0,band+span,r);
                         plume+=0.36*_RP_Layers.z*flare*inside*lerp(0.61,1.0,strand);
                         plume*=smoothstep(-0.32,0.55,back)*(1-smoothstep(2.56,wall,r));
-                        plume*=lerp(1.0,_RP_Motion.w,close)*exp(-1.87*life)*(1-smoothstep(0.57,1.0,life));
-                        float light = _RP_Centre.w * plume * weight * 0.28;
-                        emission += light*lerp(float3(1,0.21,0.068),_RP_Tone.rgb,saturate(0.10+0.63*flare+life));
+                        plume*=lerp(1.0,_RP_Motion.w,close)*exp(-1.42*life)*(1-smoothstep(0.57,1.0,life));
+                        plume*=0.24+0.76*exp(-0.34*age);
+                        float light = _RP_Centre.w * plume * weight * 0.119;
+                        emission += light*lerp(float3(1,0.14,0.036),_RP_Tone.rgb,saturate(0.07+0.21*flare+0.52*close+life));
                         tau += light*0.31;
+                    }
+
+                    // The thin core can fit between successive samples of the
+                    // wide envelope. Resolve it at the closest approach of
+                    // the actual, depth-clipped ray. Broaden subpixel lines
+                    // while conserving their energy under camera motion.
+                    UNITY_BRANCH if (slope2>1e-8 && _RP_Motion.w>0)
+                    {
+                        float closestT=clamp(-dot(radialO,radialD)/slope2,start,stop);
+                        float backCore=axialO+axialD*closestT;
+                        float u=saturate(backCore/endCap);
+                        float diameters=backCore*length(localFlow*halfSize)/max(2*_RP_Air.x,1e-6);
+                        float coreOn=smoothstep(0.7,2.8,diameters)*(1-smoothstep(0.48,1.0,u));
+                        float3 delta=radialO+radialD*closestT;
+                        float width=_RP_Envelope.z*lerp(0.19,0.046,sqrt(u));
+                        float px=closestT*_RA_March.z/max(_RP_Air.x,1e-6);
+                        float radius2=width*width+0.64*px*px;
+                        float rr=dot(delta,delta)/max(1e-7,radius2);
+                        float advect=log2(1+max(0,diameters))*5.4-clock*_RP_Motion.x*4.2;
+                        float flutter=1+0.24*_RP_Motion.y*(sin(advect)+sin(2.51*advect));
+                        float energy=_RP_Centre.w*_RP_Motion.w*coreOn*exp(-1.63*u)*flutter;
+                        energy*=width*rsqrt(radius2)*(0.137*exp(-1.6*rr)+0.058*exp(-0.14*rr));
+                        energy*=saturate((stop-start)*sqrt(slope2)*0.85);
+                        emission+=energy*lerp(float3(1.0,0.64,0.38),_RP_Tone.rgb,saturate(0.44+u));
+                        tau+=energy*0.44;
                     }
                 }
                 tau*=_RP_Layers.w;

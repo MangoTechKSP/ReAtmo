@@ -6186,6 +6186,27 @@ namespace ReAtmo.EditorTools
                 compare("skirt",new EntryLook{ Glow=false,Bow=false,Sparks=false,Bulb=4 });
                 compare("warm",new EntryLook{ Palette=0,Intensity=1.2f,Trail=180,Gap=1.5f });
                 compare("blue",new EntryLook{ Palette=2,Trail=36,Bulb=4,Width=1.3f });
+                // Include the shoulder, narrowing wake and dim far streak
+                // in one shot, with no colour or exposure change in post.
+                cam.transform.position=new Vector3(48,46,-224);
+                cam.transform.LookAt(new Vector3(-37,-70,-10));
+                cam.fieldOfView=53;
+                baseView.CameraPosKm=Vector3.up*(medium.GroundRadius+82.8f)+cam.transform.position*0.001f;
+                fromCamera=-cam.transform.position*0.001f;
+                baseView.PlasmaCenter=new Vector4(fromCamera.x,fromCamera.y,fromCamera.z,0.84f);
+                baseView.Entry=new EntryLook { Trail=32, Palette=0, Quality=2 };
+                Color32[] noCore=null;
+                baseView.Entry.FarGlow=0;
+                Render("entry-core-off",cam,baseView,capture:px=>noCore=px);
+                baseView.Entry.FarGlow=1;
+                Render("entry-taper",cam,baseView,capture:px=>
+                {
+                    int extended=0;
+                    for(int k=0;k<px.Length;k++)
+                        if(px[k].r-noCore[k].r>3) extended++;
+                    Debug.Log("[ReAtmoTest] entry far core lit pixels="+extended);
+                    if (extended<30 || extended>px.Length/4) throw new Exception("Missing or oversized far entry streak");
+                });
                 baseView.Entry=null;
                 baseView.PlasmaPreview=false;
                 baseView.PlasmaProfileCount=0;
