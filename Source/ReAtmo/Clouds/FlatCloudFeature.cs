@@ -80,7 +80,8 @@ namespace ReAtmo.Clouds
                     if (layer.NativeAtlas && layer.Cirrus) { CloudNoise.EnsureIce(noise); break; }
                 if (pv.UseDepth || pv.UseScaledTerrainDepth) rc.RequireDepth();
                 if (cb == null) cb = rc.CameraBuffer(InjectionPoint.AfterOpaque, s);
-                PlanetPasses.DrawClouds(cb, material, pv, rc.Camera, s);
+                PlanetPasses.DrawClouds(cb, material, pv, rc.Camera, s,
+                    atmosphere != null && atmosphere.CanDraw(pv));
             }
         }
     }

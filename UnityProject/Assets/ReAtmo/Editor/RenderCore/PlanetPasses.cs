@@ -247,6 +247,10 @@ namespace ReAtmo.RenderCore
 
         /// <summary>Draws every 2D cloud layer of the planet, furthest from the camera first.</summary>
         public static void DrawClouds(CommandBuffer cb, Material material, PlanetView pv, Camera cam, PassSettings s)
+            => DrawClouds(cb,material,pv,cam,s,pv.HasAtmosphere);
+
+        internal static void DrawClouds(CommandBuffer cb, Material material, PlanetView pv, Camera cam,
+            PassSettings s, bool drawAtmosphere)
         {
             pv.ForegroundCloudMaterial=null;
             pv.ForegroundIce=null;
@@ -277,17 +281,33 @@ namespace ReAtmo.RenderCore
                 // before liquid. At the base that foreground path starts at
                 // zero length, unlike a handoff at the middle of the sheet.
                 var layer=scratch[n];
-                if (layer.NativeAtlas && layer.Cirrus && pv.Volumes.Count>0 &&
+                // The local water compositor also replaces the background
+                // when liquid clouds are disabled or their atlas is loading.
+                bool replacesSea = drawAtmosphere && pv.UseDepth && pv.Surface.x>0 &&
+                    (pv.OceanOrigin.w>0 || s.ExactComposite);
+                if (layer.NativeAtlas && layer.Cirrus && (pv.Volumes.Count>0 || replacesSea) &&
                     pv.CameraPosKm.magnitude >= pv.RadiusKm+layer.AltitudeKm-0.5f*Mathf.Max(layer.ThicknessKm,0.01f))
                 {
                     pv.ForegroundCloudMaterial=material;
                     pv.ForegroundIce=layer;
                     continue;
                 }
-                FillLayer(pv, scratch[n], s);
-                cb.DrawProcedural(Matrix4x4.identity, material, 0, MeshTopology.Triangles, 3, 1, block);
+                FillLayer(pv, layer, s);
+                cb.DrawProcedural(Matrix4x4.identity, material, ShellPass(pv,layer,material),
+                    MeshTopology.Triangles, 3, 1, block);
             }
             if (bounded) cb.DisableScissorRect();
+        }
+
+        // The original proxy and flare mask keep their pass indices. At 96
+        // layer depths even the nearest possible hit has faded to the proxy.
+        private static int ShellPass(PlanetView pv, FlatCloudLayer layer, Material material)
+        {
+            if (!layer.NativeAtlas || !layer.Cirrus || pv.RestoreMenuDaylight) return 0;
+            float eye = pv.AtmosphereFrame.MultiplyVector(pv.CameraPosKm).magnitude;
+            float separation = Mathf.Abs(eye - (pv.RadiusKm + layer.AltitudeKm));
+            if (separation >= 96f * Mathf.Max(layer.ThicknessKm, 0.01f)) return 0;
+            return material.passCount > 2 && CloudNoise.Ice != null && CloudNoise.Ice.IsCreated() ? 2 : 0;
         }
 
         internal static void DrawForegroundIce(CommandBuffer cb,PlanetView pv,Camera cam,PassSettings s)
@@ -300,7 +320,8 @@ namespace ReAtmo.RenderCore
             FillCommon(pv,cam,s);
             FillLayer(pv,pv.ForegroundIce,s);
             block.SetFloat("_RC_Foreground",1);
-            cb.DrawProcedural(Matrix4x4.identity,pv.ForegroundCloudMaterial,0,MeshTopology.Triangles,3,1,block);
+            cb.DrawProcedural(Matrix4x4.identity,pv.ForegroundCloudMaterial,
+                ShellPass(pv,pv.ForegroundIce,pv.ForegroundCloudMaterial),MeshTopology.Triangles,3,1,block);
             pv.ForegroundIce=null;
             pv.ForegroundCloudMaterial=null;
         }
@@ -1012,6 +1033,23 @@ namespace ReAtmo.RenderCore
                 }
                 run.Capture(cb, s.HdrTarget, eligible, clip);
                 bool reflect=pv.Surface.x>0 || (pv.UseDepth && (pv.Surface.y>0.01f || pv.RainMap!=null));
+                // Bind only the separate native ice layer. The reflected sky
+                // already receives liquid clouds from the view buffer.
+                block.SetVector("_RE_Ice",Vector4.zero);
+                block.SetFloat("_RE_IceShadows",0);
+                if (reflect)
+                {
+                    foreach (var ice in pv.Clouds)
+                    {
+                        if (!ice.NativeAtlas || !ice.Cirrus || ice.CoverageMap==null) continue;
+                        block.SetMatrix("_RE_IceFrame",LayerMatrix(pv,ice));
+                        block.SetTexture("_RE_IceMap",ice.CoverageMap);
+                        block.SetVector("_RE_Ice",new Vector4(pv.RadiusKm+ice.AltitudeKm,
+                            ice.MapLongitudeOffset,ice.Opacity,ice.CoverageMap.width));
+                        if (pv.FlatShadows && ice.ShadowStrength>0) block.SetFloat("_RE_IceShadows",1);
+                        break;
+                    }
+                }
                 bool nearWater=!s.DisableSeaReflections && !pv.BelowWater && pv.Surface.x>0 && pv.OceanOrigin.z<205;
                 block.SetFloat("_RE_SceneReflection", nearWater ? 1 : 0);
                 float workScale = s.WorkScale;

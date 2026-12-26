@@ -1761,6 +1761,16 @@ namespace ReAtmo.EditorTools
                 point(pv.RadiusKm*1.56f,78,0);
                 Render(world+"proxy",cam,pv);
                 pv.Clouds.Remove(deck.Flat);
+                // Inspect the same high cloudlets from inside and from
+                // opposite sides without the lower deck occluding them.
+                pv.WorldToBody = Matrix4x4.Rotate(Quaternion.Euler(0,rss ? 218 : 243,96));
+                foreach (int offset in new[] { -120, -36, 0, 36, 120, 320, 2100, 6400 })
+                {
+                    float depth = offset*0.01f;
+                    point(ice.AltitudeKm+depth*ice.ThicknessKm,
+                        Mathf.Clamp(depth*19,-31,37),0);
+                    Render(world+"ice-depth-"+offset,cam,pv);
+                }
                 // Exactly on the nominal ice sphere the near root is zero.
                 // Compare against an empty sky at the same position.
                 pv.WorldToBody = Matrix4x4.Rotate(Quaternion.Euler(0,rss ? 218 : 243,96));
@@ -2644,6 +2654,11 @@ namespace ReAtmo.EditorTools
                             var atlas = VectorWeatherMap.Decode(File.ReadAllBytes(atlasPath), "Earth");
                             try
                             {
+                                // Map tests release their temporary noise field.
+                                // Exercise the same ice cells as the flight renderer.
+                                CloudNoise.EnsureIce(noiseMaterial);
+                                if (CloudNoise.Ice == null || !CloudNoise.Ice.IsCreated())
+                                    throw new Exception("Missing ocean ice cells");
                                 var cirrus = volumeLayer.ApplyAtlas("Earth", atlas, 6371000, 140000, 31557600, false);
                                 void Look(string tag, float altitude, float pitch, float yaw=218, float elevation=48)
                                 {
@@ -2661,6 +2676,47 @@ namespace ReAtmo.EditorTools
                                 Look("sun", 10300, -23, 217, 63);
                                 Look("edge", 8200, -12, 219, 55);
                                 Look("islands", 9600, -25, 322, 57);
+                                // Hold the camera and solar half-vector fixed. Separate
+                                // the reflected sky, camera depth, projected shadow and
+                                // foreground ice from each other in the water composite.
+                                Color32[] highClear = null, surfaceClear = null, surfaceIce = null;
+                                void CheckWater(string tag, Color32[] pixels)
+                                {
+                                    if (tag == "high-clear") highClear = pixels;
+                                    if (tag == "surface-clear") surfaceClear = pixels;
+                                    if (tag == "surface-ice-unshaded") surfaceIce = pixels;
+                                    var reference = tag == "high-ice-unshaded" ? highClear :
+                                        tag == "surface-ice-unshaded" ? surfaceClear :
+                                        tag == "surface-ice" ? surfaceIce : null;
+                                    if (reference == null) return;
+                                    // ReadPixels starts at the bottom. Exclude the sky above
+                                    // the horizon so visible clouds cannot pass the water test.
+                                    int count = tag.StartsWith("high-") ? pixels.Length : pixels.Length / 2;
+                                    int changed = 0;
+                                    for (int k = 0; k < count; ++k)
+                                        if (pixels[k].r != reference[k].r || pixels[k].g != reference[k].g ||
+                                            pixels[k].b != reference[k].b) ++changed;
+                                    Debug.Log($"[ReAtmoTest] {tag} changed {changed}/{count} ocean pixels");
+                                    if (changed < count/1000) throw new Exception("Missing ice over water in " + tag);
+                                }
+                                void Water(string tag, float altitude, float down, bool liquid, bool ice)
+                                {
+                                    Ground("sol-scatter-water-" + tag + "-hdr", only, cam, light,
+                                        altitude, -down, 0, down, 64, true, liquid, oceanIce: cirrus,
+                                        oceanYaw: 218, omitIce: !ice, capture: pixels => CheckWater(tag,pixels));
+                                }
+                                Water("clear", 8500, 37, false, false);
+                                Water("glint", 8500, 37, true, true);
+                                Water("glint-unshaded", 8500, 37, true, true);
+                                Water("glint-dry", 8500, 37, true, true);
+                                Water("high-clear", 14500, 42, false, false);
+                                Water("high-ice", 14500, 42, false, true);
+                                Water("high-ice-unshaded", 14500, 42, false, true);
+                                Water("surface", 20, 10, true, true);
+                                Water("surface-nomirror", 20, 10, true, true);
+                                Water("surface-clear", 20, 10, false, false);
+                                Water("surface-ice-unshaded", 20, 10, false, true);
+                                Water("surface-ice", 20, 10, false, true);
                                 // Wenchang at 19.6145 N, 110.951 E. Keep the sun
                                 // fixed to separate weather from the day/night cycle.
                                 for (int hour = 0; hour <= 48; hour += 3)
@@ -2766,7 +2822,8 @@ namespace ReAtmo.EditorTools
         static float coldPeak, coldWet;
         private static void Ground(string name, string only, Camera cam, Light sun, float altitude, float pitch,
             float sunAzimuth, float sunElevation, float fov, bool atmosphere, bool clouds, float travel=0,
-            FlatCloudLayer oceanIce=null, float oceanYaw=0, float oceanLatitude=-6, double weatherUT=1000)
+            FlatCloudLayer oceanIce=null, float oceanYaw=0, float oceanLatitude=-6, double weatherUT=1000, bool omitIce=false,
+            Action<Color32[]> capture=null)
         {
             if (!string.IsNullOrEmpty(only) && name.IndexOf(only, StringComparison.OrdinalIgnoreCase) < 0) return;
 
@@ -2810,11 +2867,14 @@ namespace ReAtmo.EditorTools
             if (oceanIce != null)
             {
                 pv.Name = "Earth";
-                pv.Clouds.Add(oceanIce);
-                pv.SunOccluders.Add(oceanIce);
+                if (!omitIce)
+                {
+                    pv.Clouds.Add(oceanIce);
+                    pv.SunOccluders.Add(oceanIce);
+                }
                 pv.Time = weatherUT;
                 pv.WorldToBody = Matrix4x4.Rotate(Quaternion.Euler(0, oceanYaw, 90 - oceanLatitude));
-                pv.Surface = new Vector4(1, 0, 0, 61);
+                pv.Surface = name.EndsWith("-dry-hdr") ? Vector4.zero : new Vector4(1, 0, 0, 61);
                 pv.SeaState = new Vector4(6, 3, 7, 2);
                 pv.WaveOffset = new Vector4(12, 54, 82, 94);
                 pv.WaterEast = Vector3.right;
@@ -3042,7 +3102,7 @@ namespace ReAtmo.EditorTools
                     Flat=new FlatCloudLayer {Name="upper",AltitudeKm=6.85f,ThicknessKm=1.7f,Coverage=0.65f} };
                 pv.Volumes.Add(upper);
             }
-            try { Render(name, cam, pv); }
+            try { Render(name, cam, pv, capture:capture); }
             finally
             {
                 if(ridge!=null) UnityEngine.Object.DestroyImmediate(ridge);
@@ -6755,6 +6815,11 @@ namespace ReAtmo.EditorTools
                     s.HdrTarget = true;
                     if (name == "sol-scatter-flight-cloud-legacy-hdr") s.GammaTarget = false;
                 }
+                if (name.StartsWith("sol-scatter-water-"))
+                {
+                    s.DisableSeaReflections = name.EndsWith("-nomirror-hdr");
+                    s.CloudShadows = !name.EndsWith("-unshaded-hdr");
+                }
                 if (runtimeCloud) s.Steps = 40;
                 s.AuroraGain=name=="aurora-control" ? 0 : 1;
                 if (PlanetPasses.IsVisible(pv, cam))
@@ -6817,7 +6882,7 @@ namespace ReAtmo.EditorTools
                                 Debug.Log($"[ReAtmoTest] {name} divisor={vs.Downscale} steps={vs.Steps} light={vs.LightSteps}");
                             vs.History = history;
                         }
-                        if (name=="orbit-shadow-control") vs.GroundShadow=false;
+                        if (name=="orbit-shadow-control" || name.EndsWith("-unshaded-hdr")) vs.GroundShadow=false;
                         if (name.StartsWith("perf-"))
                         {
                             vs.CoverageSize=16384;

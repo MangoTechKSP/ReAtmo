@@ -436,7 +436,7 @@ void DistantSnow(PlanetRay ray,float3 hit,float localSnow,float blend,inout floa
     scene=LinearToTarget(lerp(base,max(base,powder),mask*0.89));
 }
 
-void ApplyEnvironment(FullscreenVaryings i,inout float3 scene,inout float3 lum,inout float3 trans,inout float shadow)
+void ApplyEnvironment(FullscreenVaryings i,inout float3 scene,inout float3 lum,inout float3 trans,inout float shadow,float beam)
 {
     PlanetRay ray=BuildPlanetRay(i);
     // Submerged cameras bypass MarchAtmosphere. Preserve the far pass
@@ -579,7 +579,10 @@ void ApplyEnvironment(FullscreenVaryings i,inout float3 scene,inout float3 lum,i
                 spectrum = SpectrumAt(plane, projectedFootprint);
                 grad -= spectrum.xy * 0.48;
             }
-            grad*=lerp(0.61,1,smoothstep(0.01,0.15,incidence));
+            // At flight altitude the pixel covers many crests. Keep their
+            // slope distribution in the glint lobe, not in a repeating normal.
+            float resolved=1-smoothstep(3.5,19.0,projectedFootprint);
+            grad*=resolved*lerp(0.61,1,smoothstep(0.01,0.15,incidence));
             grad+=wakeSlope+impactSlope;
             float4 trail=SampleWaterTrail(off);
             float3 trailNormal=_RE_TrailEast*trail.y+_RE_TrailNorth*trail.z;
@@ -635,7 +638,7 @@ void ApplyEnvironment(FullscreenVaryings i,inout float3 scene,inout float3 lum,i
             float glintZ = swellTap.x;
             UNITY_BRANCH if (glintLod != swellTap.y)
                 glintZ = tex2Dlod(_RE_Waves,float4((plane-_RE_Drift.xy)/2048.0,0,glintLod)).z;
-            float broadGlint = lerp(0.82,1.18,glintZ);
+            float broadGlint = 1+resolved*(glintZ-0.5)*0.36;
             float3 sunSpec = 0;
             UNITY_BRANCH if (glintBlend < 1)
             {
@@ -664,12 +667,18 @@ void ApplyEnvironment(FullscreenVaryings i,inout float3 scene,inout float3 lum,i
             // gradually in the distance and at shallow viewing angles.
             float3 viewInWater=refract(ray.dir,n,1.0/1.333);
             float path=bottom/max(0.16,abs(dot(viewInWater,up)));
-            float beam=CloudBeam(hit,length(hit));
+            // Shadow the opaque shore fraction before replacing the sea.
+            // Reflected radiance already includes the sky and its clouds.
+            // Only direct illumination responds to the local solar column.
+            scene *= _RA_Flags.z > 0.5 ? pow(shadow,1.0/2.2) : shadow;
+            shadow=1;
+            if (_RE_IceShadows>0 && solar>0)
+                beam*=IceThrough(hit,_RA_SunDir.xyz);
             float sunlit=(0.065+0.935*sun*(1-storm*0.56))*lerp(0.66,1,beam);
             // A blue-green return from the sunlit water column, attenuated
             // under cloud shadows. Keep glint and the shallow seabed separate.
             float3 deepTint=lerp(float3(0.022,0.117,0.193),float3(0.038,0.163,0.260),crest);
-            float waterDay=_RE_OceanDaylight*smoothstep(0.035,0.55,solar)*(1-storm)*lerp(0.20,1,beam);
+            float waterDay=_RE_OceanDaylight*smoothstep(0.035,0.55,solar)*(1-storm);
             float3 deep=TargetToLinear((deepTint + waterDay*float3(0.024,0.136,0.216))*sunlit);
             float3 bed=TargetToLinear(float3(0.41,0.41,0.31)*sunlit);
             float sediment=(1-smoothstep(4,25,bottom))*0.29;
@@ -679,7 +688,7 @@ void ApplyEnvironment(FullscreenVaryings i,inout float3 scene,inout float3 lum,i
                 waterBody=ThroughWater(ray,off,up,viewInWater,scene,deep,bed,path,east,north,sun*beam,turbidity);
             else
                 waterBody=WaterTransmission(bed,deep,path,turbidity);
-            sunSpec*=lerp(0.34,1,beam);
+            sunSpec*=beam;
             float diffuse=dot(waterBody,float3(0.213,0.715,0.072));
             waterBody=lerp(waterBody,tint*diffuse,(0.10+0.25*dusk)*smoothstep(2,19,path));
             float3 water=LinearToTarget(lerp(waterBody,TargetToLinear(refl),F));
@@ -690,7 +699,7 @@ void ApplyEnvironment(FullscreenVaryings i,inout float3 scene,inout float3 lum,i
             float grainDetail=1-smoothstep(0.18,0.95,projectedFootprint);
             UNITY_BRANCH if(grainDetail>0)
                 foamGrain=lerp(0.5,Noise2(plane*0.72-_RE_Drift.zw*0.17),grainDetail);
-            float crestFoam = max(spectrum.w*0.73,
+            float crestFoam = resolved*max(spectrum.w*0.73,
                 0.7*smoothstep(0.14,0.35,crestCompression+0.28*length(slopeSea))) *
                 smoothstep(0.32,0.65,foamGrain)*windChop;
             // Foam follows converging water and the steep shoulders of
@@ -724,8 +733,8 @@ void ApplyEnvironment(FullscreenVaryings i,inout float3 scene,inout float3 lum,i
                 float close=1-smoothstep(0.035,0.18,projectedFootprint);
                 float lace=1-smoothstep(0.025,0.16,abs(filaments+0.24*(cells-0.5)*close-0.5));
                 float holes=smoothstep(0.57,0.79,cells)*close;
-                float resolved=1-smoothstep(0.12,0.56,projectedFootprint);
-                froth=(0.68*lace-0.52*holes+0.27*(filaments-0.5))*resolved;
+                float laceWeight=1-smoothstep(0.12,0.56,projectedFootprint);
+                froth=(0.68*lace-0.52*holes+0.27*(filaments-0.5))*laceWeight;
                 foam=saturate(foam+froth*smoothstep(0.012,0.24,foam)*(1-0.65*foam));
             }
             float3 whitecap=LinearToTarget((skyLight*0.56+warm*sun*beam*0.44)*(1-0.47*storm)*(1+0.32*froth));
@@ -751,7 +760,7 @@ void ApplyEnvironment(FullscreenVaryings i,inout float3 scene,inout float3 lum,i
                 float masking = nv * rsqrt(nv*nv + variance);
                 float3 incident = SunTransmittance(_RA_Radii.x+0.001,solar) * _RA_Sun.rgb;
                 float3 spec = incident * (lobe+0.044*glitter) * broadGlint * masking *
-                    ((1-storm)*directSun*lerp(0.34,1.0,beam)*(1-0.76*foam));
+                    ((1-storm)*directSun*beam*(1-0.76*foam));
                 // Combine in linear light. In display range the reflection
                 // uses the remaining headroom, as in the atmosphere composite.
                 float3 baseLight = TargetToLinear(water);

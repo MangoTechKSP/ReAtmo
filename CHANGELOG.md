@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.5.2
+
+- Render nearby native ice clouds through a volume with wind shear and soft self-shadowing. Blend into a simpler view as individual wisps become too small to resolve.
+- Separate shallow clouds from taller cumulus, let the ocean show through gaps between weaker updrafts and soften the blue shadows on the lower faces.
+- Keep high ice clouds visible against the sea when liquid clouds are off. Use independent sky depth for reflections and attenuate direct sunlight once under clouds. Filter wave patterns at flight altitude.
+
 ## 1.5.1
 
 - Shape low cumulus into clusters of rounded towers at aircraft altitude. Brighten sunlit faces and deepen the shadows between them.
