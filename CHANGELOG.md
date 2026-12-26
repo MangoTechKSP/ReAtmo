@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.5.4
+
+- Restore visible atmospheric scattering across the sunlit disc of Earth and Kerbin in HDR flight views from space. The transition follows the planet radius, including rescaled RSS installs.
+- Balance cloud brightness separately from the air. Keep the map and main menu on their existing lighting paths.
+
 ## 1.5.3
 
 - Require KSP Community Fixes in CKAN. Keep Parallax Continued optional and explicitly flag the EVE and Scatterer runtime conflicts.

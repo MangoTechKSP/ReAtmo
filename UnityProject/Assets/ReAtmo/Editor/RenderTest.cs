@@ -154,7 +154,7 @@ namespace ReAtmo.EditorTools
                 else if (only == "dynamic-trails") OpticalViews(trailsOnly: true);
                 else if (only == "orbital-clouds") OrbitalCloudViews();
                 else if (only == "orbital-lightning") OrbitalCloudViews(null,"-storm");
-                else if (only == "atlas") AtlasViews();
+                else if (only == "atlas" || only == "orbit-light") AtlasViews();
                 else if (only == "weather-motion") WeatherMotion();
                 else if (only == "cloud-decks") CloudDeckViews();
                 else if (only == "cloud-density") CloudDensityViews();
@@ -1716,6 +1716,41 @@ namespace ReAtmo.EditorTools
             try
             {
                 float altitude = rss ? 412 : 80;
+                if (Environment.GetEnvironmentVariable("REATMO_TEST_ONLY")=="orbit-light")
+                {
+                    // The normal atlas shots use the display curve. Exercise the
+                    // linear flight target too, using identical rays and UT.
+                    var sun=pv.SunDir;
+                    foreach (string scene in new[]{"day","dusk","zenith","scaled","night","ldr"})
+                    {
+                        bool scaled=scene=="scaled";
+                        pv.UseMeshSurface=scaled;
+                        pv.UnitsToKm=scaled ? 6f : 0.001f;
+                        point(altitude,scene=="zenith" ? 82 : rss ? 36 : 43,0);
+                        cam.transform.position=Vector3.up*(altitude/pv.UnitsToKm);
+                        pv.SunDir=scene=="dusk" ? Quaternion.Euler(-4,92,0)*Vector3.forward :
+                            scene=="night" ? -Vector3.up : sun;
+                        Color32[] baseline=null;
+                        string key=world+"orbit-"+scene;
+                        string suffix=scene=="ldr" ? "-ldr" : "-hdr";
+                        pv.FlightView=false;
+                        Render(key+"-before"+suffix,cam,pv,capture:pixels=>baseline=pixels);
+                        pv.FlightView=true;
+                        Render(key+"-after"+suffix,cam,pv,capture:pixels=>
+                        {
+                            long lift=0;
+                            for(int i=0;i<pixels.Length;i++) lift+=pixels[i].b-baseline[i].b;
+                            Debug.Log($"[ReAtmoTest] {key} blue delta {(double)lift/pixels.Length:F2}");
+                            if((scene=="ldr" || scene=="night") ? lift!=0 : lift<pixels.Length)
+                                throw new Exception("Orbital lighting mismatch in "+key);
+                        });
+                    }
+                    pv.FlightView=false;
+                    pv.UseMeshSurface=false;
+                    pv.UnitsToKm=0.001f;
+                    pv.SunDir=sun;
+                    return;
+                }
                 foreach (int pitch in new[] { 15, 36, 64, 90 })
                 {
                     point(altitude,pitch,0);

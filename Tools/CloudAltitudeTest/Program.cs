@@ -202,6 +202,27 @@ internal static class CloudAltitudeTest
                 Math.Abs(dusk - 3.3f) > 0.001 || limb <= 1 || limb >= 5.6f)
                 throw new Exception("Flight daylight mismatch at scale " + scale);
         }
+        foreach (var body in new[]{"Earth","Kerbin"})
+        foreach (float scale in new[]{1f,0.25f,2f})
+        {
+            float radius=(body=="Earth" ? 6371 : 600)*scale;
+            var pv=new PlanetView {Name=body,RadiusKm=radius,FlightView=true};
+            float previous=0;
+            for (int i=0;i<=200;i++)
+            {
+                pv.CameraPosKm=up*(radius*(1+i*0.001f));
+                float weight=pv.OrbitalLightWeight();
+                if(weight<previous || weight>1 || (i<=2 && weight!=0))
+                    throw new Exception("Orbital light discontinuity");
+                previous=weight;
+            }
+            if(previous!=1) throw new Exception("Missing orbital light");
+            pv.MapView=true;
+            if(pv.OrbitalLightWeight()!=0) throw new Exception("Double map lighting");
+            pv.MapView=false; pv.FlightView=false;
+            if(pv.OrbitalLightWeight()!=0) throw new Exception("Menu lighting changed");
+        }
+        Console.WriteLine("PASS orbital light handoff, map and menu isolation");
         Console.WriteLine("PASS high surface exposure at 1x, 1/4x and 2x");
         Console.WriteLine("PASS flight, sunset, night and orbit daylight at 1x, 1/4x and 2x");
     }

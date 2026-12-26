@@ -105,6 +105,7 @@ namespace ReAtmo.Rendering
             pv.TerrainLift=pv.MountainClouds=false;
             pv.RestoreMenuDaylight = false;
             pv.MapView = false;
+            pv.FlightView = false;
             pv.TornadoOrigin = pv.TornadoMotion = Vector4.zero;
             pv.PlasmaCenter = Vector4.zero;
             pv.Entry=null;
@@ -191,6 +192,7 @@ namespace ReAtmo.Rendering
                 PlanetView pv = Rent(e, a);
                 SetBodyPosition(pv, b.Body, camLocal);
                 pv.MapView = ReAtmoScene.MapActive;
+                pv.FlightView = !pv.MapView;
                 pv.UnitsToKm = (float)(ScaledSpace.ScaleFactor / 1000.0);
                 pv.ApplyBackground = true;
                 Renderer renderer = b.ScaledRenderer;
@@ -333,6 +335,7 @@ namespace ReAtmo.Rendering
             PlanetView pv = Rent(e, a);
             pv.Luts = a.LutsReady ? a.Luts : null;
             SetBodyPosition(pv, b.Body, rc.Frame.LocalPosition);
+            pv.FlightView = true;
             SetBodySun(pv, b.Body);
             pv.WorldToBody = BodyRotation(b);
             pv.Time = rc.Frame.UniversalTime;
