@@ -29,7 +29,8 @@ ReAtmo targets KSP 1.12.x and is a ground-up visual system spanning rendering th
 ## Compatibility
 
 - Targets **KSP 1.12.x**. Windows bundles include Direct3D 11, OpenGL Core and Vulkan. Linux includes OpenGL Core and Vulkan. macOS includes Metal and OpenGL Core.
-- **Parallax Continued** and **KSPCommunityFixes** are recommended. Choose terrain and texture packs that match your planetary system. ReAtmo itself does not require Harmony.
+- **KSP Community Fixes** is required from ReAtmo 1.5.3 onward. CKAN resolves its Module Manager and Harmony 2 dependencies.
+- **Parallax Continued** is recommended. Choose terrain and texture packs that match your planetary system.
 - ReAtmo scans loaded plugins once on each game launch. Check **Overview** for detected mods, affected controls and automatic handoffs. Restart after changing plugins. The scan leaves your saved settings intact.
 
 | Mod or combination | What happens in 1.5.3 |
@@ -57,7 +58,7 @@ The table describes detection rules and likely visual overlaps. Live combination
 
 For CKAN, see the [indexing request](https://github.com/KSP-CKAN/NetKAN/pull/12087) and [maintained metadata](Distribution/ReAtmo.netkan). While indexing is pending, download the matching `.ckan` from the [latest release](https://github.com/MangoTechKSP/ReAtmo/releases/latest) and use **File → Install from .ckan**. This downloads the ZIP from GitHub. Choose either CKAN or manual installation.
 
-The release package places its contents under `GameData/ReAtmo/`. To install:
+For a manual installation, first install [KSP Community Fixes](https://github.com/KSPModdingLibs/KSPCommunityFixes/releases) with Module Manager and Harmony 2. Remove Scatterer and the EVE runtime, including EVE Redux. These dependencies and conflicting plugins are not included in the ReAtmo ZIP.
 
 1. Download the latest `ReAtmo-<version>.zip` from [Releases](https://github.com/MangoTechKSP/ReAtmo/releases), or build and package it yourself as described below.
 2. Copy the `GameData/ReAtmo` folder from the archive into the `GameData` folder of your KSP installation, or extract the archive directly into the KSP root folder.

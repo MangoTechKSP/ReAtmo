@@ -2,6 +2,7 @@
 
 ## 1.5.3
 
+- Require KSP Community Fixes in CKAN. Keep Parallax Continued optional and explicitly flag the EVE and Scatterer runtime conflicts.
 - Break the high ice veil into drifting banks across roughly one twentieth of previously covered clear sky. Keep the brightness of individual tufts, add gentle crosswind bends and align the shadow and reflection masks.
 - Speed up the formation and release of wing condensation. Two scales of airflow carry wisps aft during sustained turns. Wingtip trail lifetime is unchanged.
 
