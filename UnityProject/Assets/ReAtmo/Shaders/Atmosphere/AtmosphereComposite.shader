@@ -242,6 +242,11 @@ Shader "ReAtmo/Atmosphere/Composite"
                 shaftOffset = float2(dot(right,offset),dot(vertical,offset)) * invSpan;
             }
             float shaftFrequency = length(shaftSlope) * _RV_ShaftResolution;
+            // Beyond the solar atlas border every tap is exactly one.
+            // Bound the last occupied interval once instead of sampling
+            // empty space for the rest of each grazing ray.
+            float2 shaftEnd=(0.4901+abs(shaftOffset))/max(abs(shaftSlope),1e-9);
+            float shaftExit=min(shaftEnd.x,shaftEnd.y);
             UNITY_LOOP for (int s = 0; s < steps; s++)
             {
                 bool nearLeg = s < first;
@@ -263,7 +268,7 @@ Shader "ReAtmo/Atmosphere/Composite"
 
                 // A cloud blocks direct light, while diffuse skylight remains.
                 float beam = 1.0;
-                if (sampleShafts && pr < _RV_Shell.y + dt * 0.5)
+                if (sampleShafts && tStart+next*span-dt < shaftExit && pr < _RV_Shell.y + dt * 0.5)
                 {
                     // Integrate visibility across the interval. A lone sample
                     // would reproduce the shadow edge in discrete bands.

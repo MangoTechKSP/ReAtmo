@@ -45,7 +45,7 @@ namespace ReAtmo.UI
         private bool tunnelPage;
         private string featureFilter = "";
         private readonly FeatureQuery featureQuery = new FeatureQuery();
-        private bool filterFocused;
+        private bool textFocused;
         private Vector2 scroll;
         private bool uiHidden;
         private bool locked;
@@ -100,10 +100,10 @@ namespace ReAtmo.UI
             if (!hotkeysLoaded) LoadHotkeys();
             if (!Visible || uiHidden || tab != 1)
             {
-                filterFocused = false;
+                textFocused = false;
                 SetTunnelPage(false);
             }
-            if (capturing || filterFocused) return;
+            if (capturing || textFocused) return;
 
             // Hotkeys work in every scene, including the main menu where there is no application bar.
             // Alt+F9 is the original binding; the second one exists because Alt+F9 is also used by other software.
@@ -150,7 +150,7 @@ namespace ReAtmo.UI
             if (!Visible || uiHidden || !ReAtmoLoader.Ready)
             {
                 capturing = false;
-                ReleaseFilterFocus();
+                ReleaseTextFocus();
                 SetTunnelPage(false);
                 SetLock(false);
                 return;
@@ -183,13 +183,13 @@ namespace ReAtmo.UI
 
             if (!Visible)
             {
-                ReleaseFilterFocus();
+                ReleaseTextFocus();
                 SetTunnelPage(false);
             }
 
-            // Block game input while the pointer is over the window or the filter has keyboard focus.
+            // Block game input while the pointer is over the window or a text input has keyboard focus.
             Vector2 mouse = new Vector2(Input.mousePosition.x, Screen.height - Input.mousePosition.y);
-            SetLock(Visible && (filterFocused || rect.Contains(mouse)));
+            SetLock(Visible && (textFocused || rect.Contains(mouse)));
         }
 
         private void SetLock(bool on)
@@ -219,7 +219,7 @@ namespace ReAtmo.UI
             if (tab == 1) DrawFeatureFilter();
             else
             {
-                ReleaseFilterFocus();
+                ReleaseTextFocus();
                 SetTunnelPage(false);
             }
 
@@ -322,7 +322,7 @@ namespace ReAtmo.UI
             if (GUI.GetNameOfFocusedControl() == FeatureFilterControl &&
                 e.type == EventType.KeyDown && e.keyCode == KeyCode.Escape)
             {
-                ReleaseFilterFocus();
+                ReleaseTextFocus();
                 e.Use();
             }
 
@@ -331,14 +331,18 @@ namespace ReAtmo.UI
             GUI.SetNextControlName(FeatureFilterControl);
             featureFilter = GUILayout.TextField(featureFilter, GUILayout.ExpandWidth(true));
             GUILayout.EndHorizontal();
-
-            filterFocused = GUI.GetNameOfFocusedControl() == FeatureFilterControl;
         }
 
-        private void ReleaseFilterFocus()
+        private static bool EditingSetting()
         {
-            if (GUI.GetNameOfFocusedControl() == FeatureFilterControl) GUI.FocusControl(null);
-            filterFocused = false;
+            string name = GUI.GetNameOfFocusedControl();
+            return name == FeatureFilterControl || (name != null && name.StartsWith(NumericField.Prefix, System.StringComparison.Ordinal));
+        }
+
+        private void ReleaseTextFocus()
+        {
+            if (EditingSetting()) GUI.FocusControl(null);
+            textFocused = false;
         }
 
         private void SetTunnelPage(bool shown)
@@ -407,6 +411,18 @@ namespace ReAtmo.UI
                     def.DrawGUI();
                 }
 
+                if (header && group.Id == "clouds.volume")
+                {
+                    var clouds = FeatureRegistry.Get<VolumeCloudFeature>();
+                    if (clouds != null && clouds.TryGetBudgetStatus(out var status))
+                    {
+                        GUILayout.Label(Loc.T("ov_cloud_sampling", status.Divisor, status.ViewSteps, status.LightSteps), dimStyle);
+                        int cycle=clouds.NativeStatus;
+                        if (cycle<0) GUILayout.Label(Loc.T("ov_native_idle"), dimStyle);
+                        else if (cycle>0) GUILayout.Label(Loc.T("set_clouds_volume_nativeCycle")+" 1/"+cycle, dimStyle);
+                    }
+                }
+
                 if (tunnel)
                 {
                     showTunnel = true;
@@ -418,6 +434,7 @@ namespace ReAtmo.UI
                     GUILayout.Space(8f);
                 }
             }
+            textFocused = EditingSetting();
             SetTunnelPage(showTunnel);
             if (filtering && !any) GUILayout.Label(Loc.T("features_filter_empty"), dimStyle);
         }

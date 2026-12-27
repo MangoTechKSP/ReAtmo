@@ -60,6 +60,50 @@ namespace ReAtmo.RenderCore
             return Mathf.Clamp(need, MinSteps, MaxSteps);
         }
 
+        // Only change per-camera value copies. Do not rebuild weather maps or
+        // persist a different quality preset for a single stock screenshot.
+        public static void CaptureAtmosphere(ref PassSettings s)
+        {
+            s.WorkFraction = 1f;
+            s.Steps = 64;
+            s.ExactComposite = true;
+        }
+
+        public static void CaptureClouds(ref VolumeSettings s)
+        {
+            s.Downscale = 1;
+            // These select the sampling density of one local page. The
+            // underlying weather field and physical page size stay unchanged.
+            s.CoverageSize = 16384;
+            s.WeatherSize = 65536;
+            s.Steps = Mathf.Max(640, s.Steps);
+            s.StepLength = 0.5f;
+            s.LightSteps = 8;
+            s.Detail = s.NearDetail = true;
+            s.LowCost = false;
+            s.ShadowWork = 1;
+            // Seed the usual native buffers with the independent full march.
+            // Ordinary lower-resolution histories are left alone.
+            s.FullCapture = true;
+            if (s.NativeCycle == 0) s.History = null;
+        }
+
+        // Optional ceilings are applied after adaptive selection. They never
+        // raise a lower manual setting, or enable a feature the player disabled.
+        public static void LimitCost(ref VolumeSettings s, int tier)
+        {
+            if (tier <= 0) return;
+            s.Downscale = Mathf.Max(s.Downscale, tier == 1 ? 2 : tier == 2 ? 3 : 4);
+            s.Steps = Mathf.Min(s.Steps, tier == 1 ? 72 : tier == 2 ? 52 : 36);
+            s.LightSteps = Mathf.Min(s.LightSteps, tier == 1 ? 3 : tier == 2 ? 2 : 1);
+            s.LowCost = true;
+            if (tier >= 3)
+            {
+                s.DisableShafts = true;
+                s.NearDetail = false;
+            }
+        }
+
         // Shared with the editor regression views. Manual mode keeps the requested
         // divisor, including full resolution, when no automatic target is active.
         public static void Configure(ref VolumeSettings settings, PlanetView view, Camera camera,
@@ -68,6 +112,7 @@ namespace ReAtmo.RenderCore
             if (efficient)
             {
                 settings.Downscale = Mathf.Max(settings.Downscale, 2);
+                settings.LowCost = true;
                 settings.Steps = Mathf.Min(settings.Steps, 52);
                 settings.LightSteps = Mathf.Min(settings.LightSteps, 4);
             }
@@ -93,6 +138,7 @@ namespace ReAtmo.RenderCore
                     (long)(camera.pixelWidth / settings.Downscale) * (camera.pixelHeight / settings.Downscale) * 24 > 32L * 1024 * 1024)
                     settings.Downscale++;
                 budget.Apply(ref settings, automatic && !efficient);
+                if (budget.Level >= 2) settings.LowCost = true;
                 if (budget.Level == 3) settings.Downscale = Mathf.Max(settings.Downscale, 3);
             }
         }

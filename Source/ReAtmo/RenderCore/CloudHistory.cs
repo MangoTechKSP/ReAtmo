@@ -7,11 +7,12 @@ namespace ReAtmo.RenderCore
     internal enum CloudHistoryOptics { None = 0, IceHalo = 1, IcePillars = 2, Corona = 4, Glory = 8, Pressure = 16, Clearance = 32, TerrainShadows = 64, ScaledRelief = 128, Lightning = 256, TerrainLift = 512, MountainClouds = 1024 }
 
     // One local camera, one volume. The write pair replaces the transient MRTs.
-    // No full-resolution history, no separate colour copy or extra resolve pass.
+    // The optional native grid keeps full-size buffers and resolves a packed march.
     public sealed class CloudHistory
     {
         readonly RenderTexture[] buffers = new RenderTexture[4];
         int previous, lastFrame = -100;
+        Texture cityAtlas, cityDistricts;
         Camera camera;
         VolumeCloudLayer layer;
         Matrix4x4 projection, worldToLayer;
@@ -24,16 +25,52 @@ namespace ReAtmo.RenderCore
         CloudHistoryOptics previousOptics;
         public int Bytes { get; private set; }
         public bool Reused { get; private set; }
+        internal int Visit { get; private set; }
+        internal bool InMotion { get; private set; }
+        private int lastCycle;
         public RenderTexture Light => buffers[previous];
         public RenderTexture Moments => buffers[previous+1];
 
+        RenderTexture shaft;
+        Vector3 shaftEye, shaftSun;
+        double shaftTime;
+        int shaftAge;
+        float shaftWork;
+
+        // Solar projection is independent of camera orientation. Reuse for at
+        // most four draws, with tighter bounds than a quarter of a shadow texel.
+        internal RenderTexture SolarMap(int size, RenderTextureFormat format, float work, out bool refresh)
+        {
+            refresh=true;
+            if (shaft==null || shaft.width!=size || !shaft.IsCreated())
+            {
+                CloudNoise.DestroyTexture(shaft);
+                shaft=new RenderTexture(size,size,0,format,RenderTextureReadWrite.Linear) {
+                    name="ReAtmo solar history",filterMode=FilterMode.Bilinear,
+                    wrapMode=TextureWrapMode.Clamp,hideFlags=HideFlags.HideAndDontSave };
+                if (!shaft.Create()) { CloudNoise.DestroyTexture(shaft); shaft=null; return null; }
+            }
+            else if (Reused && shaftAge<3 && System.Math.Abs(time-shaftTime)<0.08 &&
+                (shaftEye-cameraPos).sqrMagnitude<0.0001f && (shaftSun-sun).sqrMagnitude<1e-8f && work==shaftWork)
+            {
+                shaftAge++;
+                refresh=false;
+                return shaft;
+            }
+            shaftAge=0; shaftEye=cameraPos; shaftSun=sun; shaftTime=time; shaftWork=work;
+            return shaft;
+        }
+
         public void Release()
         {
+            CloudNoise.DestroyTexture(shaft);
+            shaft=null;
             for (int i=0;i<4;i++)
             {
                 CloudNoise.DestroyTexture(buffers[i]);
                 buffers[i] = null;
             }
+            cityAtlas = cityDistricts = null;
             camera = null;
             layer = null;
             Bytes = 0;
@@ -44,12 +81,12 @@ namespace ReAtmo.RenderCore
         public bool Begin(PlanetView pv, Camera cam, VolumeCloudLayer current, int w, int h, MaterialPropertyBlock block)
             => Begin(pv, cam, current, w, h, block, CloudHistoryOptics.None);
 
-        internal bool Begin(PlanetView pv, Camera cam, VolumeCloudLayer current, int w, int h, MaterialPropertyBlock block, CloudHistoryOptics optics)
+        internal bool Begin(PlanetView pv, Camera cam, VolumeCloudLayer current, int w, int h, MaterialPropertyBlock block, CloudHistoryOptics optics, bool stablePhase=false, int cycle=0, bool fullCapture=false)
         {
             bool wide = VolumeCloudPass.WideMoments(pv);
             var format = wide ? RenderTextureFormat.RGFloat : RenderTextureFormat.RGHalf;
             long bytes = (long)w*h*(wide ? 32 : 24);
-            if (bytes > 32*1024*1024 || !SystemInfo.SupportsRenderTextureFormat(format))
+            if (bytes > (cycle>0 ? 128 : 32)*1024*1024 || !SystemInfo.SupportsRenderTextureFormat(format))
             { Release(); return false; }
             if (Light == null || Light.width != w || Light.height != h || !Light.IsCreated() || !Moments.IsCreated() || Moments.format != format ||
                 !buffers[2-previous].IsCreated() || !buffers[3-previous].IsCreated())
@@ -76,11 +113,28 @@ namespace ReAtmo.RenderCore
             Vector4 incomingSunlight = pv.SunColor;
             incomingSunlight.w = 0; // The volume march uses only solar RGB.
             Vector3 incomingReflector = pv.ReflectorDirection;
-            Reused = previousOptics==optics && camera==cam && layer==current && index==lastFrame+1
-                && System.Math.Abs(time-pv.Time)<0.5 && Quaternion.Angle(rotation,cam.transform.rotation)<8
+            float turn = Quaternion.Angle(rotation,cam.transform.rotation);
+            InMotion = turn>0.04f || move.sqrMagnitude>0.000004f || lensChange>0.0005f;
+            Reused = !fullCapture && cycle==lastCycle && previousOptics==optics && camera==cam && layer==current && index==lastFrame+1
+                && System.Math.Abs(time-pv.Time)<0.5 && turn<8
                 && lensChange<0.32f && coveragePhase==current.BakedPhase && move.sqrMagnitude<0.25f && Vector3.Dot(sun,pv.SunDir)>0.999f
                 && SimilarLight(sunlight,incomingSunlight) && SimilarLight(reflectedLight,pv.ReflectedLight)
                 && (pv.ReflectedLight.w<=0 || Vector3.Dot(reflector,incomingReflector)>0.999f);
+            // A toggled provider cannot leave a ghost on the next 64 frames.
+            Reused &= ReferenceEquals(cityAtlas,pv.Cities.Atlas) && ReferenceEquals(cityDistricts,pv.Cities.Districts);
+            cityAtlas=pv.Cities.Atlas;
+            cityDistricts=pv.Cities.Districts;
+            if (cycle>0 && Reused && pv.CloudShocks)
+            {
+                VolumeCloudPass.ShockOverlap(pv,current,out float bow,out float pulse);
+                if (bow>0 || pulse>0) Reused=false;
+            }
+            if (cycle>0 && (lensChange>0.04f || turn>2f || move.sqrMagnitude>0.01f ||
+                System.Math.Abs(time-pv.Time)>0.12 || pv.CloudStroke.w>0))
+                Reused=false;
+            if (!Reused) shaftAge=4;
+            lastCycle=cycle;
+            Visit=Reused ? (Visit+1)&63 : 0;
             if (Reused)
             {
                 block.SetMatrix("_RV_Previous", projection * Matrix4x4.Translate(move) * delta);
@@ -88,10 +142,14 @@ namespace ReAtmo.RenderCore
                 block.SetTexture("_RV_LastLight",Light);
                 block.SetTexture("_RV_LastMoments",Moments);
             }
-            // Reproject changes in focal length as well as camera motion.
-            block.SetVector("_RV_Temporal", new Vector4(Reused ? 1 : 0,
-                Reused ? Mathf.Lerp(0.66f, 0.15f, Mathf.InverseLerp(0.004f, 0.085f, lensChange)) : 0,
-                Reused ? Mathf.Repeat((index & 63) * 0.61803399f, 1f) : 0f, 0));
+            // Sparse rays can miss a thin edge when the sequence advances.
+            // Keep spatial dithering and depth-tested reprojection, but hold the
+            // ray phase fixed on the cheaper paths. Still reject a changing lens.
+            float weight=stablePhase ? 0.78f : 0.66f;
+            // Native interleave resolves history once, after the packed march.
+            block.SetVector("_RV_Temporal", new Vector4(Reused && cycle==0 ? 1 : 0,
+                Reused ? Mathf.Lerp(weight, 0.15f, Mathf.InverseLerp(0.004f, 0.085f, lensChange)) : 0,
+                Reused && !stablePhase ? Mathf.Repeat((index & 63) * 0.61803399f, 1f) : 0f, 0));
             previous=2-previous;
             var view=cam.worldToCameraMatrix;
             view.m03=view.m13=view.m23=0;

@@ -22,6 +22,7 @@ Shader "ReAtmo/Clouds/Flat"
             #include "../Include/CloudCoverage.hlsl"
             #include "../Include/CloudOptics.hlsl"
             #include "../Include/CloudLightning.hlsl"
+            #include "../Include/CityGlow.hlsl"
 
             float _RC_Weight;
             float _RC_Foreground;
@@ -221,6 +222,8 @@ Shader "ReAtmo/Clouds/Flat"
                                 direct += direct * DropletGlory(dot(ray.dir,sunDir)) *
                                     (0.32*smoothstep(0.07,0.31,muSun)*core);
                             float3 radiance = (_RC_Color.rgb * (0.9 / RA_PI) * (direct + ambient)) * _RA_Sun.rgb;
+                            UNITY_BRANCH if (_CityMode.x+_CityMode.y>0)
+                                radiance += CityBounce(n,rc-_RA_Radii.x,ray.dir,tc*_RA_March.z,alpha);
                             UNITY_BRANCH if (_RA_IcePillars > 0.5 && _RC_Climate.y > 0.5 && _RC_Jets < 0.5)
                             {
                                 float pillar = IcePillarProfile(ray.dir, sunDir, n, _RA_March.z, 0.00465);
@@ -258,6 +261,7 @@ Shader "ReAtmo/Clouds/Flat"
                                 float band=saturate(0.17+0.55*a+0.2*sin(lat*29)+0.115*sin(lat*74));
                                 radiance *= lerp(float3(0.035,0.16,0.043),float3(0.56,0.99,0.32),band);
                             }
+                            radiance = CloudHighlights(radiance);
                             color = _RA_Flags.w > 0.5 ? radiance * _RA_Sun.a * 0.1 : Tonemap(radiance);
                         }
                     }
@@ -506,6 +510,8 @@ Shader "ReAtmo/Clouds/Flat"
                 float3 sky = lerp(float3(1,1,1),_RA_Rayleigh.rgb/peak,0.55);
                 float3 ambient = sky*0.14*step(1e-8,peak)*smoothstep(-0.15,0.25,mu)*CloudTwilight(rc,mu);
                 float3 radiance = _RC_Color.rgb*(0.9/RA_PI)*(direct+ambient)*_RA_Sun.rgb;
+                UNITY_BRANCH if (_CityMode.x+_CityMode.y>0)
+                    radiance += CityBounce(n,rc-_RA_Radii.x,d,length(n*rc-_RA_CamPos.xyz)*_RA_March.z,a);
                 UNITY_BRANCH if (_RA_IcePillars > 0.5)
                 {
                     float pillar = IcePillarProfile(d,sun,n,_RA_March.z,0.00465);
@@ -526,6 +532,7 @@ Shader "ReAtmo/Clouds/Flat"
                     radiance += _RC_Color.rgb*_RA_Reflected.rgb*smoothstep(-0.08,0.48,moonUp)
                         *lerp(0.24,0.78,1-a)*rim;
                 }
+                radiance = CloudHighlights(radiance);
                 return _RA_Flags.w > 0.5 ? radiance*_RA_Sun.a*0.1 : Tonemap(radiance);
             }
 

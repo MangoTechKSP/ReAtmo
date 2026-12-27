@@ -286,6 +286,7 @@ namespace ReAtmo.RenderCore
             }
             // DrawProcedural snapshots each layer. The planet and camera stay fixed.
             FillCommon(pv, cam, s, flightLight:true);
+            pv.Cities.Bind(block,pv.WorldToBody);
             if (s.DrawCloudGlory) CloudGloryLookup.Bind(block, pv, s, PixelAngle(cam));
             bool bounded = BeginScissor(cb, pv, cam, s);
             for (int n = 0; n < scratch.Count; n++)
@@ -331,6 +332,7 @@ namespace ReAtmo.RenderCore
             s.CloudShadows=pv.FlatShadows;
             s.CloudDetail=pv.FlatDetail;
             FillCommon(pv,cam,s,flightLight:true);
+            pv.Cities.Bind(block,pv.WorldToBody);
             FillLayer(pv,pv.ForegroundIce,s);
             block.SetFloat("_RC_Foreground",1);
             cb.DrawProcedural(Matrix4x4.identity,pv.ForegroundCloudMaterial,

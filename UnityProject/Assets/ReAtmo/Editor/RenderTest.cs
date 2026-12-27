@@ -1877,6 +1877,99 @@ namespace ReAtmo.EditorTools
             }
         }
 
+        static CityLighting cityTest;
+
+        static void CityViews(Camera cam, Light sun)
+        {
+            // Every entry resolves to its root. Use two synthetic lit
+            // districts. This fixture is independent of saved games and mods.
+            const int tile=256;
+            var pages=new Texture2D(12,3,TextureFormat.RGBA32,false,true);
+            var atlas=new Texture2D(tile*2,tile*2,TextureFormat.RGBA32,false,true);
+            var local=new Texture2D(CityLighting.Pixels,CityLighting.Pixels,TextureFormat.RGBA32,true,true);
+            garbage.Add(pages); garbage.Add(atlas); garbage.Add(local);
+            var directory=new Color32[36];
+            for (int i=0;i<directory.Length;i++) directory[i]=new Color32(1,128,0,0);
+            pages.SetPixels32(directory); pages.Apply(false);
+            var values=new Color32[4*tile*tile];
+            for (int y=0;y<tile;y++)
+            for (int x=0;x<tile;x++)
+            {
+                float mix=Mathf.Exp(-0.012f*((x-129)*(x-129)+(y-129)*(y-129)));
+                values[(y*2+1)*tile+x]=new Color32((byte)(190*mix),0,0,255);
+            }
+            atlas.SetPixels32(values); atlas.Apply(false);
+            var lamps=new Color32[CityLighting.Pixels*CityLighting.Pixels];
+            CityLighting.AddDistrict(lamps,1.4f,-3,2.4f,420,700);
+            CityLighting.AddDistrict(lamps,-1,-1,2.4f,280,260);
+            local.SetPixels32(lamps); local.Apply();
+            cityTest=new CityLighting { Pages=pages,Atlas=atlas,Grid=new Vector4(tile,0,0.5f/tile,2),
+                Tint=new Vector4(0.9f,0.774f,0.558f,1) };
+            // Optionally check the installed shader interface without booting the game.
+            string file=System.Environment.GetEnvironmentVariable("REATMO_TEST_MIRAGE");
+            if (!string.IsNullOrEmpty(file))
+            {
+                var bundle=AssetBundle.LoadFromFile(file);
+                if (!bundle) throw new Exception("Mirage test asset bundle unavailable");
+                try
+                {
+                    Shader scaled=Array.Find(bundle.LoadAllAssets<Shader>(),shader=>shader.name=="Mirage/Scaled");
+                    if (!scaled) throw new Exception("Missing Mirage/Scaled");
+                    var mat=new Material(scaled);
+                    try
+                    {
+                        mat.SetTexture("_VTPageTable",pages);
+                        mat.SetTexture("_EmissiveTileAtlas",atlas);
+                        mat.SetFloat("_HasEmissiveVT",1);
+                        mat.SetFloat("_VTTileSize",tile);
+                        mat.SetFloat("_VTTileBorder",0);
+                        mat.SetFloat("_EmissiveMaxLevel",1);
+                        mat.SetColor("_EmissiveColor",new Color(0.9f,0.774f,0.558f));
+                        mat.SetFloat("_EmissiveLightMode",0);
+                        if (cityTest.SetMirage(mat)) throw new Exception("Accepted a lava material");
+                        mat.SetFloat("_EmissiveLightMode",-1);
+                        if (!cityTest.SetMirage(mat)) throw new Exception("Missing Mirage bindings");
+                        Debug.Log("[ReAtmoTest] Mirage material bindings passed");
+                    }
+                    finally { UnityEngine.Object.DestroyImmediate(mat); }
+                }
+                finally { bundle.Unload(true); }
+            }
+            cityTest.Districts=local;
+            cityTest.DistrictGain=1;
+            var rotation=Matrix4x4.Rotate(Quaternion.Euler(0,183,88));
+            cityTest.East=rotation.MultiplyVector(Vector3.right);
+            cityTest.North=rotation.MultiplyVector(Vector3.back);
+            try
+            {
+                foreach (string scene in new[]{"night","flat","day","clear"})
+                {
+                    volumetric=scene!="flat";
+                    bool noChange=scene=="day" || scene=="clear";
+                    Color32[] baseline=null;
+                    foreach (string mode in new[]{"off","mirage","recity","both"})
+                    {
+                        string name="city-"+scene+"-"+mode+"-hdr";
+                        Ground(name,"city-",cam,sun,1250,24,30,scene=="day" ? 38 : -32,60,
+                            true,scene!="clear",capture:pixels=>
+                            {
+                                if (mode=="off") { baseline=pixels; return; }
+                                int count=0, peak=0;
+                                for (int j=0;j<pixels.Length;j++)
+                                {
+                                    int diff=(int)pixels[j].r-baseline[j].r;
+                                    if (diff>2) count++;
+                                    peak=Mathf.Max(peak,Mathf.Abs(diff));
+                                }
+                                Debug.Log("[ReAtmoTest] "+name+" lit pixels="+count+" peak="+peak);
+                                if (noChange ? peak>1 : count<50) throw new Exception("City lighting check failed "+name);
+                            });
+                    }
+                }
+            }
+            finally { volumetric=true; cityTest=default(CityLighting); }
+        }
+
         private static void GroundViews(string only)
         {
             GameObject ground = GameObject.CreatePrimitive(PrimitiveType.Plane);
@@ -1971,6 +2064,46 @@ namespace ReAtmo.EditorTools
                 foreach(string stage in new[]{"clear","fall","settled","parallax"})
                     Ground("snow-"+stage,only,cam,sun,10,-13,-52,32,65,true,true);
                 Ground("snow-close",only,cam,sun,2.2f,-28,-52,32,58,true,true);
+                Ground("snow-thaw",only,cam,sun,5,-23,-54,20,58,true,false);
+                Ground("snow-sunlit",only,cam,sun,2.2f,-28,-52,32,58,true,false);
+                if (only=="snow-")
+                {
+                    // Reuse one irregular mesh and fixed sun for snow-line comparisons.
+                    foreach (var rock in rocks) rock.SetActive(false);
+                    var ridge=new GameObject("Snow test ridge");
+                    garbage.Add(ridge);
+                    var mesh=new Mesh();
+                    garbage.Add(mesh);
+                    mesh.indexFormat=IndexFormat.UInt32;
+                    const int n=481;
+                    var pos=new Vector3[n*n];
+                    var triangles=new int[(n-1)*(n-1)*6];
+                    for(int j=0;j<n;j++)
+                    for(int i=0;i<n;i++)
+                    {
+                        float x=(i-240)*5f, z=j*4.5f;
+                        float height=0,amp=214;
+                        for(float pitch=550;pitch>9;pitch*=0.49f)
+                        {
+                            height+=amp*(1-Mathf.Abs(2*Mathf.PerlinNoise(x/pitch+12.4f,z/pitch+6.21f)-1));
+                            amp*=0.394f;
+                        }
+                        height+=130*Mathf.Sin(x*0.004f+z*0.002f);
+                        int k=i+j*n;
+                        pos[k]=new Vector3(x,Mathf.Max(1,height+z*0.22f-99),z+200);
+                        if(i==n-1 || j==n-1) continue;
+                        int t=(i+j*(n-1))*6;
+                        triangles[t]=k;triangles[t+1]=k+n;triangles[t+2]=k+1;
+                        triangles[t+3]=k+1;triangles[t+4]=k+n;triangles[t+5]=k+n+1;
+                    }
+                    mesh.vertices=pos; mesh.triangles=triangles; mesh.RecalculateNormals();
+                    ridge.AddComponent<MeshFilter>().sharedMesh=mesh;
+                    ridge.AddComponent<MeshRenderer>().sharedMaterial=rockMat;
+                    foreach (var type in new[]{"bare","patch","winter"})
+                        Ground("snow-ridge-"+type,only,cam,sun,625,-16,-69,32,53,true,false);
+                    ridge.SetActive(false);
+                    foreach (var rock in rocks) rock.SetActive(true);
+                }
                 post.SetActive(true);
             }
             Ground("plan-rain-curtain",only,cam,sun,30,5,-30,18,63,true,true);
@@ -1999,6 +2132,67 @@ namespace ReAtmo.EditorTools
             {
                 SetupWeather();
                 volumeLayer.Flat.SurfaceColor = PlanetTexture();
+                if (only=="city-") { CityViews(cam,sun); return; }
+                if (only=="highlights-" || only=="highlights-boosted-")
+                {
+                    foreach (string tag in only=="highlights-" ? new[]{"hdr","ldr"} : new[]{"hdr"})
+                    {
+                        Ground(only+"top-"+tag,only,cam,sun,9200,-52,123,64,64,true,true);
+                        Ground(only+"side-"+tag,only,cam,sun,3300,12,16,18,55,true,true);
+                        Ground(only+"clear-"+tag,only,cam,sun,3300,12,16,18,55,true,false);
+                    }
+                    return;
+                }
+                if (only=="cost-" || only=="edge-" || only=="native-" || only=="capture-")
+                {
+                    try
+                    {
+                        if (only=="capture-")
+                        {
+                            foreach (string angle in new[]{"below","grazing"})
+                            {
+                                bool low=angle=="below";
+                                history.Release();
+                                Ground("capture-"+angle+"-hdr",only,cam,sun,low?1250:2850,
+                                    low?24:2,low?30:9,low?38:5,low?60:58,true,true);
+                            }
+                        }
+                        else if (only=="native-")
+                        {
+                            foreach (string angle in new[]{"below","grazing"})
+                            foreach (string mode in new[]{"sky","full","max","16","32","64","moving"})
+                            {
+                                bool low=angle=="below";
+                                history.Release();
+                                Ground("native-"+angle+"-"+mode+"-hdr",only,cam,sun,low?1250:2850,
+                                    low?24:2,low?30:9,low?38:5,low?60:58,true,mode!="sky");
+                            }
+                        }
+                        else if (only=="cost-")
+                        {
+                            foreach (string angle in new[]{"below","grazing"})
+                            foreach (string mode in new[]{"sky","auto","eco","balanced","fast","minimum","third","quarter","light","steps","shafts","detail","near","shadow","taa"})
+                            {
+                                bool low=angle=="below";
+                                history.Release();
+                                Ground("cost-"+angle+"-"+mode+"-hdr",only,cam,sun,low?1250:2850,
+                                    low?24:2, low?30:9, low?38:5, low?60:58,true,mode!="sky");
+                            }
+                        }
+                        else
+                        {
+                            foreach (string motion in new[]{"still","pan"})
+                            {
+                                history.Release();
+                                for(int i=0;i<12;i++)
+                                    Ground("edge-"+motion+"-"+i.ToString("00")+"-hdr",only,cam,sun,
+                                        1250,24+(motion=="pan" ? i*0.04f : 0),30,38,60,true,true);
+                            }
+                        }
+                    }
+                    finally { history.Release(); }
+                    return;
+                }
                 Ground("runtime-cloud-top", only, cam, sun, 6800, -48, 80, 28, 60, true, true);
                 Ground("runtime-cloud-grazing", only, cam, sun, 2850, 2, 9, 5, 58, true, true);
                 Ground("runtime-cloud-pressure", only, cam, sun, 2850, 2, 9, 5, 58, true, true);
@@ -3148,8 +3342,13 @@ namespace ReAtmo.EditorTools
             {
                 bool falling=name=="snow-fall";
                 pv.Surface=new Vector4(0,0,name=="snow-clear"?0:falling?0.29f:0.93f,69);
+                if(name=="snow-ridge-patch") pv.Surface.z=0.24f;
+                if(name=="snow-thaw") pv.Surface.z=0.34f;
+                if(name=="snow-ridge-bare") pv.Surface.z=0;
                 pv.Weather=new Vector4(0,falling?0.83f:0,0,69);
                 pv.WaterAxis=new Vector4(3,0,1.5f,0);
+                pv.WaterEast=Vector3.right;
+                pv.SurfaceAnchor=new Vector4(126,-53,52,0);
                 pv.SnowSurface=new Vector4(1,name=="snow-parallax"?1:0,0,0);
             }
             if(name=="plan-storm-bake")
@@ -3316,6 +3515,22 @@ namespace ReAtmo.EditorTools
                     ShadowStrength=name.EndsWith("shadow") ? 0.85f : 0,
                     Flat=new FlatCloudLayer {Name="upper",AltitudeKm=6.85f,ThicknessKm=1.7f,Coverage=0.65f} };
                 pv.Volumes.Add(upper);
+            }
+            if (name.StartsWith("city-"))
+            {
+                // A fixed low deck makes this a lighting test even when the
+                // local weather preset has no cloud over either district.
+                if (name.StartsWith("city-flat-"))
+                {
+                    var deck=new FlatCloudLayer { Name="City deck", AltitudeKm=2.7f,
+                        ThicknessKm=1.4f, Coverage=0.94f, BaseFrequency=6.8f, Erosion=0.3f,
+                        Seed=11f, Tint=Color.white, ShellRadiusM=(pv.RadiusKm+2.7f)*1000 };
+                    pv.Clouds[0]=deck;
+                    pv.SunOccluders[0]=deck;
+                }
+                pv.Cities=cityTest;
+                if (name.Contains("-recity-") || name.Contains("-off-")) pv.Cities.Atlas=null;
+                if (name.Contains("-mirage-") || name.Contains("-off-")) pv.Cities.Districts=null;
             }
             try { Render(name, cam, pv, capture:capture); }
             finally
@@ -6983,8 +7198,12 @@ namespace ReAtmo.EditorTools
             bool oceanFlight = name.StartsWith("sol-scatter-final-");
             bool runtimeCloud = name.StartsWith("runtime-cloud-") || oceanFlight;
             bool adaptivePreview = name == "runtime-cloud-pressure-preview";
-            bool perf=(runtimeCloud && !oceanFlight) || name.StartsWith("perf-");
-            bool bench=perf || name=="fix-water-clear" || name=="fix-water-below" || name=="zoom-move6" ||
+            bool stillPhoto=name.StartsWith("capture-");
+            bool native=name.StartsWith("native-") || stillPhoto;
+            bool cost=name.StartsWith("cost-");
+            bool edge=name.StartsWith("edge-");
+            bool perf=(runtimeCloud && !oceanFlight) || name.StartsWith("perf-") || cost;
+            bool bench=perf || native || name=="fix-water-clear" || name=="fix-water-below" || name=="zoom-move6" ||
                 name=="zoom-base-raw" || name=="local-blue" || name=="local-rain" || name=="local-jetty" ||
                 name=="local-pools" || name=="aurora-Kerbin" || name=="aurora-control" || name=="orbit-shadow-volume" ||
                 name=="climate-kerbin";
@@ -7003,8 +7222,8 @@ namespace ReAtmo.EditorTools
                 name.StartsWith("moonbow-", StringComparison.Ordinal) ||
                 name.StartsWith("cloud-decks-", StringComparison.Ordinal) ||
                 name.StartsWith("cloud-density-", StringComparison.Ordinal);
-            var rt = new RenderTexture(adaptivePreview ? 480 : sequence ? SequenceWidth : perf ? 1920 : Width,
-                adaptivePreview ? 300 : sequence ? SequenceHeight : runtimeCloud && !oceanFlight ? 1200 : perf ? 1080 : Height, 24,
+            var rt = new RenderTexture(native ? 2560 : adaptivePreview ? 480 : sequence ? SequenceWidth : perf ? 1920 : Width,
+                native ? 1440 : adaptivePreview ? 300 : sequence ? SequenceHeight : runtimeCloud && !oceanFlight ? 1200 : perf ? 1080 : Height, 24,
                 hdrCapture ? RenderTextureFormat.ARGBHalf : RenderTextureFormat.ARGB32);
             var cb = new CommandBuffer { name = "ReAtmo test" };
             var flareCb = new CommandBuffer { name = "ReAtmo test flare" };
@@ -7015,6 +7234,11 @@ namespace ReAtmo.EditorTools
                 cam.allowHDR = hdrCapture;
                 if (hdrCapture) cam.renderingPath = hdrPath;
                 PassSettings s = Settings();
+                // Stress only the comparison shots. Normal HDR clouds can sit below the shoulder.
+                if (name.StartsWith("highlights-boosted-")) s.Exposure*=4f;
+                VolumeSettings nativeSettings=default(VolumeSettings);
+                if(native) s.Steps=40;
+                if(stillPhoto) CloudStepPlan.CaptureAtmosphere(ref s);
                 bool workProbe = name.StartsWith("dynamic-work-",StringComparison.Ordinal);
                 if (workProbe) s.WorkFraction = int.Parse(name.Substring(name.LastIndexOf('-')+1)) * 0.01f;
                 if (icePillar)
@@ -7098,6 +7322,40 @@ namespace ReAtmo.EditorTools
                             vs.History = history;
                         }
                         if (name=="orbit-shadow-control" || name.EndsWith("-unshaded-hdr")) vs.GroundShadow=false;
+                        if (native)
+                        {
+                            vs.CoverageSize=16384;
+                            vs.StepLength=8;
+                            vs.Downscale=1;
+                            vs.Steps=name.EndsWith("-full-hdr") ? 96 : 160;
+                            vs.LightSteps=8;
+                            vs.History=history;
+                            vs.NativeCycle = name.EndsWith("-16-hdr") ? 16 : name.EndsWith("-32-hdr") ? 32 :
+                                name.EndsWith("-64-hdr") || name.EndsWith("-moving-hdr") ? 64 : 0;
+                            if(stillPhoto) CloudStepPlan.CaptureClouds(ref vs);
+                            nativeSettings=vs;
+                        }
+                        if (cost || edge)
+                        {
+                            vs.CoverageSize=4096;
+                            vs.StepLength=12;
+                            var plan=new CloudFrameBudget();
+                            int tier=name.EndsWith("-balanced-hdr") ? 1 : name.EndsWith("-fast-hdr") ? 2 :
+                                name.EndsWith("-minimum-hdr") ? 3 : 0;
+                            CloudStepPlan.Configure(ref vs,pv,cam,tier==0 && !name.EndsWith("-auto-hdr"),true,true,plan);
+                            CloudStepPlan.LimitCost(ref vs,tier);
+                            if(name.EndsWith("-third-hdr")) vs.Downscale=3;
+                            if(name.EndsWith("-quarter-hdr")) vs.Downscale=4;
+                            if(name.EndsWith("-light-hdr")) vs.LightSteps=2;
+                            if(name.EndsWith("-steps-hdr")) vs.Steps=36;
+                            if(name.EndsWith("-shafts-hdr")) vs.DisableShafts=true;
+                            if(name.EndsWith("-detail-hdr")) vs.Detail=false;
+                            if(name.EndsWith("-near-hdr")) vs.NearDetail=false;
+                            if(name.EndsWith("-shadow-hdr")) vs.GroundShadow=false;
+                            if(!name.EndsWith("-taa-hdr")) vs.History=history;
+                            if(cost && !warmup)
+                                Debug.Log($"[ReAtmoTest] {name} divisor={vs.Downscale} steps={vs.Steps} light={vs.LightSteps}");
+                        }
                         if (name.StartsWith("perf-"))
                         {
                             vs.CoverageSize=16384;
@@ -7151,6 +7409,9 @@ namespace ReAtmo.EditorTools
                                  pv.Volumes[1].LocalTile != null))
                                 throw new Exception("Cloud decks did not exercise the expected coverage pages");
                         }
+                        if ((edge || cost) && (!cloudsDrawn || (vs.History!=null &&
+                            !name.EndsWith("-00-hdr") && !warmup && !history.Reused)))
+                            throw new Exception("Cloud benchmark missing volume or history for "+name);
                         if (runtimeCloud && (!cloudsDrawn || !pv.PersistentCloudBuffer || (!warmup && !history.Reused)))
                             throw new Exception("Expected flight cloud history for " + name);
                         if (workProbe && (!cloudsDrawn || pv.ShaftStrength <= 0f || pv.ShadowLayer == null ||
@@ -7240,14 +7501,41 @@ namespace ReAtmo.EditorTools
                     {
                         var rect=new Rect(0,0,1,1);
                         var samples=new double[5];
+                        Quaternion startRotation=cam.transform.rotation;
+                        bool moving=name.EndsWith("-moving-hdr");
+                        int frames=stillPhoto ? 1 : nativeSettings.NativeCycle>0 ? 16 : 8;
                         for(int j=-1;j<5;++j)
                         {
                             var batch=System.Diagnostics.Stopwatch.StartNew();
-                            for(int k=0;k<8;k++) cam.Render();
+                            for(int k=0;k<frames;k++)
+                            {
+                                if (nativeSettings.NativeCycle>0)
+                                {
+                                    // Record each phase, including the history ping-pong.
+                                    // A repeated command buffer would time a single stale tile.
+                                    int sample=(j+1)*frames+k;
+                                    if (moving) pv.Time=1000.0+(sample-95)/60.0;
+                                    if (moving) cam.transform.rotation=startRotation*Quaternion.Euler(0.09f*(sample-95),0,0);
+                                    cb.Clear();
+                                    PlanetPasses.SetCamera(cb,cam,s);
+                                    PlanetPasses.DrawClouds(cb,cloudMaterial,pv,cam,s);
+                                    if (!VolumeCloudPass.Draw(cb,volumeMaterial,pv,cam,s,nativeSettings) ||
+                                        !pv.PersistentCloudBuffer || (sample>0 && !history.Reused))
+                                        throw new Exception("No native history in "+name);
+                                    PlanetPasses.DrawAtmosphere(cb,atmoMaterial,pv,cam,s,trailMaterial);
+                                    if (moving)
+                                    {
+                                        flareCb.Clear();
+                                        PlanetPasses.SetCamera(flareCb,cam,s);
+                                        SunFlarePass.Draw(flareCb,flareMaterial,cloudMaterial,volumeMaterial,view,cam,s,fs);
+                                    }
+                                }
+                                cam.Render();
+                            }
                             RenderTexture.active=rt;
                             probe.ReadPixels(rect,0,0,false);
                             RenderTexture.active=old;
-                            if(j>=0) samples[j]=batch.Elapsed.TotalMilliseconds/8;
+                            if(j>=0) samples[j]=batch.Elapsed.TotalMilliseconds/frames;
                         }
                         Array.Sort(samples);
                         Debug.Log("[ReAtmoTest] bench "+name+" median ms="+samples[2].ToString("F3")+" max batch ms="+samples[4].ToString("F3")+" "+rt.width+"x"+rt.height);
@@ -7260,6 +7548,47 @@ namespace ReAtmo.EditorTools
 
                 if(warmup) return;
                 SaveRT(rt, name + ".png", 1f,cam.fieldOfView,capture);
+                if (stillPhoto)
+                {
+                    // Exercise a real history pair on both sides of the capture.
+                    // An old tile must never enter the still, and the next ordinary
+                    // frame should be able to use the new full-resolution result.
+                    history.Release();
+                    cam.targetTexture=rt;
+                    cam.AddCommandBuffer(CameraEvent.BeforeForwardAlpha,cb);
+                    try
+                    {
+                        for(int frame=0;frame<4;frame++)
+                        {
+                            bool shutter=frame==2;
+                            var live=new VolumeSettings { Downscale=1, NativeCycle=64, History=history,
+                                Steps=160, LightSteps=8, StepLength=8, Detail=true, NearDetail=true,
+                                GroundShadow=true, CoverageSize=16384, WeatherSize=65536 };
+                            var pass=s;
+                            pass.Steps=40;
+                            if(shutter)
+                            {
+                                CloudStepPlan.CaptureAtmosphere(ref pass);
+                                CloudStepPlan.CaptureClouds(ref live);
+                            }
+                            cb.Clear();
+                            PlanetPasses.SetCamera(cb,cam,pass);
+                            PlanetPasses.DrawClouds(cb,cloudMaterial,pv,cam,pass);
+                            if(!VolumeCloudPass.Draw(cb,volumeMaterial,pv,cam,pass,live) ||
+                                !pv.PersistentCloudBuffer || history.Reused!=(frame==1 || frame==3))
+                                throw new Exception("Bad screenshot history at frame "+frame);
+                            PlanetPasses.DrawAtmosphere(cb,atmoMaterial,pv,cam,pass,trailMaterial);
+                            cam.Render();
+                        }
+                        Debug.Log("[ReAtmoTest] native capture and resume passed "+name);
+                    }
+                    finally
+                    {
+                        cam.RemoveCommandBuffer(CameraEvent.BeforeForwardAlpha,cb);
+                        cam.targetTexture=null;
+                        history.Release();
+                    }
+                }
                 Debug.Log("[ReAtmoTest] rendered " + name + " (" + watch.ElapsedMilliseconds + " ms incl. readback)");
             }
             finally
