@@ -327,6 +327,18 @@ Shader "ReAtmo/Clouds/Volume"
                         startB = max(startB, tangent);
                     }
                 }
+                // A grazing ray can leave the base, skim the sea and enter
+                // the deck again hundreds of km away. Do not let the second
+                // bank pull a nearby cloud's depth centroid into the haze.
+                // Fade only that bank as the ray approaches sea level.
+                // Below the base, normalise to eye height for level gaze.
+                float hiddenFar = 0;
+                if (_RV_NativeDeck>0 && inner && closest>0 && b1>0 && b1<limit)
+                {
+                    float clearance = length(ray.origin + closest*ray.dir)-_RA_Radii.x;
+                    float scale = max(0.0001,min(rb,ray.originRadius)-_RA_Radii.x);
+                    hiddenFar = _RV_ParcelRotation.z*(1-smoothstep(0.0,1.0,clearance/scale));
+                }
                 float lenA = max(min(endA, limit) - startA, 0.0);
                 float lenB = max(min(endB, limit) - startB, 0.0);
                 float span = lenA + lenB;
@@ -413,7 +425,18 @@ Shader "ReAtmo/Clouds/Volume"
                 bool moonCorona = corona && !sunCorona && moonPhase > 0 && dot(ray.dir,_RA_Reflector.xyz) > 0.99;
                 float3 coronaLight = 0;
                 float3 light = 0.0;
-                float through = 1.0;
+                // Reserve transmission once per far bank. Weighting each
+                // sample by the same factor would still turn opaque.
+                float bypass = inner && b1>0 && startA>=b1 ? hiddenFar : 0;
+                float through = 1.0-bypass;
+                // A single depth must describe more than one bank in a pixel.
+                // Use visible optical depth along shallow flight rays. Keep
+                // separate weights for occlusion and for the depth centroid.
+                float viewAltitude = max(0,ray.originRadius-_RA_Radii.x);
+                float lowEye = 1-smoothstep(0.12,0.34,viewAltitude/max(0.01,_RA_Radii.z));
+                float airRate = (_RA_Rayleigh.g+_RA_MieExt.g*0.45)*_RV_ParcelRotation.z*lowEye *
+                    (1-smoothstep(0.12,0.38,abs(closest)/ray.originRadius));
+                float visibleAlpha = 0;
                 float distSum = 0.0, distWeight = 0.0;
                 float cursor = startA;
                 float wakeBegin=1e20,wakeEnd=-1;
@@ -461,6 +484,18 @@ Shader "ReAtmo/Clouds/Volume"
                 // kilometre-sized intervals through the nearest cumulus.
                 float concentrate = _RV_NativeDeck * (1-highOrbit) *
                     smoothstep(0.012,0.078,span*_RV_Noise.x/stepBudget);
+                // A long, grazing ray can acquire a second stretch of cloud
+                // beyond the horizon. Grow steps geometrically, so that
+                // adding that stretch cannot erase nearby billows.
+                float liquid = _RV_ParcelRotation.z*(1-highOrbit);
+                float geometric = liquid*smoothstep(0.004,0.015,lenA*_RV_Noise.x/stepBudget);
+                // Use the outer exit on long rays even when the ocean
+                // cuts them short. The opaque hit still stops integration.
+                float grazing = smoothstep(2.0,5.0,lenA/thickness);
+                float reachKm = lerp(span,max(span,min(t1,_RV_March.w)-startA),grazing);
+                float offset = 0.94+0.26*startA;
+                float ratio = exp2(log2(1+reachKm/offset)/max(1,stepBudget-2))-1;
+                jitterAmount *= 1-0.58*geometric*(1-saturate(_RV_Temporal.x));
                 bool second = false;
                 float fineStep = 0;
                 int substeps = 0;
@@ -471,6 +506,9 @@ Shader "ReAtmo/Clouds/Volume"
                     if (!second && lenB > 0.0 && cursor >= clippedEndA - 1e-5)
                     {
                         cursor = startB;
+                        bypass = through*hiddenFar;
+                        through -= bypass;
+                        if (through<=1e-5) break;
                         prevDensity = 0.0;
                         second = true;
                     }
@@ -496,6 +534,11 @@ Shader "ReAtmo/Clouds/Volume"
                         float localStride = max(nominal * stride, nearStep + 0.15 * u * u);
                         spacing = lerp(spacing, min(spacing, localStride), localWeight);
                     }
+                    // Advance in camera distance across an empty gap too.
+                    // An interval is clipped at either shell exit below.
+                    float growth = (offset+cursor-startA)*ratio;
+                    spacing = lerp(spacing,max(growth,nominal*stride),geometric);
+                    spacing = max(spacing,geometric*saturate(2-remainingSteps)*pathLeft);
                     bool refining = substeps > 0;
                     if (refining)
                     {
@@ -690,6 +733,10 @@ Shader "ReAtmo/Clouds/Volume"
                         float ceiling=_RV_Morphology>0 ? 0.28+0.43*smoothstep(0.14,0.87,field.y)+0.28*coverage
                             : lerp(_RV_Noise.w,0.85,coverage);
                         float tailCover = tailWeight*smoothstep(.28,.88,coverage);
+                        // A short cumulus cluster leaves open sky beside it.
+                        // Avoid projecting the taller storm profile through
+                        // every gap in a broken liquid deck.
+                        tailCover *= 1-liquid*0.68*(1-smoothstep(0.68,0.94,field.y));
                         depth+=min(tail,thickness*1.8)*tailCover*
                             smoothstep(0.03,0.19,farHeight)*(1-smoothstep(ceiling*0.55,ceiling,farHeight))*
                             0.41*smoothstep(0.4,1.2,tail)*smoothstep(0.0005,0.004,remaining)*
@@ -761,10 +808,15 @@ Shader "ReAtmo/Clouds/Volume"
                     UNITY_BRANCH if (solarHalo)
                         source += sun * occlusion * haloPhase * (attenuation.x * _RV_Light.x);
                     source *= _RA_Sun.rgb;
+                    // Below a few percent contrast, distant banks are
+                    // indistinguishable from the air already integrated in
+                    // the composite. They cannot mask a nearer cloud.
+                    float airDepth = t*airRate;
+                    float visibility = 1-smoothstep(1.1,3.1,airDepth);
                     // Keep only the existing once-scattered beam. Ambient, glory
                     // and multiple scattering must not generate a corona.
                     UNITY_BRANCH if (sunCorona)
-                        coronaLight += sun * occlusion * _RA_Sun.rgb *
+                        coronaLight += visibility * sun * occlusion * _RA_Sun.rgb *
                             (w * phase.x * attenuation.x * facingGain * _RV_Light.x);
                     UNITY_BRANCH if (moonPhase > 0)
                     {
@@ -772,29 +824,31 @@ Shader "ReAtmo/Clouds/Volume"
                         float3 moonLight = _RA_Reflected.rgb * (moonPhase*smoothstep(-0.07,0.42,moonUp)*
                             (0.29+0.71*exp(-density*1.25)));
                         source += moonLight;
-                        UNITY_BRANCH if (moonCorona) coronaLight += w * moonLight;
+                        UNITY_BRANCH if (moonCorona) coronaLight += visibility * w * moonLight;
                     }
                     float compressed=wake.y*(1-wake.x);
                     source*=1+0.54*compressed+1.15*compressedFraction;
                     source+=compressed*(0.0036*sky+sun*(0.0028*occlusion));
 
 
-                    light += source * w;
-                    distSum += t * w;
-                    distWeight += w;
                     through -= w;
-                    if (through < 0.006)
-                    {
-                        // Integrate the small opaque tail with local illumination.
-                        light+=through*source;
-                        distSum+=t*through;
-                        distWeight+=through;
-                        through = 0.0;
-                        break;
-                    }
+                    // Integrate the small opaque tail with local illumination.
+                    if (through < 0.006) w += through;
+                    float contribution = visibility*w;
+                    light += source*contribution;
+                    visibleAlpha += contribution;
+                    float moment = contribution / (1+airDepth*airDepth);
+                    distSum += t*moment;
+                    distWeight += moment;
+                    if (through < 0.006) break;
                 }
 
                 if (distWeight <= 1e-5) discard;
+                through = saturate(1-visibleAlpha);
+                // Restore the premultiplied moment convention used by
+                // temporal reprojection, filtering and the depth test.
+                distSum *= visibleAlpha/distWeight;
+                distWeight = visibleAlpha;
 
                 UNITY_BRANCH if (icePillars && moonPhase > 0 && dot(ray.dir, _RA_Reflector.xyz) > 0.956)
                 {

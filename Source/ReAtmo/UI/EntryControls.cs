@@ -87,12 +87,25 @@ namespace ReAtmo
 
         readonly EntryLook[] slots = new EntryLook[5];
         readonly string[] titles = new string[5];
-        Rect window = new Rect(32, 76, 455, 460);
+        Rect window = new Rect(32, 76, 530, 460);
         Vector2 scroll;
         int page;
-        bool open, hidden, locked, typing, chinese, dirty, failed, recovered;
+        bool open, hidden, locked, typing, dirty, failed, recovered;
         float saveAt;
+        // Follow the game by default. Keep manual switching local to F7.
+        static readonly string[] Languages = { null, "en-us", "zh-cn", "zh-tw", "ru", "ja", "de", "fr", "es", "pt-br", "it" };
+        static readonly string[] LanguageNames = { "KSP", "EN", "简中", "繁中", "RU", "JA", "DE", "FR", "ES", "PT", "IT" };
+        int language;
+        string Label(string name)
+        {
+            string key = "entry_" + name;
+            return language == 0 ? UI.Loc.T(key) : UI.SettingsLabels.Get(key, Languages[language]);
+        }
+#if DEBUG
+        bool chinese => (Languages[language] ?? KSP.Localization.Localizer.CurrentLanguage ?? "")
+            .StartsWith("zh", StringComparison.OrdinalIgnoreCase);
         string T(string zh, string en) => chinese ? zh : en;
+#endif
 
         void Awake()
         {
@@ -100,8 +113,7 @@ namespace ReAtmo
             StopPreview();
 #endif
             Current = new EntryLook();
-            chinese = KSP.Localization.Localizer.CurrentLanguage?.StartsWith("zh", StringComparison.OrdinalIgnoreCase) == true;
-            for (int i = 0; i < titles.Length; i++) titles[i] = T("外观 ", "Look ") + (i + 1);
+            for (int i = 0; i < titles.Length; i++) titles[i] = Label("Look") + " " + (i + 1);
             if (!Read(FileName))
             {
                 recovered = Read(FileName + ".bak");
@@ -159,8 +171,7 @@ namespace ReAtmo
             {
                 if (Conflict)
                 {
-                    ScreenMessages.PostScreenMessage(T("ReAtmo 再入特效已交由其他模组控制。",
-                        "Another mod controls reentry effects."), 3f, ScreenMessageStyle.UPPER_CENTER);
+                    ScreenMessages.PostScreenMessage(Label("Conflict"), 3f, ScreenMessageStyle.UPPER_CENTER);
                     return;
                 }
                 SetOpen(!open);
@@ -185,7 +196,7 @@ namespace ReAtmo
                     window.height = Mathf.Min(460, Screen.height);
                     window.x = Mathf.Clamp(window.x, 0, Screen.width - window.width);
                     window.y = Mathf.Clamp(window.y, 0, Screen.height - window.height);
-                    window = GUILayout.Window(GetInstanceID(), window, Draw, T("ReAtmo  再入外观   F7", "ReAtmo  Entry effects   F7"));
+                    window = GUILayout.Window(GetInstanceID(), window, Draw, "ReAtmo   " + Label("Title") + "   F7");
                     area = window;
                 }
 #if DEBUG
@@ -200,21 +211,20 @@ namespace ReAtmo
         void Draw(int id)
         {
             GUILayout.BeginHorizontal();
-            Toggle(ref Current.Enabled, T("启用再入特效", "Enable entry effects"));
-            if (GUILayout.Button(chinese ? "EN" : "中文", GUILayout.Width(60))) chinese = !chinese;
-            if (GUILayout.Button(T("收起", "Hide"), GUILayout.Width(76))) SetOpen(false);
+            Toggle(ref Current.Enabled, Label("Enable"));
+            if (GUILayout.Button(LanguageNames[language], GUILayout.Width(60)))
+                language = (language + 1) % Languages.Length;
+            if (GUILayout.Button(Label("Hide"), GUILayout.Width(76))) SetOpen(false);
             GUILayout.EndHorizontal();
 #if DEBUG
             string firstTab = T("预览", "Preview");
 #else
-            string firstTab = T("常规", "General");
+            string firstTab = Label("General");
 #endif
-            int tab = GUILayout.Toolbar(page, chinese ? new[] { firstTab, "辉光", "尾迹", "火花", "外观库" }
-                : new[] { firstTab, "Glow", "Wake", "Sparks", "Looks" });
+            int tab = GUILayout.Toolbar(page, new[] { firstTab, Label("Glow"), Label("Wake"), Label("Sparks"), Label("Looks") });
             if (page != tab) { page = tab; scroll = Vector2.zero; GUI.FocusControl(null); }
             if (!Ready)
-                GUILayout.Label(T("请启用 ReAtmo 大气散射、风场与局地环境及再入等离子体。",
-                    "Enable ReAtmo atmosphere, local environment and Reentry plasma."));
+                GUILayout.Label(Label("Required"));
 #if DEBUG
             else if (!Current.Enabled || !CanPreview(FlightGlobals.ActiveVessel))
                 GUILayout.Label(T("预览需要开启特效，并选择已加载飞行器的外部视角。",
@@ -228,8 +238,8 @@ namespace ReAtmo
             else Library();
             GUILayout.EndScrollView();
             typing = open && page == 4 && GUI.GetNameOfFocusedControl()?.StartsWith("EntrySlot", StringComparison.Ordinal) == true;
-            if (failed) GUILayout.Label(T("外观文件读写失败，请检查 PluginData。", "Check the entry look file in PluginData."));
-            else if (recovered) GUILayout.Label(T("已从备份恢复。", "Restored the backup."));
+            if (failed) GUILayout.Label(Label("File"));
+            else if (recovered) GUILayout.Label(Label("Recovered"));
 #if DEBUG
             if (EntryWake.Fresh)
                 GUILayout.Label(string.Format(Invariant,T("迎风 {0:0.0} m²  ·  钝度 {1:0%}  ·  尾迹 {2:0} m  ·  火花 {3}",
@@ -270,10 +280,9 @@ namespace ReAtmo
 
         void Library()
         {
-            GUILayout.Label(T("套用预设后可继续调整。已保存的外观保持不变。", "Presets replace the current look. Saved looks are kept."));
-            int style = GUILayout.Toolbar(-1, chinese ? new[] { "自然热色", "紫蓝流光", "冰蓝短焰" } :
-                new[] { "Natural", "Violet", "Ice blue" });
-            if (GUILayout.Button(T("重置效果参数", "Reset appearance")))
+            GUILayout.Label(Label("PresetHint"));
+            int style = GUILayout.Toolbar(-1, new[] { Label("Natural"), Label("Violet"), Label("Ice") });
+            if (GUILayout.Button(Label("Reset")))
             {
                 Current = new EntryLook { Enabled=Current.Enabled, Threshold=Current.Threshold, KeepStock=Current.KeepStock };
                 Changed();
@@ -293,10 +302,10 @@ namespace ReAtmo
                 GUI.SetNextControlName("EntrySlot" + i);
                 string title = GUILayout.TextField(titles[i], 32, GUILayout.Width(190));
                 if (title != titles[i]) { titles[i] = title; Changed(); }
-                if (GUILayout.Button(T("保存", "Save"))) { slots[i] = Current.Copy(); Changed(); Save(); }
+                if (GUILayout.Button(Label("Save"))) { slots[i] = Current.Copy(); Changed(); Save(); }
                 bool old = GUI.enabled;
                 GUI.enabled = old && slots[i] != null;
-                if (GUILayout.Button(T("载入", "Load")))
+                if (GUILayout.Button(Label("Load")))
                 {
                     EntryLook loaded = slots[i].Copy();
                     loaded.Threshold=Current.Threshold;
@@ -319,7 +328,7 @@ namespace ReAtmo
         static float Slider(string label, float value, float min, float max)
         {
             GUILayout.BeginHorizontal();
-            GUILayout.Label(label, GUILayout.Width(145));
+            GUILayout.Label(label, GUILayout.Width(188));
             float next = GUILayout.HorizontalSlider(value, min, max);
             GUILayout.Label(next.ToString(max > 10 ? "0" : "0.00", Invariant), GUILayout.Width(56));
             GUILayout.EndHorizontal();
@@ -362,59 +371,59 @@ namespace ReAtmo
                 else if (read.HasValue(key)) field = Mathf.Clamp(int.Parse(read.GetValue(key), Invariant), 0, labels.Length - 1);
             }
             if (!show) Flag("Enabled", ref e.Enabled, "");
-            if (!show || page == 0) Flag("KeepStock",ref e.KeepStock,T("保留原版再入效果","Keep stock entry effects"));
+            if (!show || page == 0) Flag("KeepStock",ref e.KeepStock,Label("Stock"));
             if (!show || page == 0)
             {
 #if DEBUG
                 Range("Heat", ref e.Heat, T("预览热度", "Preview heat"), 0, 1);
 #endif
-                Range("Threshold", ref e.Threshold, T("起效速度 m/s", "Onset m/s"), 400, 2000);
-                Choices("Quality", ref e.Quality, chinese ? new[] { "节能", "均衡", "精细" } : new[] { "Low", "Balanced", "High" });
+                Range("Threshold", ref e.Threshold, Label("Onset"), 400, 2000);
+                Choices("Quality", ref e.Quality, new[] { Label("Low"), Label("Mid"), Label("High") });
             }
             if (!show || page == 1)
             {
-                Choices("Palette", ref e.Palette, chinese ? new[] { "随温度", "紫蓝", "冰蓝" } : new[] { "Thermal", "Violet", "Ice" });
-                Flag("Glow", ref e.Glow, T("辉光", "Glow"));
-                Flag("Bow", ref e.Bow, T("弓形激波", "Bow shock"));
-                Flag("Fill", ref e.Fill, T("补光", "Fill light"));
-                Range("Intensity", ref e.Intensity, T("整体亮度", "Intensity"), 0, 3);
-                Range("Bulb", ref e.Bulb, T("近端发光长度", "Envelope length"), 1, 6);
-                Range("Rim", ref e.Rim, T("边缘亮度", "Rim light"), 0, 3);
-                Range("FillLight", ref e.FillLight, T("补光强度", "Fill strength"), 0, 2);
-                Range("Wrap", ref e.Wrap, T("包裹程度", "Wrap"), 0, 2);
-                Range("FarGlow", ref e.FarGlow, T("远端辉光", "Far glow"), 0, 4);
+                Choices("Palette", ref e.Palette, new[] { Label("Thermal"), Label("Violet"), Label("Ice") });
+                Flag("Glow", ref e.Glow, Label("Glow"));
+                Flag("Bow", ref e.Bow, Label("Bow"));
+                Flag("Fill", ref e.Fill, Label("Fill"));
+                Range("Intensity", ref e.Intensity, Label("Intensity"), 0, 3);
+                Range("Bulb", ref e.Bulb, Label("Envelope"), 1, 6);
+                Range("Rim", ref e.Rim, Label("Rim"), 0, 3);
+                Range("FillLight", ref e.FillLight, Label("FillLevel"), 0, 2);
+                Range("Wrap", ref e.Wrap, Label("Wrap"), 0, 2);
+                Range("FarGlow", ref e.FarGlow, Label("FarGlow"), 0, 4);
             }
             if (!show || page == 2)
             {
-                Flag("LongTrail",ref e.LongTrail,T("延伸远尾迹","Extend distant trail"));
-                Flag("Plasma", ref e.Plasma, T("等离子尾迹", "Plasma wake"));
-                Flag("Geometry", ref e.Geometry, T("贴合机体", "Follow hull"));
-                Flag("Wings", ref e.Wings, T("机翼效果", "Wings"));
-                Range("Trail", ref e.Trail, T("尾迹长度", "Trail length"), 0.5f, 360);
-                Range("Near", ref e.Near, T("近端长度", "Near wake"), 0.4f, 3);
-                Range("Taper", ref e.Taper, T("维持长度", "Hold length"), 0, 2);
-                Range("Width", ref e.Width, T("宽度", "Width"), 0.5f, 3);
-                Range("Spread", ref e.Spread, T("扩散", "Spread"), 0, 2);
-                Range("Speed", ref e.Speed, T("流速", "Flow speed"), 0.25f, 3);
-                Range("Breakup", ref e.Breakup, T("破碎程度", "Breakup"), 0, 1);
-                Range("Drift", ref e.Drift, T("漂移", "Drift"), 0, 2);
+                Flag("LongTrail",ref e.LongTrail,Label("Extend"));
+                Flag("Plasma", ref e.Plasma, Label("Plasma"));
+                Flag("Geometry", ref e.Geometry, Label("Hull"));
+                Flag("Wings", ref e.Wings, Label("Wings"));
+                Range("Trail", ref e.Trail, Label("Length"), 0.5f, 360);
+                Range("Near", ref e.Near, Label("Near"), 0.4f, 3);
+                Range("Taper", ref e.Taper, Label("Hold"), 0, 2);
+                Range("Width", ref e.Width, Label("Width"), 0.5f, 3);
+                Range("Spread", ref e.Spread, Label("Spread"), 0, 2);
+                Range("Speed", ref e.Speed, Label("Flow"), 0.25f, 3);
+                Range("Breakup", ref e.Breakup, Label("Breakup"), 0, 1);
+                Range("Drift", ref e.Drift, Label("Drift"), 0, 2);
             }
             if (!show || page == 3)
             {
-                Flag("Sparks", ref e.Sparks, T("火花", "Sparks"));
-                Range("SparkThresholdK", ref e.SparkThresholdK, T("起火花温度 K", "Spark onset K"), 600, 2500);
+                Flag("Sparks", ref e.Sparks, Label("Sparks"));
+                Range("SparkThresholdK", ref e.SparkThresholdK, Label("SparkOnset"), 600, 2500);
                 if (show && EntryWake.Fresh && EntryWake.SkinK>0)
                 {
-                    string label = T("最高外露表面温度 ", "Hottest exposed skin ");
+                    string label = Label("Skin") + " ";
 #if DEBUG
                     if (Preview) label = T("模拟表面温度 ", "Simulated skin ");
 #endif
                     GUILayout.Label(label + EntryWake.SkinK.ToString("0",Invariant) + " K");
                 }
-                Range("SparkRate", ref e.SparkRate, T("产生速率", "Emission rate"), 0, 3);
-                Range("SparkSpeed", ref e.SparkSpeed, T("火花速度", "Spark speed"), 0.25f, 3);
-                Range("Gap", ref e.Gap, T("间距", "Gap"), 0.15f, 3);
-                Range("Curve", ref e.Curve, T("弯曲程度", "Curvature"), 0, 2);
+                Range("SparkRate", ref e.SparkRate, Label("Rate"), 0, 3);
+                Range("SparkSpeed", ref e.SparkSpeed, Label("Speed"), 0.25f, 3);
+                Range("Gap", ref e.Gap, Label("Gap"), 0.15f, 3);
+                Range("Curve", ref e.Curve, Label("Curve"), 0, 2);
             }
         }
 

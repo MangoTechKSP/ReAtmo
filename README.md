@@ -33,7 +33,7 @@ ReAtmo targets KSP 1.12.x and is a ground-up visual system spanning rendering th
 - **Parallax Continued** is recommended. Choose terrain and texture packs that match your planetary system.
 - ReAtmo scans loaded plugins once on each game launch. Check **Overview** for detected mods, affected controls and automatic handoffs. Restart after changing plugins. The scan leaves your saved settings intact.
 
-| Mod or combination | What happens in 1.5.5 |
+| Mod or combination | What happens in 1.5.6 |
 | --- | --- |
 | **Scatterer**, **Environmental Visual Enhancements (EVE / EVE Redux)**, **Blackrack’s Volumetric Clouds** with those runtimes | **Incompatible.** ReAtmo stays off when it finds Scatterer or the EVE runtime. Remove the competing render plugins, including copies bundled with visual packs. |
 | StockVolumetricClouds, StockScatterConfigs, other EVE or Scatterer packs | Remove any required competing plugins. Configuration files alone are allowed as import sources. Some effects cannot be converted. |
@@ -147,7 +147,7 @@ Funnel clouds on Kerbin, Laythe, and compatible wet worlds require a recent stor
 
 **City light on clouds.** ReAtmo reads the night-only emissive layer from Mirage 0.5 terrain materials. The light stays tied to the ground as clouds move. For ReCity 1.1 on Sol Earth, the renderer estimates upward light from lamp and building counts in loaded districts, following the road, building and light intensity controls. ReCity contributes only while its districts are active. Both sources are optional. Their overlap is limited and both fade in daylight. No night-light maps are redistributed.
 
-**High-quality screenshots (off by default).** Under Atmosphere, enable High-quality screenshots and press the stock screenshot key (normally F1). KSP still controls the key binding, UI, file name, resolution and save location. The screenshot frame uses 64 atmosphere steps, exact compositing and a 100% sampling budget. Active volumetric clouds get a complete native-resolution pass with at least 640 view steps, 8 light steps and a 0.5 m near step. This skips economy limits and temporal reuse for the shot, keeps your weather maps, and leaves disabled renderers off. Expect a brief pause that can exceed half a second on slower GPUs or at higher resolutions. Normal settings resume on the next frame.
+**Super screenshots (on by default).** Press the stock screenshot key (normally F1). Disable Super screenshots under Atmosphere to use normal rendering during capture. Saved choices carry over across updates. KSP still controls the key binding, UI, file name, resolution and save location. The screenshot frame uses 64 atmosphere steps, exact compositing and a 100% sampling budget. Active volumetric clouds get a complete native-resolution pass with at least 640 view steps, 8 light steps and a 0.5 m near step. This skips economy limits and temporal reuse for the shot, keeps your weather maps, and leaves disabled renderers off. Expect a brief pause that can exceed half a second on slower GPUs or at higher resolutions. Normal settings resume on the next frame.
 
 **Cloud cost limit** adds optional ceilings to both manual and automatic sampling. Start with Fast if a low flight over clouds is slow. A lower manual setting still applies. The live line under the cloud settings shows the actual sampling after the frame budget and any limits.
 
@@ -178,7 +178,7 @@ In scaled space, cloud clearance can use visible main-body terrain depth when th
 
 **Bow shock refraction** bends the view along a detached front in supersonic flight. Its strength follows the measured airflow.
 
-**Entry effects and F7.** Press **F7** in flight to adjust entry effects. The **General** tab controls onset speed, quality and stock effects. Keep ReAtmo atmosphere, local environment and reentry plasma enabled. Simulated entries, heat overrides and the live geometry readout are available only in Debug builds.
+**Entry effects and F7.** Press **F7** in flight to adjust entry effects. The panel follows KSP’s language. Use the language button to cycle through English, Simplified Chinese, Traditional Chinese, Russian, Japanese, German, French, Spanish, Brazilian Portuguese and Italian. Choose **KSP** to follow the game again. The **General** tab controls onset speed, quality and stock effects. Keep ReAtmo atmosphere, local environment and reentry plasma enabled. Simulated entries, heat overrides and the live geometry readout are available only in Debug builds.
 
 The bow, skin, plasma, interior light and sparks have separate controls. The **Wake** page adjusts the near envelope, how long the wake retains its width before diffusing and the response to the measured hull. The three quality levels vary the sampling and spark budget. F7 also offers three starting looks and five named slots. Changes stay in ReAtmo's own `PluginData/entry-look.cfg` with a backup copy. Saved looks leave the shared speed threshold, master switch and stock-effects preference alone.
 

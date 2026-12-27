@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.5.6
+
+- Enable super screenshots by default while respecting saved preferences. The screenshot setting and the F7 reentry panel support all ten built-in UI languages.
+- Shape native low clouds around clusters of rising thermals with a common base, rounded tops and translucent, finely textured edges. The clusters travel with the wind.
+- Preserve nearby clouds when looking across the horizon. Distant rain and snow are now obscured by clouds in front of them.
+- Lift daylight midtones on Earth and Kerbin when viewed from orbit in HDR flight, with a gradual falloff towards the limb and the night side.
+
 ## 1.5.5
 
 - Gently roll off the brightest cloud highlights by up to 3%, preserving hue and lower tones.

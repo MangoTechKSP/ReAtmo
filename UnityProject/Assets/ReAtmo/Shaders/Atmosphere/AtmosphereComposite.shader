@@ -27,7 +27,7 @@ Shader "ReAtmo/Atmosphere/Composite"
         float4 _RE_East;
         float4x4 _RV_SkyFrame;
         float4 _RV_SkyIce;
-        float _RA_SurfaceLift;
+        float _RA_SurfaceLift, _RA_OrbitalDay;
         #include "../Include/StormField.hlsl"
         #include "../Include/CirrusLayout.hlsl"
         Texture2D _RE_IceMap;
@@ -173,7 +173,8 @@ Shader "ReAtmo/Atmosphere/Composite"
             // Only a ground hit can receive the flight exposure. The sun may
             // already be below the horizon here while the aircraft is in sun.
             // Reuse the existing ray so no additional depth read is needed.
-            UNITY_BRANCH if (!skyPass && _RA_SurfaceLift>0 && ray.hasSurface && ray.surfaceT<=a1)
+            float orbitalDay = 0;
+            UNITY_BRANCH if (!skyPass && (_RA_SurfaceLift>0 || _RA_OrbitalDay>0) && ray.hasSurface && ray.surfaceT<=a1)
             {
                 float3 up = endPoint / max(rg+hB,1e-4);
                 float day = smoothstep(-0.105,0.055,dot(up,_RA_SunDir.xyz));
@@ -181,7 +182,11 @@ Shader "ReAtmo/Atmosphere/Composite"
                 float land = 1-smoothstep(0.0016,0.0026,abs(hB)/rg);
                 float height = max(0.0005,ray.originRadius-rg);
                 float distant = smoothstep(0.40,0.82,ray.surfaceT/height);
-                surfaceLift = _RA_SurfaceLift * day * incidence * land * distant;
+                // The scaled surface can sit above the analytic sphere.
+                // Feather to zero on the limb, nearby vessels and the night side.
+                orbitalDay = _RA_OrbitalDay * smoothstep(-0.065,0.16,dot(up,_RA_SunDir.xyz))
+                    * incidence * distant * (1-smoothstep(0.003,0.014,abs(hB)/rg));
+                surfaceLift = max(_RA_SurfaceLift * day * incidence * land * distant, 1.28*orbitalDay);
             }
             // The two endpoints of a limb ray can both be in vacuum, while
             // its midpoint is in dense air. Allocate samples on both sides
@@ -213,7 +218,45 @@ Shader "ReAtmo/Atmosphere/Composite"
             float4 cloud = float4(0.0, 0.0, 0.0, 1.0);
             float cloudT = 1e20;
             if (_RV_Enable.x > 0.5 && cloudVisibility>0)
-                cloud = lerp(cloud,SampleCloudBuffers(i.uv, ray, cloudT),cloudVisibility);
+            {
+                cloud = SampleCloudBuffers(i.uv,ray,cloudT);
+                // The vertical footprint of a grazing ray may cross several
+                // thin cloud edges. Resolve along the projected planet normal,
+                // including camera roll. Filter premultiplied radiance and
+                // opacity together, never the scene, sun or foreground ship.
+                float slope = abs(dot(ray.origin,ray.dir))/ray.originRadius;
+                float grazing = (1-smoothstep(0.10,0.32,slope)) *
+                    (1-smoothstep(0.10,0.38,(ray.originRadius-rg)/(rt-rg)));
+                float resolve = grazing*smoothstep(5,18,cloudT);
+                UNITY_BRANCH if (!skyPass && cloudT<ray.surfaceT && resolve>0.001)
+                {
+                    float3 up = mul(ray.origin,(float3x3)_RA_AtmosphereFrame);
+                    float2 radial = mul(up,(float3x3)_RA_CamToWorld).xy;
+                    radial.y *= _ProjectionParams.x*_RA_Flip.x;
+                    #if UNITY_UV_STARTS_AT_TOP
+                        radial.y = -radial.y;
+                    #endif
+                    radial *= rsqrt(max(1e-6,dot(radial,radial)));
+                    float2 offset = radial*_RV_CloudBufferSize.xy;
+                    float4 sum = cloud;
+                    float weight = 1;
+                    UNITY_UNROLL for(int k=0;k<2;k++)
+                    {
+                        float2 uv = i.uv + (k==0 ? -offset : offset);
+                        float2 moments = tex2Dlod(_RV_Buffer1,float4(uv,0,0)).rg;
+                        if(moments.y>1e-4 && moments.x>=ray.surfaceT*moments.y) continue;
+                        float sideT = moments.x/max(1e-4,moments.y);
+                        float accept = moments.y<=1e-4 ? 1 :
+                            1-smoothstep(0.32,0.78,abs(sideT-cloudT)/max(sideT,cloudT));
+                        float4 tap = tex2Dlod(_RV_Buffer0,float4(uv,0,0));
+                        float w = 0.5*resolve*accept;
+                        sum += w*lerp(float4(0,0,0,1),tap,_RV_Weight);
+                        weight += w;
+                    }
+                    cloud = sum / weight;
+                }
+                cloud = lerp(float4(0,0,0,1),cloud,cloudVisibility);
+            }
             if(skyPass) jitter=0.5;
             bool cloudPending = cloud.a < 0.999;
             // Atmosphere jitter is independent of cloud reprojection.
@@ -376,6 +419,14 @@ Shader "ReAtmo/Atmosphere/Composite"
             float warm=0.42+0.58*saturate(cosTheta);
             lum*=lerp(1.0,float3(1.25,0.81,0.65),dusk*warm);
             inscatter = lum * _RA_Sun.rgb + cloudLum + moonIce;
+            // A daylight fill for the disc, with a smooth shoulder before
+            // display white. Keep highlights, the sky and reflections intact.
+            if (orbitalDay>0)
+            {
+                float peak = max(inscatter.r,max(inscatter.g,inscatter.b)) * _RA_Sun.a * 0.1;
+                float room = saturate(1-peak);
+                inscatter *= 1+0.76*orbitalDay*room*room;
+            }
             if (skyPass && _RE_Ice.z>0)
             {
                 // Place the separate native ice layer behind liquid clouds.

@@ -384,6 +384,83 @@ float IceDensity(float3 p, float h, float2 weather, float column, float bend, fl
     return iceDensity * (1.0 + hair * 0.62 * sheet);
 }
 
+// Native liquid clouds. The weather chart determines where clouds can
+// form. A group of neighbouring thermals shares a condensation level.
+// Keep the horizontal section fixed with height: solving a quadratic
+// cap against that section produces connected, rounded shoulders.
+float4 _RV_ParcelRotation; // xy wind rotation, z local liquid fraction
+float NativeLiquid(float3 p, float r, float h, float2 weather, float footprint,
+                   float pixelSpan, float spacing, bool detail)
+{
+    float wet = smoothstep(0.18,0.88,weather.x);
+    float growth = smoothstep(0.34,0.88,weather.y);
+    float storm = smoothstep(0.72,0.94,weather.y)*smoothstep(0.57,0.90,weather.x);
+    float sheet = (1-smoothstep(0.08,0.32,weather.y))*wet;
+    float depth = _RV_Shell.y-_RV_Shell.x;
+    float floorH = 0.043 + 0.054*(1-wet);
+    float extent = 0.134 + 0.048*wet + 0.152*growth + 0.030*sheet;
+    extent = lerp(extent,0.83+0.35*_RV_Crown,storm);
+    float z = (h-floorH)/extent;
+    UNITY_BRANCH if (z>1.67 || h<0.008) return 0;
+
+    // Kerbin's layer already moves. Earth's forecast is geographic, so
+    // move its updrafts independently of the cyclone and rainfall chart.
+    float3 up = p/r;
+    up.xz = up.xz*_RV_ParcelRotation.x + float2(up.z,-up.x)*_RV_ParcelRotation.y;
+    float3 root = up*(_RV_Shell.x*_RV_Noise.x);
+    float3 center = root*1.16 + _RV_Offset.xyz*0.055;
+    float span = max(pixelSpan,footprint*0.46)*_RV_Noise.x;
+    float lod = log2(max(1.0,span*64));
+    const float3 axis = float3(0.36,0.48,0.80);
+    float4 group = tex3Dlod(_RV_DetailTex,float4(reflect(center.zxy,axis)*0.39,max(0.6,lod-1.25)));
+    // Offset all children together. The bounded displacement is strictly
+    // horizontal in cloud space and never driven by a fine erosion lookup.
+    center += (group.rgb-0.46)*0.074;
+    float4 head = tex3Dlod(_RV_DetailTex,float4(reflect(center.yzx,axis)*0.84+0.37,lod));
+    float saddle = (group.a-0.68)*0.57 + (head.a-0.68)*0.46;
+    float support = smoothstep(-0.21,0.11,saddle);
+    float lift = 0.15 + 0.096*support;
+    float cap = max(0,z-lift);
+    float mass = (weather.x-0.54)*0.51 - 0.066;
+    mass += saddle * (1-0.55*sheet-0.42*storm) + 0.050*sheet + 0.065*storm;
+    float d = mass - 0.38*cap*cap;
+    float base = smoothstep(-0.10,0.30,z + 0.27*(head.r-0.46) + 0.11*(group.g-0.46));
+    float lid = 1-smoothstep(0.84+0.32*_RV_Crown,1+_RV_Crown,h);
+
+    // Only attached lobes can roughen the profile. The broad outline
+    // and the sunlight probes share this field at all view distances.
+    float fine = 1-smoothstep(0.013,0.091,span);
+    UNITY_BRANCH if (fine>0 && d> -0.25 && d<0.54)
+    {
+        float3 q = center + up*((r-_RV_Shell.x)*_RV_Noise.x);
+        float3 uv = reflect(q.xzy,float3(0.80,-0.60,0))*2.18 + 1.7;
+        float4 lobe = tex3Dlod(_RV_DetailTex,float4(uv,max(0.55,lod+0.6)));
+        float shoulder = (lobe.a-0.68)*0.41 + (lobe.r-0.46)*0.16;
+        float attach = smoothstep(-0.25,0.005,d)*(1-smoothstep(0.30,0.54,d));
+        d += shoulder * fine * attach * (0.85+0.32*support);
+        UNITY_BRANCH if (detail && _RV_March.z>0.5 && d<0.26 && pixelSpan*_RV_Noise.y<0.14)
+        {
+            float detailSpan = max(pixelSpan,footprint*0.14)*_RV_Noise.y;
+            float3 pos = q*(_RV_Noise.y/_RV_Noise.x) + _RV_Offset.zxy*0.20;
+            float m = log2(max(1.0,detailSpan*64));
+            float4 billow = tex3Dlod(_RV_DetailTex,float4(pos*0.28,max(0.0,m-1.25)));
+            float rolls = (billow.a-0.68)*0.095 + (billow.g-0.46)*0.15;
+            float rim = (1-smoothstep(0.05,0.31,abs(d-0.04)))*(1-smoothstep(0.035,0.14,detailSpan));
+            float4 tuft = tex3Dlod(_RV_DetailTex,float4(pos*0.89+0.12*lobe.rgb,m));
+            d += (rolls + (tuft.r-0.46)*0.13 + (tuft.a-0.68)*0.051)*rim*attach*fine*_RV_Noise.z*3.6;
+        }
+    }
+    // Average the thin fringe over a step instead of switching abruptly
+    // between a displaced summit and a separate flat sheet at the horizon.
+    float blur = min(0.09,span*0.47+spacing/depth*0.12);
+    float body = smoothstep(-0.036-blur,0.126+blur,d);
+    float density = body*(0.36+0.74*body)*base*lid*wet;
+    float far = smoothstep(0.027,0.15,span);
+    float profile = smoothstep(-0.03,0.27,z)*(1-smoothstep(0.45,1.08,z));
+    float mean = profile*wet*wet*(0.033+0.093*wet+0.14*storm);
+    return lerp(density,mean,far)*(1+0.22*storm);
+}
+
 // A group of updrafts shares a base but grows separate, rounded heads.
 // Anchor the group on the sphere and sample its children in 3D. Changing
 // view direction never rotates the cells or moves them relative to the Sun.
@@ -716,16 +793,9 @@ float3 ParcelPosition(float3 p, float h, float footprint)
     return p;
 }
 
-float Density(float3 p, float r, float footprint, float2 fade, bool detailed, float pixelSpan,
-              float spacing, float3 dir)
+float RegionalDensity(float3 p, float r, float footprint, float2 fade, bool detailed, float pixelSpan,
+                      float spacing, float3 dir, float h, float projectedKm)
 {
-    float h = (r - _RV_Shell.x) / (_RV_Shell.y - _RV_Shell.x);
-    if (h <= 0 || h >= 1) return 0;
-    // The ray bound includes headroom, but profiles retain their original
-    // base, inversion level and thickness in physical space.
-    h *= 1 + _RV_Crown;
-    float oblique = dot(dir,dir)>0.5 ? max(0.22,abs(dot(p/r,dir))) : 1;
-    float projectedKm = max(footprint,pixelSpan / oblique);
     float3 parcel = ParcelPosition(p,h,footprint);
     float2 weather = LayerWeather(normalize(parcel), projectedKm / r, _RV_NativeDeck*0.105/(_RV_Noise.x*r));
     // Liquid, lenticular, ice and mean-column density are all zero below
@@ -830,13 +900,32 @@ float Density(float3 p, float r, float footprint, float2 fade, bool detailed, fl
     return lerp(ResolvedDensity(p,r,footprint,fade,detailed,pixelSpan,h,weather,spacing,dir,windWarp,cells3D),mean,blend);
 }
 
-// A broad solar interval needs column extinction, not fine visible-edge
-// erosion. The nearest sample still uses the full density for local relief.
-float BroadSolarDensity(float3 p, float r, float footprint)
+float Density(float3 p, float r, float footprint, float2 fade, bool detailed, float pixelSpan,
+              float spacing, float3 dir)
 {
     float h = (r - _RV_Shell.x) / (_RV_Shell.y - _RV_Shell.x);
-    if (h <= 0.0 || h >= 1.0) return 0.0;
+    if (h <= 0 || h >= 1) return 0;
+    // The ray bound includes headroom, but profiles retain their original
+    // base, inversion level and thickness in physical space.
     h *= 1 + _RV_Crown;
+    float oblique = dot(dir,dir)>0.5 ? max(0.22,abs(dot(p/r,dir))) : 1;
+    float projectedKm = max(footprint,pixelSpan / oblique);
+    float liquid = _RV_ParcelRotation.z;
+    float local = 0;
+    UNITY_BRANCH if (liquid>0)
+    {
+        float2 air = LayerWeather(p/r,projectedKm/r,0.105/(_RV_Noise.x*r));
+        UNITY_BRANCH if (air.x>0.18)
+            local = NativeLiquid(p,r,h,air,footprint,pixelSpan,spacing,detailed);
+        if (liquid>=1) return local;
+    }
+    return lerp(RegionalDensity(p,r,footprint,fade,detailed,pixelSpan,spacing,dir,h,projectedKm),local,liquid);
+}
+
+// A broad solar interval needs column extinction, not fine visible-edge
+// erosion. The nearest sample still uses the full density for local relief.
+float RegionalSolarDensity(float3 p, float r, float footprint, float h)
+{
     float2 weather = LayerWeather(normalize(ParcelPosition(p,h,footprint)), footprint / r, _RV_NativeDeck*0.105/(_RV_Noise.x*r));
     if (weather.x < 0.16) return 0.0;
     float cover = smoothstep(0.18, 0.82, weather.x);
@@ -858,6 +947,23 @@ float BroadSolarDensity(float3 p, float r, float footprint)
     float lod = log2(max(4.0, footprint * _RV_Noise.x * 91.0));
     float broad = tex3Dlod(_RV_ShapeTex, float4(q, lod)).r;
     return profile * cover * smoothstep(0.35, 0.72, broad + (cover - 0.46) * 0.4);
+}
+
+float BroadSolarDensity(float3 p, float r, float footprint)
+{
+    float h = (r - _RV_Shell.x) / (_RV_Shell.y - _RV_Shell.x);
+    if (h <= 0.0 || h >= 1.0) return 0.0;
+    h *= 1 + _RV_Crown;
+    float liquid = _RV_ParcelRotation.z;
+    float local = 0;
+    UNITY_BRANCH if (liquid>0)
+    {
+        float2 air = LayerWeather(p/r,footprint/r,0.105/(_RV_Noise.x*r));
+        UNITY_BRANCH if (air.x>0.18)
+            local = NativeLiquid(p,r,h,air,footprint,footprint*0.55,0,false);
+        if (liquid>=1) return local;
+    }
+    return lerp(RegionalSolarDensity(p,r,footprint,h),local,liquid);
 }
 
 float Density(float3 p, float r, float footprint, float2 fade, bool detailed, float pixelSpan)
