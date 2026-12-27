@@ -175,7 +175,7 @@ namespace ReAtmo.EditorTools
                     CryogenicViews();
                     ReferenceViews();
                 }
-                else if (only == "profiles" || only == "sol-scatter-surface") PresetViews(only);
+                else if (only == "profiles" || only == "sol-scatter-surface" || only == "sol-scatter-puffs") PresetViews(only);
                 else if (only == "airflow") TestAirflowPrecisions();
                 else if (!string.IsNullOrEmpty(only) && only.StartsWith("dynamic"))
                     DynamicViews(only);
@@ -2852,6 +2852,92 @@ namespace ReAtmo.EditorTools
             }
         }
 
+        // Use the same atlas, world orientation and elapsed times for the
+        // camera and the lighting tests. No saved game or local map imports.
+        private static void LowCloudViews(Camera cam, Light light)
+        {
+            bool wind=WindField.Enabled;
+            WindField.Enabled=true;
+            volumetric=true;
+            var floor=GameObject.CreatePrimitive(PrimitiveType.Plane);
+            garbage.Add(floor);
+            floor.transform.localScale=Vector3.one*25000;
+            var ground=new Material(Shader.Find("Standard"));
+            garbage.Add(ground);
+            ground.color=new Color(.23f,.30f,.19f);
+            ground.SetFloat("_Glossiness",0);
+            floor.GetComponent<Renderer>().sharedMaterial=ground;
+            string path=Path.Combine(Application.dataPath,"../../build/local-clouds/atlas");
+            try
+            {
+                foreach (string body in new[]{"Earth","Kerbin"})
+                {
+                    bool earth=body=="Earth";
+                    if(!earth)
+                    {
+                        medium=KerbinMedium();
+                        luts.Release();
+                        luts=new AtmosphereLuts();
+                        luts.Build(lutMaterial,medium);
+                    }
+                    SetupWeather(body);
+                    var map=VectorWeatherMap.Decode(File.ReadAllBytes(Path.Combine(path,earth?"Earth.rav":"Stock.rav")),body);
+                    try
+                    {
+                        volumeLayer.ApplyAtlas(body,map,medium.GroundRadius*1000,medium.Height*1000,earth?EarthWeather.Year:9203545,false);
+                        void View(string tag, float yaw, float altitude, float pitch, double ut=1000,
+                            Action<Color32[]> capture=null)
+                        {
+                            Ground("low-puff-"+body+"-"+tag,null,cam,light,altitude,pitch,78,40,60,true,true,
+                                oceanYaw:yaw,oceanLatitude:earth?-6:2,weatherUT:ut,capture:capture);
+                        }
+                        float h=earth?4600:3430;
+                        float angle=earth?218:183;
+                        for(int i=0;i<6;i++)
+                            View("pass"+i,angle+i*(earth?1.7f:3.5f),h,-14);
+                        View("top",angle,h*1.6f,-38);
+                        View("base",angle,680,22);
+                        for(int i=0;i<4;i++) View("side"+i,angle+i*4.2f,earth?5500:4650,-12);
+                        floor.SetActive(false);
+                        View("coast-dry",angle,h,-10);
+                        View("coast-sea",angle,h,-10);
+                        View("coast-rain",angle,h,-10);
+                        View("coast-low",angle,80,2);
+                        // A long grazing ray sees both the near bank and the
+                        // opposite limb. Compare regular flight with F1 at
+                        // low sun, retaining exactly the same air and weather.
+                        foreach(string mode in new[]{"flight","capture"})
+                            Ground("low-puff-"+body+"-marine-"+mode+"-hdr",null,cam,light,
+                                earth?3420:3050,-3.6f,65,6,48,true,true,
+                                oceanYaw:angle,oceanLatitude:earth?-6:2,weatherUT:1000);
+                        for(int i=0;i<6;i++) View("marine"+i,angle+i*(earth?1.7f:3.5f),earth?3420:3050,-7);
+                        floor.SetActive(true);
+                        Color32[] initial=null;
+                        long Difference(Color32[] pixels)
+                        {
+                            long sum=0;
+                            for(int i=0;i<pixels.Length;i++)
+                                sum+=Math.Abs(initial[i].r-pixels[i].r)+Math.Abs(initial[i].g-pixels[i].g)+Math.Abs(initial[i].b-pixels[i].b);
+                            return sum;
+                        }
+                        View("drift0",angle,h,-14,1000,pixels=>initial=pixels);
+                        for(int i=1;i<8;i++) View("drift"+i,angle,h,-14,1000+i*4);
+                        View("drift8",angle,h,-14,1032,pixels=>
+                        {
+                            if(Difference(pixels)==0) throw new Exception(body+" cloud field is stationary");
+                        });
+                        View("repeat",angle,h,-14,1000+volumeLayer.Flat.YearSeconds,pixels=>
+                        {
+                            if(Difference(pixels)>pixels.Length/100)
+                                throw new Exception(body+" cloud field does not repeat after one year");
+                        });
+                    }
+                    finally { volumeLayer.Release(); UnityEngine.Object.DestroyImmediate(map); }
+                }
+            }
+            finally { WindField.Enabled=wind; }
+        }
+
         private static void PresetViews(string only)
         {
             bool gallery = only == "profiles";
@@ -2917,6 +3003,12 @@ namespace ReAtmo.EditorTools
                 luts.Release();
                 luts = new AtmosphereLuts();
                 luts.Build(lutMaterial, medium);
+                if (only=="sol-scatter-puffs")
+                {
+                    planet.SetActive(false);
+                    LowCloudViews(cam,light);
+                    return;
+                }
                 if (only=="sol-scatter-surface")
                 {
                     planet.SetActive(false);
@@ -3272,6 +3364,23 @@ namespace ReAtmo.EditorTools
                 Vector3 center = EarthWeather.Cyclone(TyphoonTime, 0, out data);
                 pv.Time = name == "climate-typhoon" ? TyphoonTime : 0;
                 pv.WorldToBody = Matrix4x4.Rotate(Quaternion.FromToRotation(Vector3.up, center));
+            }
+            if (name.StartsWith("low-puff-"))
+            {
+                pv.Name=name.Contains("-Earth-")?"Earth":"Kerbin";
+                pv.Time=weatherUT;
+                pv.WorldToBody=Matrix4x4.Rotate(Quaternion.Euler(0,oceanYaw,90-oceanLatitude));
+                pv.FlightView=true;
+                if((name.Contains("-coast-") || name.Contains("-marine")) && !name.EndsWith("-dry"))
+                {
+                    pv.Surface=new Vector4(1,0,0,61);
+                    pv.SeaState=new Vector4(6,3,7,2);
+                    pv.WaveOffset=new Vector4(12,54,82,94);
+                    pv.WaterEast=Vector3.right;
+                    pv.OceanOrigin=new Vector4(0,0,altitude,1);
+                    WindSwell.Advance(pv.Swell,pv.SeaState,9.81f,Vector2.zero,1);
+                    if(name.EndsWith("-rain")) pv.Season=new Vector4(0,1,altitude,0);
+                }
             }
             if (oceanIce != null)
             {
@@ -7199,6 +7308,7 @@ namespace ReAtmo.EditorTools
             bool runtimeCloud = name.StartsWith("runtime-cloud-") || oceanFlight;
             bool adaptivePreview = name == "runtime-cloud-pressure-preview";
             bool stillPhoto=name.StartsWith("capture-");
+            bool bankPhoto=name.StartsWith("low-puff-") && name.EndsWith("-capture-hdr");
             bool native=name.StartsWith("native-") || stillPhoto;
             bool cost=name.StartsWith("cost-");
             bool edge=name.StartsWith("edge-");
@@ -7238,7 +7348,7 @@ namespace ReAtmo.EditorTools
                 if (name.StartsWith("highlights-boosted-")) s.Exposure*=4f;
                 VolumeSettings nativeSettings=default(VolumeSettings);
                 if(native) s.Steps=40;
-                if(stillPhoto) CloudStepPlan.CaptureAtmosphere(ref s);
+                if(stillPhoto || bankPhoto) CloudStepPlan.CaptureAtmosphere(ref s);
                 bool workProbe = name.StartsWith("dynamic-work-",StringComparison.Ordinal);
                 if (workProbe) s.WorkFraction = int.Parse(name.Substring(name.LastIndexOf('-')+1)) * 0.01f;
                 if (icePillar)
@@ -7284,11 +7394,12 @@ namespace ReAtmo.EditorTools
                             CloudStepPlan.ApplyWork(ref vs, s);
                         }
                         if (icePillar) vs.Downscale = 1;
-                        if (name.StartsWith("cloud-top-",StringComparison.Ordinal))
+                        if (name.StartsWith("cloud-top-",StringComparison.Ordinal) || name.StartsWith("low-puff-"))
                         {
                             vs.Downscale=1;
                             vs.Steps=112;
                             vs.LightSteps=8;
+                            if(bankPhoto) CloudStepPlan.CaptureClouds(ref vs);
                         }
                         if (name.EndsWith("-tiled", StringComparison.Ordinal) &&
                             (name.StartsWith("cloud-decks-", StringComparison.Ordinal) || name == "cloud-density-typed-tiled"))

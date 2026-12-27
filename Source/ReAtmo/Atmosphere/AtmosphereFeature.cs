@@ -68,7 +68,7 @@ namespace ReAtmo.Atmosphere
             steps = settings.Int("steps", 24, 8, 64, 12, 16, 24, 40);
             steps.SliderMax = 64;
             gpuBudget = settings.Int("gpuBudget", 100, 50, 100);
-            screenshotQuality = settings.Bool("screenshotQuality", false);
+            screenshotQuality = settings.Bool("screenshotQuality", true);
             reflectedLight = settings.Float("reflectedLight", 1f, 0f, 2f);
             moonlight = settings.Bool("moonlight", true);
             moonShadows = settings.Bool("moonShadows", false);

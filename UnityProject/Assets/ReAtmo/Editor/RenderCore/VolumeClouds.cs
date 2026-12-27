@@ -566,6 +566,15 @@ namespace ReAtmo.RenderCore
             float flow = WindField.Enabled ? Mathf.Clamp(flat.WindSpeed/14f,-1,1) : 0;
             block.SetVector("_RV_Stream",new Vector4(terrestrial?1:0,flow,flat.AnnualWeather?1:0,flat.Jets));
             block.SetVector("_RV_Regime",layer.Regime);
+            // In flight the observer resolves individual updrafts. From
+            // orbit keep the chart's integrated mass and its cloud bands.
+            // Use atmosphere-relative height so resized planets hand off too.
+            Vector4 parcel = flat.NativeAtlas && !flat.Cirrus ? flat.BankRotation(pv.Time) : Vector4.zero;
+            float airHeight = Mathf.Max(0.01f,pv.Medium != null ? pv.Medium.Height : pv.OuterRadiusKm-pv.RadiusKm);
+            float height = (pv.CameraPosKm.magnitude-pv.RadiusKm)/airHeight;
+            parcel.z = flat.NativeAtlas && !flat.Cirrus && layer.Regime.w==0
+                ? 1f-Mathf.SmoothStep(0,1,Mathf.InverseLerp(0.12f,0.32f,height)) : 0f;
+            block.SetVector("_RV_ParcelRotation",parcel);
             if(layer.LocalTile!=null)
             {
                 block.SetMatrix("_RV_TileFrame",layer.TileFrame);

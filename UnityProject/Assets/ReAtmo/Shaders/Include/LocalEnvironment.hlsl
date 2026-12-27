@@ -945,7 +945,10 @@ void ApplyEnvironment(FullscreenVaryings i,inout float3 scene,inout float3 lum,i
         float tau=(flake*0.85+drop*0.28)*distant;
         float veil=1-exp(-tau);
         float3 fall=lerp(float3(0.62,0.66,0.70),float3(0.86,0.90,0.94),flake);
-        lum=lerp(lum,fall*(0.012+0.03*smoothstep(-0.05,0.25,dot(hit,_RA_SunDir.xyz))),veil);
+        // The unresolved curtain is at the receiver, behind the entire
+        // view path. A foreground cloud must occlude it just like the sea.
+        veil*=smoothstep(0.0,0.025,abs(dot(hit,ray.dir)));
+        lum+=trans*fall*((0.012+0.03*smoothstep(-0.05,0.25,dot(hit,_RA_SunDir.xyz)))*veil);
         trans*=1-veil*0.72;
     }
     if(rain+snow+precipDepth.x+precipDepth.y+_RE_Weather.z>0)

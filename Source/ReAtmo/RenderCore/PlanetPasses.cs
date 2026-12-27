@@ -142,6 +142,7 @@ namespace ReAtmo.RenderCore
                 pv.RestoreMenuDaylight ? 1f : 0f, discSin > 0 ? discSin : 0.00465f));
             Vector3 eye = pv.AtmosphereFrame.MultiplyVector(pv.CameraPosKm);
             block.SetVector(ShaderIds.CamPos, eye);
+            block.SetFloat("_RA_OrbitalDay", orbit);
             block.SetFloat("_RA_SurfaceLift", pv.MapView || pv.RestoreMenuDaylight || !s.ExactComposite
                 ? 0f : medium.SurfaceLift(eye.magnitude));
             Vector4 sunDir = pv.AtmosphereFrame.MultiplyVector(pv.SunDir).normalized;
