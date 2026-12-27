@@ -434,8 +434,10 @@ Shader "ReAtmo/Clouds/Volume"
                 // separate weights for occlusion and for the depth centroid.
                 float viewAltitude = max(0,ray.originRadius-_RA_Radii.x);
                 float lowEye = 1-smoothstep(0.12,0.34,viewAltitude/max(0.01,_RA_Radii.z));
-                float airRate = (_RA_Rayleigh.g+_RA_MieExt.g*0.45)*_RV_ParcelRotation.z*lowEye *
-                    (1-smoothstep(0.12,0.38,abs(closest)/ray.originRadius));
+                float shallow = 1-smoothstep(0.12,0.38,abs(closest)/ray.originRadius);
+                float airRate = (_RA_Rayleigh.g+_RA_MieExt.g*0.45)*_RV_ParcelRotation.z*lowEye*shallow;
+                const float opaqueAir = 3.1;
+                float visibleEnd = min(_RV_March.w, opaqueAir/max(airRate,1e-10));
                 float visibleAlpha = 0;
                 float distSum = 0.0, distWeight = 0.0;
                 float cursor = startA;
@@ -493,6 +495,15 @@ Shader "ReAtmo/Clouds/Volume"
                 // cuts them short. The opaque hit still stops integration.
                 float grazing = smoothstep(2.0,5.0,lenA/thickness);
                 float reachKm = lerp(span,max(span,min(t1,_RV_March.w)-startA),grazing);
+                // Near the horizon the outer exit can shift by kilometres
+                // between rows. Do not move every near sample with that exit.
+                // Share a geometric schedule across the deck using the chord
+                // from the tangent at cloud base to the outer shell. Cover
+                // at least the whole visible path, even in very clear air.
+                float tangentKm = sqrt(thickness*(rt+rb));
+                float sharedReach = min(_RV_March.w,max(tangentKm,visibleEnd));
+                float lockWeight = liquid*shallow*(1-smoothstep(0,1.5,startA/thickness));
+                reachKm = lerp(reachKm,max(0,sharedReach-startA),lockWeight);
                 float offset = 0.94+0.26*startA;
                 float ratio = exp2(log2(1+reachKm/offset)/max(1,stepBudget-2))-1;
                 jitterAmount *= 1-0.58*geometric*(1-saturate(_RV_Temporal.x));
@@ -512,6 +523,9 @@ Shader "ReAtmo/Clouds/Volume"
                         prevDensity = 0.0;
                         second = true;
                     }
+                    // Check after jumping to a second bank. All following
+                    // samples have exactly zero visibility at this point.
+                    if (cursor >= visibleEnd) break;
                     float segmentEnd = second ? endT : clippedEndA;
                     float segmentLeft = segmentEnd - cursor;
                     bool hasFarSegment = !second && lenB > 0.0;
@@ -812,7 +826,7 @@ Shader "ReAtmo/Clouds/Volume"
                     // indistinguishable from the air already integrated in
                     // the composite. They cannot mask a nearer cloud.
                     float airDepth = t*airRate;
-                    float visibility = 1-smoothstep(1.1,3.1,airDepth);
+                    float visibility = 1-smoothstep(1.1,opaqueAir,airDepth);
                     // Keep only the existing once-scattered beam. Ambient, glory
                     // and multiple scattering must not generate a corona.
                     UNITY_BRANCH if (sunCorona)

@@ -2852,6 +2852,35 @@ namespace ReAtmo.EditorTools
             }
         }
 
+        // Fixed 1120 x 630 crops from the Earth and Kerbin grazing views.
+        // Average along each row before measuring the vertical second
+        // difference. This separates coherent bands from uncorrelated grain.
+        private static float CloudStripeRms(Color32[] pixels, RectInt crop)
+        {
+            const int half = 6;
+            double energy = 0;
+            int count = 0;
+            for (int y = crop.yMin + 1; y < crop.yMax - 1; y++)
+            {
+                int row = (Height - 1 - y) * Width;
+                float residual = 0;
+                for (int x = crop.xMin; x < crop.xMax; x++)
+                {
+                    int p = row + x;
+                    residual += Luma(p) - 0.5f * (Luma(p - Width) + Luma(p + Width));
+                    if (x < crop.xMin + 2 * half) continue;
+                    double mean = residual / (2 * half + 1);
+                    energy += mean * mean;
+                    count++;
+                    p -= 2 * half;
+                    residual -= Luma(p) - 0.5f * (Luma(p - Width) + Luma(p + Width));
+                }
+            }
+            return (float)Math.Sqrt(energy / count);
+
+            float Luma(int k) => pixels[k].r * 0.299f + pixels[k].g * 0.587f + pixels[k].b * 0.114f;
+        }
+
         // Use the same atlas, world orientation and elapsed times for the
         // camera and the lighting tests. No saved game or local map imports.
         private static void LowCloudViews(Camera cam, Light light)
@@ -2899,6 +2928,30 @@ namespace ReAtmo.EditorTools
                         View("base",angle,680,22);
                         for(int i=0;i<4;i++) View("side"+i,angle+i*4.2f,earth?5500:4650,-12);
                         floor.SetActive(false);
+                        // Cross the same rim in fractions of a pixel, then a few
+                        // pixels. A single pose can accidentally miss the bands.
+                        foreach (var scene in earth ? new[] { "day", "dusk" } : new[] { "rim" })
+                        {
+                            bool dusk = scene == "dusk";
+                            var crop = !earth ? new RectInt(240,135,501,110) :
+                                dusk ? new RectInt(821,251,297,41) : new RectInt(780,225,338,38);
+                            float total = 0;
+                            float[] tilts = { 0, 0.05f, 0.36f };
+                            for (int frame = 0; frame < tilts.Length; frame++)
+                            {
+                                string key = "low-puff-"+body+"-stripe-"+scene+"-"+frame+
+                                    "-marine" + (dusk ? "-hdr" : "");
+                                float pitch = (dusk ? -3.6f : earth ? -7 : -14) + tilts[frame];
+                                Ground(key,null,cam,light,earth ? 3420 : 3430,pitch,
+                                    dusk ? 65 : 78,dusk ? 6 : 40,dusk ? 48 : 60,true,true,
+                                    oceanYaw:earth ? 218 : 186.5f,oceanLatitude:earth ? -6 : 2,weatherUT:1000,
+                                    capture:pixels=>total+=CloudStripeRms(pixels,crop));
+                            }
+                            float rms = total / tilts.Length;
+                            Debug.Log($"[ReAtmoTest] {body} {scene} stripe RMS {rms:F3}");
+                            if (!(rms > 0.01f && rms < 1.23f))
+                                throw new Exception("Missing clouds or striping at " + body + " " + scene);
+                        }
                         View("coast-dry",angle,h,-10);
                         View("coast-sea",angle,h,-10);
                         View("coast-rain",angle,h,-10);
