@@ -1,4 +1,5 @@
 using System.Collections.Generic;
+using System.Globalization;
 using ReAtmo.UI;
 using UnityEngine;
 
@@ -52,12 +53,55 @@ namespace ReAtmo.Settings
         public override void DrawGUI() { Value = GUILayout.Toggle(Value, " " + Loc.T(TitleKey)); }
     }
 
+    // Keep partial input (e.g. "1" while entering "128") separate from
+    // the clamped setting. Never push a saved value through the shorter slider.
+    internal sealed class NumericField
+    {
+        internal const string Prefix = "ReAtmoNumeric.";
+        string control, draft;
+        float lastValue;
+        bool wasEditing;
+
+        public float Draw(string key, float value, float min, float max, bool integer, GUILayoutOption[] width)
+        {
+            if (control == null) control = Prefix + key;
+            bool focused = GUI.GetNameOfFocusedControl() == control;
+            if (draft == null || lastValue != value)
+            {
+                draft = value.ToString(integer ? "0" : "0.###", CultureInfo.InvariantCulture);
+            }
+            Event e = Event.current;
+            bool cancel = focused && e.type == EventType.KeyDown && e.keyCode == KeyCode.Escape;
+            bool enter = focused && e.type == EventType.KeyDown &&
+                (e.keyCode == KeyCode.Return || e.keyCode == KeyCode.KeypadEnter);
+            if (cancel || enter) e.Use();
+            GUI.SetNextControlName(control);
+            string input = GUILayout.TextField(draft, 9, width);
+            bool editing = GUI.GetNameOfFocusedControl() == control;
+            // Commit once. A partial number must not reconfigure the renderer.
+            if (!cancel && (enter || (wasEditing && !editing)) && (input != draft || wasEditing))
+            {
+                if (float.TryParse(input.Replace(',', '.'), integer ? NumberStyles.None : NumberStyles.AllowDecimalPoint,
+                    CultureInfo.InvariantCulture, out float number) && !float.IsNaN(number) && !float.IsInfinity(number)
+                    && number >= min && number <= max)
+                    value = number;
+            }
+            if (cancel || enter) GUI.FocusControl(null);
+            wasEditing = editing && !cancel && !enter;
+            draft = wasEditing ? input : null;
+            lastValue = value;
+            return value;
+        }
+    }
+
     public sealed class IntSetting : SettingDef
     {
         private static readonly GUILayoutOption[] labelWidth = { GUILayout.Width(190) };
         private static readonly GUILayoutOption[] sliderWidth = { GUILayout.Width(170) };
         private static readonly GUILayoutOption[] valueWidth = { GUILayout.Width(60) };
 
+        internal int SliderMax;
+        private NumericField field;
         public int Default, Min, Max;
         public int[] Presets;
         private int current;
@@ -84,8 +128,16 @@ namespace ReAtmo.Settings
         {
             GUILayout.BeginHorizontal();
             GUILayout.Label(Loc.T(TitleKey), labelWidth);
-            Value = Mathf.RoundToInt(GUILayout.HorizontalSlider(Value, Min, Max, sliderWidth));
-            GUILayout.Label(Value.ToString(), valueWidth);
+            int end = SliderMax > 0 ? SliderMax : Max;
+            int position = Mathf.Min(Value, end);
+            int slid = Mathf.RoundToInt(GUILayout.HorizontalSlider(position, Min, end, sliderWidth));
+            if (slid != position) Value = slid;
+            if (SliderMax > 0)
+            {
+                if (field == null) field = new NumericField();
+                Value = Mathf.RoundToInt(field.Draw(Key, Value, Min, Max, true, valueWidth));
+            }
+            else GUILayout.Label(Value.ToString(), valueWidth);
             GUILayout.EndHorizontal();
         }
     }
@@ -96,6 +148,8 @@ namespace ReAtmo.Settings
         private static readonly GUILayoutOption[] sliderWidth = { GUILayout.Width(170) };
         private static readonly GUILayoutOption[] valueWidth = { GUILayout.Width(60) };
 
+        internal float SliderMax;
+        private NumericField field;
         public float Default, Min, Max;
         public float[] Presets;
         private float current;
@@ -123,8 +177,16 @@ namespace ReAtmo.Settings
         {
             GUILayout.BeginHorizontal();
             GUILayout.Label(Loc.T(TitleKey), labelWidth);
-            Value = GUILayout.HorizontalSlider(Value, Min, Max, sliderWidth);
-            GUILayout.Label(Value.ToString("0.###"), valueWidth);
+            float end = SliderMax > 0 ? SliderMax : Max;
+            float position = Mathf.Min(Value, end);
+            float slid = GUILayout.HorizontalSlider(position, Min, end, sliderWidth);
+            if (slid != position) Value = slid;
+            if (SliderMax > 0)
+            {
+                if (field == null) field = new NumericField();
+                Value = field.Draw(Key, Value, Min, Max, false, valueWidth);
+            }
+            else GUILayout.Label(Value.ToString("0.###"), valueWidth);
             GUILayout.EndHorizontal();
         }
     }

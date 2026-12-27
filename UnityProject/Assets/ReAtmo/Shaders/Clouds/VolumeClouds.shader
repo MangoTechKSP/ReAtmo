@@ -36,6 +36,10 @@ Shader "ReAtmo/Clouds/Volume"
 
         float4 _CameraDepthTexture_TexelSize;
         float4x4 _RV_Previous;
+        // Native interleave. xy shifts the packed grid to this frame's
+        // subpixel in texture space. zw is the size of a sampling cell.
+        float4 _RV_Grid;
+        float4 _RV_NativeSize;
         float4 _RV_BowTip, _RV_BowFlow, _RV_Front, _RV_Shocks;
 
         // A compressed rim and a broader rarefaction behind it. Both terms
@@ -216,6 +220,18 @@ Shader "ReAtmo/Clouds/Volume"
 
             MarchOutput Frag(FullscreenVaryings i)
             {
+                // Evaluate the exact native ray, including depth and dither.
+                // Keep the packed viewport out of the pixel footprint.
+                UNITY_BRANCH if (_RV_Grid.z > 1)
+                {
+                    float2 shift = _RV_Grid.xy;
+                    i.uv += shift;
+                    #if UNITY_UV_STARTS_AT_TOP
+                        shift.y = -shift.y;
+                    #endif
+                    i.ndc += 2 * shift;
+                    i.positionCS.xy = i.uv * _RV_NativeSize.xy;
+                }
                 // The corner gather replaces all four scene-depth fields on coarse pixels.
                 // A displaced scaled surface needs the exact depth path, including
                 // its ellipsoid path scale and the below-sea-level mesh exception.
@@ -994,6 +1010,74 @@ Shader "ReAtmo/Clouds/Volume"
                 }
                 float through = lerp(1.0, exp(-depth * _RV_Shell.w), _RV_Weight);
                 return float4(through, through, through, 1.0);
+            }
+            ENDCG
+        }
+
+        Pass
+        {
+            Name "NativeResolve"
+            Blend Off
+            CGPROGRAM
+            #pragma vertex FullscreenVert
+            #pragma fragment ResolveNative
+
+            struct NativeOutput
+            {
+                float4 light : SV_Target0;
+                float2 moments : SV_Target1;
+            };
+
+            NativeOutput ResolveNative(FullscreenVaryings i)
+            {
+                float2 grid = _RV_Grid.zw;
+                float2 uv = i.uv - _RV_Grid.xy;
+                float2 cell = uv * _RV_NativeSize.xy / grid;
+                bool updated = all(abs(frac(cell) - 0.5) * grid < 0.25);
+                NativeOutput o;
+                // Clamp to actual sample centres on the outermost partial footprint.
+                float2 inset = 0.5 * grid * _RV_NativeSize.zw;
+                uv = clamp(uv, inset, 1 - inset);
+                o.light = tex2Dlod(_RV_Buffer0,float4(uv,0,0));
+                o.moments = tex2Dlod(_RV_Buffer1,float4(uv,0,0)).rg;
+                if (updated) return o;
+
+                PlanetRay ray = BuildPlanetRay(i);
+                float d = o.moments.x / max(o.moments.y,1e-5);
+                // Reproject using the local optical centroid, at infinity in clear sky.
+                float4 clip = mul(_RV_Previous, float4(ray.worldDir, d>0.001 ? rcp(max(d,0.001)) : 0));
+                float2 prev = clip.xy / max(clip.w,1e-5);
+                prev.y *= _ProjectionParams.x * _RA_Flip.x;
+                #if UNITY_UV_STARTS_AT_TOP
+                    prev.y = -prev.y;
+                #endif
+                prev = prev * 0.5 + 0.5;
+                if (clip.w <= 0 || any(prev < 0) || any(prev > 1)) return o;
+                // Keep stationary pixels texel-exact across many ping-pong frames.
+                if (all(abs(prev-i.uv) * _RV_NativeSize.xy < 0.005)) prev=i.uv;
+                float4 old = tex2Dlod(_RV_LastLight,float4(prev,0,0));
+                float2 m = tex2Dlod(_RV_LastMoments,float4(prev,0,0)).rg;
+                float depth = m.x / max(m.y,1e-5);
+                float travel = dot(ray.worldDir,_RV_CameraDelta);
+                float distance = max(0,depth-travel);
+                // Large depth/opacity disagreements indicate new silhouettes.
+                // Keep native detail on a still camera even at thin edges.
+                float motion = saturate(length((prev-i.uv)*_RV_NativeSize.xy)*0.16 +
+                    length(_RV_CameraDelta)*100 / max(0.1,d));
+                float delta = abs(old.a-o.light.a);
+                float reject = motion * smoothstep(0.10,0.50,delta);
+                if (ray.surfaceT < distance && m.y>1e-5) reject = 1;
+                if (ray.surfaceT < d && o.moments.y>1e-5)
+                {
+                    o.light=float4(0,0,0,1);
+                    o.moments=0;
+                }
+                // A small contribution from the fresh grid tracks drifting
+                // density between exact visits without blurring a static view.
+                float fresh = saturate(reject + 0.06 * motion + 0.25 * smoothstep(0.45,0.95,delta));
+                o.light=lerp(old,o.light,fresh);
+                o.moments=lerp(float2(distance*m.y,m.y),o.moments,fresh);
+                return o;
             }
             ENDCG
         }

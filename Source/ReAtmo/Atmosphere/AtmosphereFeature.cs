@@ -17,6 +17,26 @@ namespace ReAtmo.Atmosphere
         public override int Order { get { return 200; } }
 
         private IntSetting steps, gpuBudget;
+        private BoolSetting screenshotQuality;
+        private int checkedFrame = -1, captureFrame = -1;
+
+        // Stock ScreenShot.Update requests a capture on this key-down. Read the
+        // same binding once before drawing, without consuming it or saving a file.
+        internal bool CaptureFrame
+        {
+            get
+            {
+                if (screenshotQuality == null || !screenshotQuality.Value) return false;
+                int frame = Time.frameCount;
+                if (checkedFrame != frame)
+                {
+                    checkedFrame = frame;
+                    var binding = GameSettings.TAKE_SCREENSHOT;
+                    if (binding != null && binding.GetKeyDown(false)) captureFrame = frame;
+                }
+                return captureFrame == frame;
+            }
+        }
         private FloatSetting exposure;
         private BoolSetting aurora, auroraArcs, moonlight, moonShadows, eclipseLighting, oceanSpectrum, oceanReflections, dropletOptics, icePillars, iceHalo, cloudCorona, cloudGlory;
         private bool externalAurora;
@@ -46,7 +66,9 @@ namespace ReAtmo.Atmosphere
         public override void DeclareSettings(SettingsBuilder settings)
         {
             steps = settings.Int("steps", 24, 8, 64, 12, 16, 24, 40);
+            steps.SliderMax = 64;
             gpuBudget = settings.Int("gpuBudget", 100, 50, 100);
+            screenshotQuality = settings.Bool("screenshotQuality", false);
             reflectedLight = settings.Float("reflectedLight", 1f, 0f, 2f);
             moonlight = settings.Bool("moonlight", true);
             moonShadows = settings.Bool("moonShadows", false);
@@ -136,7 +158,7 @@ namespace ReAtmo.Atmosphere
         {
             bool hdr = cam.allowHDR;
             int budget = WorkBudget;
-            return new PassSettings
+            var pass = new PassSettings
             {
                 Steps = Mathf.Max(8, Mathf.RoundToInt(steps.Value * budget * 0.01f)),
                 WorkFraction = budget * 0.01f,
@@ -158,6 +180,8 @@ namespace ReAtmo.Atmosphere
                 CloudShadows = true,
                 CloudDetail = true
             };
+            if (CaptureFrame) CloudStepPlan.CaptureAtmosphere(ref pass);
+            return pass;
         }
 
         internal void SyncEntry(bool active)

@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.5.5
+
+- Add optional high-quality stock screenshots (F1 by default). A single frame uses full-resolution cloud sampling and 64 atmosphere steps, then normal settings resume.
+- Stabilize sparse cloud sampling and reduce the cost of solar shafts in economy mode.
+- Add optional cloud cost limits, live sampling information and direct numeric input for cloud and atmosphere sampling.
+- Add opt-in native-resolution interleaving for single cloud layers, depth-aware history reprojection and a short-lived solar map cache.
+- Separate ground snow cover from fine surface texture. Keep exposed rock and slope lighting visible, with sharper thaw margins and less distant grain.
+
 ## 1.5.4
 
 - Restore visible atmospheric scattering across the sunlit disc of Earth and Kerbin in HDR flight views from space. The transition follows the planet radius, including rescaled RSS installs.

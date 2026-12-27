@@ -112,6 +112,9 @@ namespace ReAtmo.RenderCore
     public struct VolumeSettings
     {
         public bool DisableShafts;
+        internal bool LowCost, PersistentShaft, FullCapture;
+        // Optional native pixel refresh period. Zero always marches the full grid.
+        public int NativeCycle;
         /// <summary>The clouds are rendered at 1 / Downscale of the screen resolution.</summary>
         public CloudHistory History;
         public int Downscale;
@@ -123,7 +126,7 @@ namespace ReAtmo.RenderCore
         {
             get
             {
-                if (Downscale >= 3 || Mathf.Max(Steps, UnscaledSteps) < 52) return 256;
+                if (LowCost || Downscale >= 3 || Mathf.Max(Steps, UnscaledSteps) < 52) return 256;
                 // Limit temporary pool churn while dragging the workload slider.
                 return Steps >= 52 ? 512 : 32 * Mathf.Clamp(Mathf.RoundToInt(Steps * (16f / 52f)), 8, 16);
             }
@@ -462,6 +465,30 @@ namespace ReAtmo.RenderCore
             return top > layer.BottomKm ? view.RadiusKm + top : 0;
         }
 
+        // Share the same shell test with history invalidation. Supersonic
+        // flight above a deck should not force a full march on every frame.
+        internal static void ShockOverlap(PlanetView pv, VolumeCloudLayer layer, out float bow, out float pulse)
+        {
+            bow=0; pulse=0;
+            if(pv.CloudShocks && (pv.BowShock.w>0 || pv.PressureGain>0))
+            {
+                float halfDepth=(layer.ThicknessKm+CrownKm(pv.Volumes,layer))*0.5f;
+                float mid=pv.RadiusKm+layer.BottomKm+halfDepth;
+                // Match the cloud shader's bounding sphere, including wide transonic bows.
+                Vector3 bowMid=(Vector3)pv.BowShock-(Vector3)pv.BowFlow*(4.5f*pv.BowFlow.w);
+                if(pv.BowShock.w>0 && Mathf.Abs((pv.CameraPosKm+bowMid).magnitude-mid)
+                    <halfDepth+pv.BowFlow.w*Mathf.Sqrt(87+81*pv.BowSlope*pv.BowSlope))
+                {
+                    bow=pv.BowShock.w;
+                }
+                if(pv.PressureGain>0 && Mathf.Abs((pv.CameraPosKm+(Vector3)pv.PressureFront).magnitude-mid)
+                    <halfDepth+pv.PressureFront.w*1.5f+0.02f)
+                {
+                    pulse=pv.PressureGain;
+                }
+            }
+        }
+
         // The wake lives in the camera frame. All visible decks share it.
         private static void BindWake(MaterialPropertyBlock block, PlanetView pv)
         {
@@ -593,6 +620,15 @@ namespace ReAtmo.RenderCore
             return glory ? liquid | CloudHistoryOptics.Glory : liquid;
         }
 
+        // Native history is opt-in and has a separate allocation ceiling.
+        public static bool CanInterleave(Camera cam, PlanetView view, Material material)
+        {
+            int w=cam.pixelWidth, h=cam.pixelHeight;
+            return w>=64 && h>=64 && w%8==0 && h%8==0 && material.passCount>5 &&
+                (long)w*h*(WideMoments(view) ? 32 : 24)<=128L*1024*1024 &&
+                SystemInfo.SupportsRenderTextureFormat(RenderTextureFormat.RGHalf);
+        }
+
         /// <summary>
         /// Renders every volumetric layer of the planet into the two cloud buffers and leaves the camera
         /// target bound again. Returns false when there was nothing to draw.
@@ -622,7 +658,9 @@ namespace ReAtmo.RenderCore
             PlanetPasses.FillCommon(pv, cam, s);
             float pixelAngle = PlanetPasses.PixelAngle(cam) * scale;
             bool glory = CloudGloryLookup.Bind(block, pv, s, pixelAngle);
-            pv.PersistentCloudBuffer = vs.History != null && scratch.Count == 1 && scale >= 2
+            int cycle = scale==1 && vs.NativeCycle>0 && pv.ApplyBackground &&
+                CanInterleave(cam,pv,material) ? vs.NativeCycle : 0;
+            pv.PersistentCloudBuffer = vs.History != null && scratch.Count == 1 && (scale >= 2 || cycle>0)
                 && vs.History.Begin(pv,cam,scratch[0],width,height,block,
                     HistoryOptics(pv, scratch[0].Flat, s, glory) |
                     (pv.UseScaledTerrainDepth ? CloudHistoryOptics.ScaledRelief : CloudHistoryOptics.None) |
@@ -631,7 +669,8 @@ namespace ReAtmo.RenderCore
                     (pv.MountainClouds ? CloudHistoryOptics.MountainClouds : CloudHistoryOptics.None) |
                     (pv.TerrainLift ? CloudHistoryOptics.TerrainLift : CloudHistoryOptics.None) |
                     (ClearanceCeiling(pv, scratch[0]) > 0 ? CloudHistoryOptics.Clearance : CloudHistoryOptics.None) |
-                    (pv.Terrain != null && pv.TerrainShadows ? CloudHistoryOptics.TerrainShadows : CloudHistoryOptics.None));
+                    (pv.Terrain != null && pv.TerrainShadows ? CloudHistoryOptics.TerrainShadows : CloudHistoryOptics.None),
+                    vs.LowCost || vs.Steps <= 52 || scale >= 3 || cycle>0,cycle,vs.FullCapture);
             if (pv.PersistentCloudBuffer)
             {
                 targets[0]=vs.History.Light;
@@ -647,7 +686,26 @@ namespace ReAtmo.RenderCore
                 targets[0] = ShaderIds.VolBuffer0;
                 targets[1] = ShaderIds.VolBuffer1;
             }
-            cb.SetRenderTarget(targets, targets[0]);
+            bool interleave = cycle>0 && pv.PersistentCloudBuffer && vs.History.Reused;
+            if (interleave)
+            {
+                // Visit one native texel per cell. Distribute the first four
+                // visits across quadrants, then fill the remaining subpixels.
+                int nx=cycle>=32 ? 8 : 4, ny=cycle>=64 ? 8 : 4;
+                if (vs.History.InMotion) ny=4;
+                int visit=vs.History.Visit;
+                int x=((visit&1)<<1) | ((visit>>2)&1);
+                int y=(visit&2) | ((visit>>3)&1);
+                if (nx==8) x=2*x+((visit>>4)&1);
+                if (ny==8) y=2*y+((visit>>5)&1);
+                block.SetVector("_RV_Grid",new Vector4((x+0.5f-0.5f*nx)/width,(y+0.5f-0.5f*ny)/height,nx,ny));
+                block.SetVector("_RV_NativeSize",new Vector4(width,height,1f/width,1f/height));
+                cb.GetTemporaryRT(PackedLight,width/nx,height/ny,0,FilterMode.Bilinear,RenderTextureFormat.ARGBHalf,RenderTextureReadWrite.Linear);
+                cb.GetTemporaryRT(PackedDepth,width/nx,height/ny,0,FilterMode.Bilinear,
+                    WideMoments(pv) ? RenderTextureFormat.RGFloat : RenderTextureFormat.RGHalf,RenderTextureReadWrite.Linear);
+                cb.SetRenderTarget(packed,packed[0]);
+            }
+            else cb.SetRenderTarget(targets, targets[0]);
             cb.ClearRenderTarget(false, true, new Color(0f, 0f, 0f, 1f));
             // DrawProcedural snapshots the block. Keep camera and planet data for the
             // whole march, including the larger pixel angle of the cloud buffers.
@@ -669,27 +727,13 @@ namespace ReAtmo.RenderCore
                     FillMarchLayer(block, pv, layer, vs);
                     // Restrict extra work to intersecting decks. The same
                     // property block is reused when switching between layers.
-                    float bow=0,pulse=0;
-                    if(pv.CloudShocks && (pv.BowShock.w>0 || pv.PressureGain>0))
+                    ShockOverlap(pv,layer,out float bow,out float pulse);
+                    if (bow>0)
                     {
-                        float halfDepth=(layer.ThicknessKm+CrownKm(pv.Volumes,layer))*0.5f;
-                        float mid=pv.RadiusKm+layer.BottomKm+halfDepth;
-                        // Match the cloud shader's bounding sphere, including wide transonic bows.
-                        Vector3 bowMid=(Vector3)pv.BowShock-(Vector3)pv.BowFlow*(4.5f*pv.BowFlow.w);
-                        if(pv.BowShock.w>0 && Mathf.Abs((pv.CameraPosKm+bowMid).magnitude-mid)
-                            <halfDepth+pv.BowFlow.w*Mathf.Sqrt(87+81*pv.BowSlope*pv.BowSlope))
-                        {
-                            bow=pv.BowShock.w;
-                            block.SetVector("_RV_BowTip",pv.BowShock);
-                            block.SetVector("_RV_BowFlow",pv.BowFlow);
-                        }
-                        if(pv.PressureGain>0 && Mathf.Abs((pv.CameraPosKm+(Vector3)pv.PressureFront).magnitude-mid)
-                            <halfDepth+pv.PressureFront.w*1.5f+0.02f)
-                        {
-                            pulse=pv.PressureGain;
-                            block.SetVector("_RV_Front",pv.PressureFront);
-                        }
+                        block.SetVector("_RV_BowTip",pv.BowShock);
+                        block.SetVector("_RV_BowFlow",pv.BowFlow);
                     }
+                    if (pulse>0) block.SetVector("_RV_Front",pv.PressureFront);
                     block.SetVector("_RV_Shocks",new Vector4(bow,pulse,pv.BowSlope,0));
                     // One lookup through the nearest overlying deck. Independent
                     // of camera sort order (also works above both layers).
@@ -725,6 +769,16 @@ namespace ReAtmo.RenderCore
                 cb.DrawProcedural(Matrix4x4.identity, material, 1, MeshTopology.Triangles, 3, 1, block);
             }
 
+            if (interleave)
+            {
+                cb.SetGlobalTexture(ShaderIds.VolBuffer0,PackedLight);
+                cb.SetGlobalTexture(ShaderIds.VolBuffer1,PackedDepth);
+                cb.SetRenderTarget(targets,targets[0]);
+                cb.DrawProcedural(Matrix4x4.identity,material,5,MeshTopology.Triangles,3,1,block);
+                cb.ReleaseTemporaryRT(PackedLight);
+                cb.ReleaseTemporaryRT(PackedDepth);
+            }
+
             pv.ShadowLayer = vs.GroundShadow ? HeaviestLayer() : null;
             pv.ShaftStrength = 0f;
             var caster = pv.ShadowLayer;
@@ -740,14 +794,22 @@ namespace ReAtmo.RenderCore
                     int res = vs.ShaftResolution;
                     var fmt = SystemInfo.SupportsRenderTextureFormat(RenderTextureFormat.R8)
                         ? RenderTextureFormat.R8 : RenderTextureFormat.ARGB32;
-                    cb.GetTemporaryRT(ShaftMap, res, res, 0, FilterMode.Bilinear, fmt, RenderTextureReadWrite.Linear);
-                    cb.SetRenderTarget(ShaftMap);
-                    // SolarTransmittance shares the march's sun, camera and density
-                    // inputs. HairFilament must stay off for this map.
-                    block.SetVector(ShaderIds.VolEnable, Vector4.zero);
-                    if (caster != prepared) FillDensityLayer(block, pv, caster, vs);
-                    cb.DrawProcedural(Matrix4x4.identity, material, 3, MeshTopology.Triangles, 3, 1, block);
-                    cb.SetGlobalTexture(ShaftMap, ShaftMap);
+                    bool refresh=true;
+                    RenderTexture cached=cycle>0 && pv.PersistentCloudBuffer
+                        ? vs.History.SolarMap(res,fmt,vs.ShadowWork,out refresh) : null;
+                    vs.PersistentShaft=cached!=null;
+                    RenderTargetIdentifier map=ShaftMap;
+                    if (cached!=null) map=cached;
+                    else cb.GetTemporaryRT(ShaftMap,res,res,0,FilterMode.Bilinear,fmt,RenderTextureReadWrite.Linear);
+                    if (refresh)
+                    {
+                        cb.SetRenderTarget(map);
+                        // HairFilament must stay off for the solar map.
+                        block.SetVector(ShaderIds.VolEnable, Vector4.zero);
+                        if (caster != prepared) FillDensityLayer(block, pv, caster, vs);
+                        cb.DrawProcedural(Matrix4x4.identity, material, 3, MeshTopology.Triangles, 3, 1, block);
+                    }
+                    cb.SetGlobalTexture(ShaftMap,map);
                     cb.SetGlobalFloat("_RV_ShaftResolution", res);
                 }
             }
@@ -762,6 +824,9 @@ namespace ReAtmo.RenderCore
             return true;
         }
 
+        private static readonly int PackedLight = Shader.PropertyToID("_RV_PackedLight");
+        private static readonly int PackedDepth = Shader.PropertyToID("_RV_PackedDepth");
+        private static readonly RenderTargetIdentifier[] packed = { PackedLight, PackedDepth };
         private static readonly int ShaftMap = Shader.PropertyToID("_RV_ShaftMap");
         private static readonly RenderTargetIdentifier[] targets = new RenderTargetIdentifier[2];
 
@@ -832,7 +897,7 @@ namespace ReAtmo.RenderCore
 
         internal static void ReleaseBuffers(CommandBuffer cb, PlanetView pv)
         {
-            if (pv.ShaftStrength > 0f) cb.ReleaseTemporaryRT(ShaftMap);
+            if (pv.ShaftStrength > 0f && !pv.ShadowSettings.PersistentShaft) cb.ReleaseTemporaryRT(ShaftMap);
             if (!pv.PersistentCloudBuffer)
             {
                 cb.ReleaseTemporaryRT(ShaderIds.VolBuffer0);

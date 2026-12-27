@@ -74,52 +74,43 @@ float Noise2(float2 p)
                 lerp(Hash21(k+float2(0,1)),Hash21(k+1),f.x),f.y);
 }
 
-// Ridged snow keeps crests and hollows instead of smooth cloud-like blobs.
-float SnowRidge(float2 p)
+// Interpolated value and analytic derivatives, in lattice units.
+// Use a single set of corners for both sides of each wind-carved rib.
+float3 SnowRelief(float2 p)
 {
-    float n=Noise2(p);
-    float r=1.0-abs(n*2.0-1.0);
-    return r*r;
+    float2 k=floor(p), f=frac(p);
+    float2 w=f*f*(3-2*f);
+    float a=Hash21(k), b=Hash21(k+float2(1,0));
+    float c=Hash21(k+float2(0,1)), d=Hash21(k+1);
+    float2 slope=float2(lerp(b-a,d-c,w.y),lerp(c-a,d-b,w.x));
+    return float3(lerp(lerp(a,b,w.x),lerp(c,d,w.x),w.y)-0.5,slope*6*f*(1-f));
 }
 
-// Snow height in metres. Broad drifts stay readable from the air; clumps,
-// crumbs and crystals appear only while a pixel is small enough to hold them.
-float SnowDrift(float2 coord)
+// Deposits have a long axis. Keep it anchored to the terrain instead
+// of rotating the entire bed every time the local wind changes.
+float SnowDrift(float2 coord, float pitch)
 {
-    float2 warp=float2(Noise2(coord*0.033),Noise2(coord*0.047+5.6))-0.5;
-    float2 p=coord+warp*4.2;
-    float broad=Noise2(p*0.046);
-    float heap=SnowRidge(p*0.12+broad*1.7);
-    float mound=Noise2(p*0.29+heap*1.4);
-    float clump=SnowRidge(p*0.74+mound*1.8);
-    return saturate(broad*0.28+heap*0.27+mound*0.24+clump*0.21);
+    float2 p=float2(0.86*coord.x+0.51*coord.y,0.86*coord.y-0.51*coord.x);
+    float broad=Noise2(p*float2(0.009,0.015));
+    float bank=Noise2(p*float2(0.028,0.071)+broad*1.25);
+    float v=0.52*broad+0.48*bank;
+    UNITY_BRANCH if(pitch<2.8)
+    {
+        float ridge=Noise2(p*float2(0.097,0.36)+bank*1.8);
+        v+=0.16*(ridge-0.5)*(1-smoothstep(0.52,2.8,pitch));
+    }
+    return v;
 }
 
-float SnowCrystal(float2 coord)
+// Filter the extent of the snowfield separately from the texture on it.
+// The transition widens as a pixel starts to cover the entire margin.
+float SnowExtent(float load,float drift,float incline,float shelter,float pitch)
 {
-    float2 cell=floor(coord);
-    float2 f=frac(coord)-0.5;
-    float2 rnd=float2(Hash21(cell+2.7),Hash21(cell+9.1))-0.5;
-    float size=0.26+0.36*Hash21(cell+6.2);
-    float d=length(f-rnd*0.58);
-    float grain=saturate(1.0-d/size);
-    return grain*grain*(0.32+0.68*Hash21(cell+4.4));
-}
-
-float SnowPile(float2 coord,float fine,float micro)
-{
-    float drift=SnowDrift(coord);
-    float2 warp=float2(Noise2(coord*1.15),Noise2(coord*1.55+2.4))-0.5;
-    float2 p=coord+warp*0.16;
-    float grain=Noise2(p*4.8+drift*2.4);
-    float grit=SnowRidge(p*9.6+grain*1.7);
-    float crumb=SnowCrystal(p*16.5+drift*1.5);
-    float flake=SnowCrystal(p*36.0+float2(grit,grain)*1.9);
-    return saturate(drift
-        +(grain-0.5)*0.22*fine
-        +(grit-0.46)*0.16*fine
-        +(crumb-0.32)*0.20*micro
-        +(flake-0.28)*0.12*micro);
+    float slopeLoss=(1-smoothstep(0.36,0.94,incline))*0.30;
+    float deposit=load+((drift-0.5)*0.82+shelter*0.09)*(1-smoothstep(0.32,0.78,load));
+    float aa=0.006+0.018*smoothstep(0.02,0.45,pitch)+0.12*smoothstep(0.45,8,pitch);
+    float edge=0.23+slopeLoss;
+    return smoothstep(edge-aa,edge+aa,deposit)*smoothstep(0.008,0.095,load);
 }
 
 float2 ProjectScreen(float3 relative,out float eye)
@@ -385,7 +376,7 @@ Texture2D _RE_SnowMap;
 // The far sheet belongs to the ground, under the air and the cloud composite.
 // Positive relief identifies mountains even when a shaded slope looks blue.
 // At unresolved coasts use the underlying colour to reject open water.
-void DistantSnow(PlanetRay ray,float3 hit,float localSnow,float blend,inout float3 scene)
+void DistantSnow(PlanetRay ray,float3 hit,float3 face,float localSnow,float blend,inout float3 scene)
 {
     bool scaled=_RA_Radii.w>0.0011;
     if(_RA_March.w>0.5 && (!ray.geometry || ray.sceneT>ray.surfaceT+0.001)) return;
@@ -426,14 +417,31 @@ void DistantSnow(PlanetRay ray,float3 hit,float localSnow,float blend,inout floa
         detail=1-smoothstep(0.30,0.44,max(abs(uv.x-0.5),abs(uv.y-0.5)));
         detail*=1-smoothstep(15,30,ray.surfaceT);
     }
-    float settled=smoothstep(0.015,0.40,lerp(sheet,localSnow,detail));
-    if(settled<=0) return;
-    float light=saturate(noon);
+    float cover=lerp(sheet,localSnow,detail);
+    if(cover<=0.008) return;
+    float pitch=angle*_RA_Radii.x*1000;
     float albedo=dot(base,float3(0.213,0.715,0.072));
-    float relief=lerp(0.67,1.04,saturate(sqrt(max(0,albedo))*1.5));
-    float3 powder=float3(0.90,0.95,1.0)*relief*(0.035+0.91*light);
-    float mask=blend*land*settled*smoothstep(-0.04,0.12,noon);
-    scene=LinearToTarget(lerp(base,max(base,powder),mask*0.89));
+    float light=saturate(noon);
+    // Beyond the local depth range retain the terrain contrast already
+    // present in the scaled renderer instead of inventing slopes from sky.
+    float valid=ray.geometry ? (1-smoothstep(14,21,ray.surfaceT))*smoothstep(0.4,0.9,dot(face,face)) : 0;
+    face*=dot(face,hit)<0 ? -1 : 1;
+    float incline=lerp(1,saturate(dot(face,hit)),valid);
+    float direct=lerp(light,saturate(dot(face,_RA_SunDir.xyz)),valid);
+    float drift=0.5;
+    UNITY_BRANCH if(pitch<150 && cover<0.78)
+    {
+        float3 p=body*_RA_Radii.x;
+        float a=Noise2(p.xz*3.1+p.y*float2(1.7,-2.3));
+        float b=Noise2(p.zy*10.5+p.x*float2(-5,7)+1.3*a);
+        drift+=((a-0.5)*0.7+(b-0.5)*0.3)*(1-smoothstep(30,150,pitch));
+    }
+    float extent=SnowExtent(cover,drift,incline,light-direct,pitch);
+    float amount=lerp(extent,smoothstep(0.025,0.43,cover),smoothstep(45,320,pitch));
+    float relief=lerp(0.39,1.05,saturate(sqrt(max(0,albedo))*2.1));
+    float3 snow=relief*(float3(0.13,0.19,0.29)*sqrt(light)+float3(0.82,0.81,0.78)*direct);
+    float mask=blend*land*amount*smoothstep(0.34,0.71,incline)*smoothstep(-0.04,0.12,noon);
+    scene=LinearToTarget(lerp(base,max(base,snow),mask*0.95));
 }
 
 void ApplyEnvironment(FullscreenVaryings i,inout float3 scene,inout float3 lum,inout float3 trans,inout float shadow,float beam)
@@ -859,58 +867,63 @@ void ApplyEnvironment(FullscreenVaryings i,inout float3 scene,inout float3 lum,i
                 float3 eastB=mul((float3x3)_RE_Body,east);
                 float3 northB=mul((float3x3)_RE_Body,north);
                 float2 coord=float2(dot(local,eastB),dot(local,northB));
-                // Fine grain is only stable while a pixel is smaller than the
-                // grain. Farther ground returns to the standard snow sheet so
-                // a moving view does not sparkle.
-                float range=ray.surfaceT*1000;
-                float fine=1-smoothstep(0.040,0.16,footprint);
-                float micro=1-smoothstep(0.010,0.055,footprint);
-                float standard=max(smoothstep(0.12,0.48,footprint),smoothstep(70,220,range));
-                float coarse=SnowDrift(coord);
-                float spanStd=0.90;
-                float sideStdX=SnowDrift(coord+float2(spanStd,0));
-                float sideStdY=SnowDrift(coord+float2(0,spanStd));
-                float2 gradStd=float2(coarse-sideStdX,coarse-sideStdY)/spanStd;
-                float3 snowN=normalize(up+east*gradStd.x*4.2+north*gradStd.y*4.2);
-                float pile=coarse;
-                float hollow=saturate(0.5+(coarse*2-sideStdX-sideStdY)*2.2);
-                float spark=0;
-                UNITY_BRANCH if(standard<0.999)
+                float3 face=dot(normal,up)<0 ? -normal : normal;
+                float pitch=footprint/max(0.12,abs(dot(face,ray.dir)));
+                float direct=saturate(dot(face,_RA_SunDir.xyz));
+                float shelter=saturate(dot(up,_RA_SunDir.xyz))-direct;
+                float drift=SnowDrift(coord,pitch);
+                float2 across=float2(0.86,0.51);
+                float2 along=float2(-0.51,0.86);
+                float2 bed=float2(dot(coord,across),dot(coord,along));
+                float3 rib=0;
+                UNITY_BRANCH if(pitch<0.44)
                 {
-                    pile=SnowPile(coord,fine,micro);
-                    float span=lerp(0.42,0.045,max(fine,micro));
-                    float sideX=SnowPile(coord+float2(span,0),fine,micro);
-                    float sideY=SnowPile(coord+float2(0,span),fine,micro);
-                    float2 grad=float2(pile-sideX,pile-sideY)/span;
-                    float3 nearN=normalize(up+east*grad.x*9.5+north*grad.y*9.5);
-                    snowN=normalize(lerp(snowN,nearN,1-standard));
-                    hollow=lerp(saturate(0.48+(pile*2-sideX-sideY)*3.4),hollow,standard);
-                    spark=(1-standard)*micro*smoothstep(0.70,0.94,SnowCrystal(coord*34.0+pile));
+                    // Thin wind crust over a broader drift. Warp the short
+                    // axis and break the thaw edge without punching holes in deep snow.
+                    float warp=Noise2(bed*float2(0.43,0.71)+drift*2.1);
+                    float2 q=bed*float2(0.68,3.4)+float2(drift,warp*1.8);
+                    rib=SnowRelief(q)*(1-smoothstep(0.055,0.32,pitch));
+                    drift+=(warp-0.5)*0.126*(1-smoothstep(0.14,0.44,pitch))+rib.x*0.053;
                 }
-                float ndotl=saturate(dot(snowN,_RA_SunDir.xyz));
-                float shade=lerp(0.78,1.08,ndotl)*lerp(0.86,1.10,pile)*lerp(0.90,1.06,hollow);
-                shade=lerp(shade,lerp(0.84,1.04,ndotl)*lerp(0.92,1.05,coarse),standard);
-                shade+=spark*0.10*sun*(1-standard);
-                // Thick cover stays closed. Detail lives in the height, not in holes.
-                float drift=(pile-0.50)*(1.0-snowCover)*1.20;
-                float settled=smoothstep(0.03,0.40,snowCover+drift);
-                float retention=smoothstep(lerp(0.59,0.43,_RE_Snow.y),0.94,slope);
-                float mask=ground*retention*settled*smoothstep(0,0.13,snowCover);
-                // Thinning cover uncovers meltwater instead of staying a dry sheet.
-                mask*=1-smoothstep(0.18,0.62,wetness)*(1-smoothstep(0.08,0.42,snowCover));
+                float settled=SnowExtent(snowCover,drift,slope,shelter,pitch);
+                float retention=smoothstep(lerp(0.40,0.35,_RE_Snow.y),0.76,slope);
+                float mask=ground*retention*settled;
+                mask*=1-smoothstep(0.20,0.72,wetness)*(1-smoothstep(0.07,0.38,snowCover));
+
+                // Gentle wind ribs change the normal and never perforate the sheet.
+                // Resolve grain only within a few centimetres per pixel.
+                float3 snowN=face;
+                float grain=0;
+                UNITY_BRANCH if(mask>0 && pitch<0.8)
+                {
+                    float3 bank=SnowRelief(bed*float2(0.19,0.73)+drift*0.65);
+                    float2 slopeUV=bank.yz*float2(0.036,0.125)*(1-smoothstep(0.16,0.8,pitch));
+                    slopeUV+=rib.yz*float2(0.024,0.102);
+                    float2 grad=across*slopeUV.x+along*slopeUV.y;
+                    snowN=normalize(face-east*grad.x-north*grad.y);
+                    UNITY_BRANCH if(pitch<0.045)
+                    {
+                        grain=(Noise2(coord*22.0)-0.5)*(1-smoothstep(0.006,0.045,pitch));
+                        snowN=normalize(snowN+north*grain*0.045);
+                    }
+                }
                 float3 base=TargetToLinear(scene);
                 float value=dot(base,float3(0.213,0.715,0.072));
-                float relief=lerp(0.86,1.04,saturate(sqrt(max(0,value))*1.25));
-                float3 snowLight=lerp(float3(0.55,0.69,0.89),float3(0.94,0.96,1),sun);
-                float light=0.008+sun*(1-0.38*storm)*lerp(0.73,1.10,slope);
-                float3 powder=relief*snowLight*light*shade;
-                powder*=lerp(float3(0.94,0.96,1.0),float3(1,1,1),pile);
-                scene=LinearToTarget(lerp(base,powder,mask*lerp(0.98,0.93,_RE_Snow.y)));
+                float ambient=saturate(sqrt(max(0,value))*2.0);
+                float ndotl=saturate(dot(snowN,_RA_SunDir.xyz));
+                float3 skylight=float3(0.18,0.26,0.39)*(0.68+0.32*slope);
+                float3 sunlight=float3(0.80,0.78,0.72)*ndotl*(1-0.73*storm);
+                float3 powder=0.006+sun*(skylight+sunlight)*lerp(0.76,1.04,ambient);
+                powder*=0.955+0.09*drift+grain*0.054+rib.x*0.057;
+                // Wet soil at the thaw line, followed by an opaque snow cap.
+                float rim=smoothstep(0.05,0.37,snowCover)*(1-smoothstep(0.34,0.65,snowCover));
+                base*=1-0.14*rim*ground*retention*(1-settled);
+                scene=LinearToTarget(lerp(base,powder,mask*lerp(0.985,0.95,_RE_Snow.y)));
             }
         }
     }
     UNITY_BRANCH if(snowBlend>0 && ray.hasSurface && !waveHit && _RE_Snow.x>0)
-        DistantSnow(ray,normalize(ray.origin+ray.dir*ray.surfaceT),snowCover,snowBlend,scene);
+        DistantSnow(ray,normalize(ray.origin+ray.dir*ray.surfaceT),normal,snowCover,snowBlend,scene);
 
     // Same cloud deck, same season, same place: a camera in orbit sees the
     // curtains that the surface cameras resolve as flakes.

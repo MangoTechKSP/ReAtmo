@@ -318,8 +318,43 @@ internal static class CloudAltitudeTest
         Console.WriteLine("PASS 6 wing clouds and 26 tip spans beside engine and vent trails");
     }
 
+    static void CloudLimits()
+    {
+        var steps = new[] { 128, 72, 52, 36 };
+        var light = new[] { 6, 3, 2, 1 };
+        for (int tier = 0; tier <= 3; tier++)
+        {
+            var s = new VolumeSettings { Downscale=1, Steps=128, LightSteps=6, NearDetail=true, GroundShadow=true };
+            CloudStepPlan.LimitCost(ref s, tier);
+            if (s.Downscale != tier+1 || s.Steps != steps[tier] || s.LightSteps != light[tier] ||
+                s.DisableShafts != (tier==3) || s.NearDetail != (tier!=3) || !s.GroundShadow)
+                throw new Exception("Unexpected cloud cost limit at tier " + tier);
+            var low = new VolumeSettings { Downscale=4, Steps=19, LightSteps=1, DisableShafts=true };
+            CloudStepPlan.LimitCost(ref low, tier);
+            if (low.Downscale != 4 || low.Steps != 19 || low.LightSteps != 1 || !low.DisableShafts || low.NearDetail)
+                throw new Exception("Cloud limit raised a lower setting");
+        }
+        Console.WriteLine("PASS cloud cost limits and lower manual settings");
+    }
+
     static int Main()
     {
+        CloudLimits();
+        var flight = new VolumeSettings { Downscale=4, Steps=36, StepLength=32, LightSteps=1, GroundShadow=true };
+        var air = new PassSettings { WorkFraction=0.5f, Steps=12, Exposure=9 };
+        var still = flight;
+        var photo = air;
+        CloudStepPlan.CaptureClouds(ref still);
+        CloudStepPlan.CaptureAtmosphere(ref photo);
+        if (still.CoverageSize!=16384 || still.WeatherSize!=65536 || still.Steps!=640 || still.Downscale!=1 || still.StepLength!=0.5f || still.LightSteps!=8 ||
+            !still.NearDetail || !still.Detail || !still.GroundShadow || photo.WorkFraction!=1 ||
+            photo.Steps!=64 || !photo.ExactComposite || photo.Exposure!=9 ||
+            flight.Steps!=36 || flight.Downscale!=4 || flight.Detail || air.Steps!=12 || air.WorkFraction!=0.5f)
+            throw new Exception("Stock capture quality or frame isolation");
+        still.Steps=850;
+        CloudStepPlan.CaptureClouds(ref still);
+        if (still.Steps!=850) throw new Exception("Capture reduced custom sampling");
+        Console.WriteLine("PASS screenshot overrides are local to a single frame");
         InlandWater();
         Seasons();
         foreach (bool builtIn in new[]{false,true})

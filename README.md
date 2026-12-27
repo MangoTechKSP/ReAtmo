@@ -33,7 +33,7 @@ ReAtmo targets KSP 1.12.x and is a ground-up visual system spanning rendering th
 - **Parallax Continued** is recommended. Choose terrain and texture packs that match your planetary system.
 - ReAtmo scans loaded plugins once on each game launch. Check **Overview** for detected mods, affected controls and automatic handoffs. Restart after changing plugins. The scan leaves your saved settings intact.
 
-| Mod or combination | What happens in 1.5.4 |
+| Mod or combination | What happens in 1.5.5 |
 | --- | --- |
 | **Scatterer**, **Environmental Visual Enhancements (EVE / EVE Redux)**, **Blackrack’s Volumetric Clouds** with those runtimes | **Incompatible.** ReAtmo stays off when it finds Scatterer or the EVE runtime. Remove the competing render plugins, including copies bundled with visual packs. |
 | StockVolumetricClouds, StockScatterConfigs, other EVE or Scatterer packs | Remove any required competing plugins. Configuration files alone are allowed as import sources. Some effects cannot be converted. |
@@ -144,6 +144,25 @@ With both cloud renderers enabled in flight, the main planet keeps its volumetri
 **Avalanches on snowy slopes** requires Snow accumulation and a recent storm chart. A low approach to a cold, steep slope can release snow. The front follows terrain and the powder drifts with wind. This visual simulation does not damage vessels. On OpenGL Core without asynchronous readback, enable **OpenGL storm feedback (audio and grip)** for the terrain trigger.
 
 Funnel clouds on Kerbin, Laythe, and compatible wet worlds require a recent storm chart, warm lowlands, and clearance below the cloud base. Typed liquid clouds supply a strong-rain signal. The Default Kerbin and Laythe profiles use localized rain and cloud-depth peaks together with modeled wind-speed changes between 10 m and 1 km above ground. On OpenGL Core without asynchronous readback, **OpenGL storm feedback (audio and grip)** supplies the CPU chart when enabled.
+
+**High-quality screenshots (off by default).** Under Atmosphere, enable High-quality screenshots and press the stock screenshot key (normally F1). KSP still controls the key binding, UI, file name, resolution and save location. The screenshot frame uses 64 atmosphere steps, exact compositing and a 100% sampling budget. Active volumetric clouds get a complete native-resolution pass with at least 640 view steps, 8 light steps and a 0.5 m near step. This skips economy limits and temporal reuse for the shot, keeps your weather maps, and leaves disabled renderers off. Expect a brief pause that can exceed half a second on slower GPUs or at higher resolutions. Normal settings resume on the next frame.
+
+**Cloud cost limit** adds optional ceilings to both manual and automatic sampling. Start with Fast if a low flight over clouds is slow. A lower manual setting still applies. The live line under the cloud settings shows the actual sampling after the frame budget and any limits.
+
+| Limit | Maximum resolution per axis | View steps | Light steps |
+| --- | --- | --- | --- |
+| Off (default) | User setting | User or automatic | User or automatic |
+| Balanced | 1/2 | 72 | 3 |
+| Fast | 1/3 | 52 | 2 |
+| Minimum | 1/4 | 36 | 1 |
+
+Minimum also skips near-field filaments and light shafts. Economy mode retains shafts on a smaller solar map and stabilizes the ray positions between frames. Its existing 52-step cap still applies.
+
+**Direct entry.** Type in the number beside a sampling slider. Enter or changing focus commits a valid number. Escape cancels. Cloud view steps use a 16–160 slider and accept 16–8192 by keyboard. Near step length uses a 0.5–64 m slider and accepts up to 800 m. Large manual step counts can be very expensive. For exact manual sampling, turn off automatic steps, economy mode and cloud cost limits and set the render budget to 100%.
+
+**Native 1:1 refresh (experimental).** Set the resolution divisor to 1, enable temporal cloud AA and disable economy mode and the cloud cost limit. Choose 4 × 4, 8 × 4 or 8 × 8. Each frame samples one native pixel in each cell and reprojects the other pixels into full-size light and distance buffers. Larger cells reduce work but take longer to refresh moving detail and can soften edges or leave trails. The 8 × 8 mode switches to 8 × 4 during motion. This replaces the automatic resolution drop on eligible views. Turn it off for independent full-frame sampling.
+
+The initial frame, camera cuts and invalid history use a full march. The feature needs one active volume, a background camera, both dimensions divisible by eight and up to 128 MiB for history (about 84 MiB at 2560 × 1440 in low flight). Other views use the usual renderer. Results depend on the scene, hardware and other mods.
 
 **Render budget (%)** defaults to 100 and can be reduced to 50. It scales view and light sampling, cloud shadows and shaft maps, reflection buffers, short-wave FFT updates and precipitation draw counts. At 50%, ground shadows take four samples per ray and the shaft map uses 8–20 samples per ray. The main cloud pass keeps the weather detail visible at the current camera distance. Actual GPU occupancy also depends on the hardware, the frame rate and rendering outside ReAtmo.
 
