@@ -12,6 +12,7 @@ namespace ReAtmo.RenderCore
     {
         readonly RenderTexture[] buffers = new RenderTexture[4];
         int previous, lastFrame = -100;
+        Texture cityAtlas, cityDistricts;
         Camera camera;
         VolumeCloudLayer layer;
         Matrix4x4 projection, worldToLayer;
@@ -69,6 +70,7 @@ namespace ReAtmo.RenderCore
                 CloudNoise.DestroyTexture(buffers[i]);
                 buffers[i] = null;
             }
+            cityAtlas = cityDistricts = null;
             camera = null;
             layer = null;
             Bytes = 0;
@@ -118,6 +120,10 @@ namespace ReAtmo.RenderCore
                 && lensChange<0.32f && coveragePhase==current.BakedPhase && move.sqrMagnitude<0.25f && Vector3.Dot(sun,pv.SunDir)>0.999f
                 && SimilarLight(sunlight,incomingSunlight) && SimilarLight(reflectedLight,pv.ReflectedLight)
                 && (pv.ReflectedLight.w<=0 || Vector3.Dot(reflector,incomingReflector)>0.999f);
+            // A toggled provider cannot leave a ghost on the next 64 frames.
+            Reused &= ReferenceEquals(cityAtlas,pv.Cities.Atlas) && ReferenceEquals(cityDistricts,pv.Cities.Districts);
+            cityAtlas=pv.Cities.Atlas;
+            cityDistricts=pv.Cities.Districts;
             if (cycle>0 && Reused && pv.CloudShocks)
             {
                 VolumeCloudPass.ShockOverlap(pv,current,out float bow,out float pulse);

@@ -318,6 +318,29 @@ internal static class CloudAltitudeTest
         Console.WriteLine("PASS 6 wing clouds and 26 tip spans beside engine and vent trails");
     }
 
+    static void DistrictLights()
+    {
+        const int side=CityLighting.Pixels;
+        var pixels=new UnityEngine.Color32[side*side];
+        if (CityLighting.AddDistrict(pixels,0,0,1,0,0) ||
+            CityLighting.AddDistrict(pixels,50,0,1,300,200) ||
+            CityLighting.AddDistrict(pixels,0,0,0,300,200))
+            throw new Exception("Empty or off-map district lit the grid");
+        int centre=side*(side/2)+side/2;
+        CityLighting.AddDistrict(pixels,0,0,2,200,0);
+        byte lamps=pixels[centre].r;
+        if (lamps==0 || pixels[centre].g!=0 || pixels[0].r!=0 ||
+            pixels[centre+10].r>=lamps || pixels[centre-1].r!=lamps)
+            throw new Exception("Road lighting footprint");
+        CityLighting.AddDistrict(pixels,0,0,2,0,500);
+        if (pixels[centre].g==0 || pixels[centre].r!=lamps)
+            throw new Exception("Building and road lights mixed");
+        for (int i=0;i<16;i++) CityLighting.AddDistrict(pixels,0,0,2,480,600);
+        if (pixels[centre].r!=255 || pixels[centre].g!=255)
+            throw new Exception("District overflow");
+        Console.WriteLine("PASS independent road/window lighting, distance and overlap limits");
+    }
+
     static void CloudLimits()
     {
         var steps = new[] { 128, 72, 52, 36 };
@@ -340,6 +363,7 @@ internal static class CloudAltitudeTest
     static int Main()
     {
         CloudLimits();
+        DistrictLights();
         var flight = new VolumeSettings { Downscale=4, Steps=36, StepLength=32, LightSteps=1, GroundShadow=true };
         var air = new PassSettings { WorkFraction=0.5f, Steps=12, Exposure=9 };
         var still = flight;

@@ -1877,6 +1877,99 @@ namespace ReAtmo.EditorTools
             }
         }
 
+        static CityLighting cityTest;
+
+        static void CityViews(Camera cam, Light sun)
+        {
+            // Every entry resolves to its root. Use two synthetic lit
+            // districts. This fixture is independent of saved games and mods.
+            const int tile=256;
+            var pages=new Texture2D(12,3,TextureFormat.RGBA32,false,true);
+            var atlas=new Texture2D(tile*2,tile*2,TextureFormat.RGBA32,false,true);
+            var local=new Texture2D(CityLighting.Pixels,CityLighting.Pixels,TextureFormat.RGBA32,true,true);
+            garbage.Add(pages); garbage.Add(atlas); garbage.Add(local);
+            var directory=new Color32[36];
+            for (int i=0;i<directory.Length;i++) directory[i]=new Color32(1,128,0,0);
+            pages.SetPixels32(directory); pages.Apply(false);
+            var values=new Color32[4*tile*tile];
+            for (int y=0;y<tile;y++)
+            for (int x=0;x<tile;x++)
+            {
+                float mix=Mathf.Exp(-0.012f*((x-129)*(x-129)+(y-129)*(y-129)));
+                values[(y*2+1)*tile+x]=new Color32((byte)(190*mix),0,0,255);
+            }
+            atlas.SetPixels32(values); atlas.Apply(false);
+            var lamps=new Color32[CityLighting.Pixels*CityLighting.Pixels];
+            CityLighting.AddDistrict(lamps,1.4f,-3,2.4f,420,700);
+            CityLighting.AddDistrict(lamps,-1,-1,2.4f,280,260);
+            local.SetPixels32(lamps); local.Apply();
+            cityTest=new CityLighting { Pages=pages,Atlas=atlas,Grid=new Vector4(tile,0,0.5f/tile,2),
+                Tint=new Vector4(0.9f,0.774f,0.558f,1) };
+            // Optionally check the installed shader interface without booting the game.
+            string file=System.Environment.GetEnvironmentVariable("REATMO_TEST_MIRAGE");
+            if (!string.IsNullOrEmpty(file))
+            {
+                var bundle=AssetBundle.LoadFromFile(file);
+                if (!bundle) throw new Exception("Mirage test asset bundle unavailable");
+                try
+                {
+                    Shader scaled=Array.Find(bundle.LoadAllAssets<Shader>(),shader=>shader.name=="Mirage/Scaled");
+                    if (!scaled) throw new Exception("Missing Mirage/Scaled");
+                    var mat=new Material(scaled);
+                    try
+                    {
+                        mat.SetTexture("_VTPageTable",pages);
+                        mat.SetTexture("_EmissiveTileAtlas",atlas);
+                        mat.SetFloat("_HasEmissiveVT",1);
+                        mat.SetFloat("_VTTileSize",tile);
+                        mat.SetFloat("_VTTileBorder",0);
+                        mat.SetFloat("_EmissiveMaxLevel",1);
+                        mat.SetColor("_EmissiveColor",new Color(0.9f,0.774f,0.558f));
+                        mat.SetFloat("_EmissiveLightMode",0);
+                        if (cityTest.SetMirage(mat)) throw new Exception("Accepted a lava material");
+                        mat.SetFloat("_EmissiveLightMode",-1);
+                        if (!cityTest.SetMirage(mat)) throw new Exception("Missing Mirage bindings");
+                        Debug.Log("[ReAtmoTest] Mirage material bindings passed");
+                    }
+                    finally { UnityEngine.Object.DestroyImmediate(mat); }
+                }
+                finally { bundle.Unload(true); }
+            }
+            cityTest.Districts=local;
+            cityTest.DistrictGain=1;
+            var rotation=Matrix4x4.Rotate(Quaternion.Euler(0,183,88));
+            cityTest.East=rotation.MultiplyVector(Vector3.right);
+            cityTest.North=rotation.MultiplyVector(Vector3.back);
+            try
+            {
+                foreach (string scene in new[]{"night","flat","day","clear"})
+                {
+                    volumetric=scene!="flat";
+                    bool noChange=scene=="day" || scene=="clear";
+                    Color32[] baseline=null;
+                    foreach (string mode in new[]{"off","mirage","recity","both"})
+                    {
+                        string name="city-"+scene+"-"+mode+"-hdr";
+                        Ground(name,"city-",cam,sun,1250,24,30,scene=="day" ? 38 : -32,60,
+                            true,scene!="clear",capture:pixels=>
+                            {
+                                if (mode=="off") { baseline=pixels; return; }
+                                int count=0, peak=0;
+                                for (int j=0;j<pixels.Length;j++)
+                                {
+                                    int diff=(int)pixels[j].r-baseline[j].r;
+                                    if (diff>2) count++;
+                                    peak=Mathf.Max(peak,Mathf.Abs(diff));
+                                }
+                                Debug.Log("[ReAtmoTest] "+name+" lit pixels="+count+" peak="+peak);
+                                if (noChange ? peak>1 : count<50) throw new Exception("City lighting check failed "+name);
+                            });
+                    }
+                }
+            }
+            finally { volumetric=true; cityTest=default(CityLighting); }
+        }
+
         private static void GroundViews(string only)
         {
             GameObject ground = GameObject.CreatePrimitive(PrimitiveType.Plane);
@@ -2039,6 +2132,17 @@ namespace ReAtmo.EditorTools
             {
                 SetupWeather();
                 volumeLayer.Flat.SurfaceColor = PlanetTexture();
+                if (only=="city-") { CityViews(cam,sun); return; }
+                if (only=="highlights-" || only=="highlights-boosted-")
+                {
+                    foreach (string tag in only=="highlights-" ? new[]{"hdr","ldr"} : new[]{"hdr"})
+                    {
+                        Ground(only+"top-"+tag,only,cam,sun,9200,-52,123,64,64,true,true);
+                        Ground(only+"side-"+tag,only,cam,sun,3300,12,16,18,55,true,true);
+                        Ground(only+"clear-"+tag,only,cam,sun,3300,12,16,18,55,true,false);
+                    }
+                    return;
+                }
                 if (only=="cost-" || only=="edge-" || only=="native-" || only=="capture-")
                 {
                     try
@@ -3411,6 +3515,22 @@ namespace ReAtmo.EditorTools
                     ShadowStrength=name.EndsWith("shadow") ? 0.85f : 0,
                     Flat=new FlatCloudLayer {Name="upper",AltitudeKm=6.85f,ThicknessKm=1.7f,Coverage=0.65f} };
                 pv.Volumes.Add(upper);
+            }
+            if (name.StartsWith("city-"))
+            {
+                // A fixed low deck makes this a lighting test even when the
+                // local weather preset has no cloud over either district.
+                if (name.StartsWith("city-flat-"))
+                {
+                    var deck=new FlatCloudLayer { Name="City deck", AltitudeKm=2.7f,
+                        ThicknessKm=1.4f, Coverage=0.94f, BaseFrequency=6.8f, Erosion=0.3f,
+                        Seed=11f, Tint=Color.white, ShellRadiusM=(pv.RadiusKm+2.7f)*1000 };
+                    pv.Clouds[0]=deck;
+                    pv.SunOccluders[0]=deck;
+                }
+                pv.Cities=cityTest;
+                if (name.Contains("-recity-") || name.Contains("-off-")) pv.Cities.Atlas=null;
+                if (name.Contains("-mirage-") || name.Contains("-off-")) pv.Cities.Districts=null;
             }
             try { Render(name, cam, pv, capture:capture); }
             finally
@@ -7114,6 +7234,8 @@ namespace ReAtmo.EditorTools
                 cam.allowHDR = hdrCapture;
                 if (hdrCapture) cam.renderingPath = hdrPath;
                 PassSettings s = Settings();
+                // Stress only the comparison shots. Normal HDR clouds can sit below the shoulder.
+                if (name.StartsWith("highlights-boosted-")) s.Exposure*=4f;
                 VolumeSettings nativeSettings=default(VolumeSettings);
                 if(native) s.Steps=40;
                 if(stillPhoto) CloudStepPlan.CaptureAtmosphere(ref s);

@@ -3,6 +3,95 @@ using UnityEngine;
 
 namespace ReAtmo.RenderCore
 {
+    // Only borrowed references. Mirage owns both textures and can rebind the
+    // indirection directory or evict pages independently of the cloud pass.
+    public struct CityLighting
+    {
+        public Texture Pages, Atlas, Districts;
+        public Vector4 Grid, Tint;
+        public Vector3 East, North;
+        public float DistrictGain;
+        public const int Pixels = 128;
+        public const float WidthKm = 32f;
+
+        public bool SetMirage(Material mat)
+        {
+            if (mat == null || !mat.HasProperty("_HasEmissiveVT") ||
+                !mat.HasProperty("_EmissiveLightMode") || !mat.HasProperty("_EmissiveColor") ||
+                !mat.HasProperty("_VTPageTable") || !mat.HasProperty("_EmissiveTileAtlas") ||
+                mat.GetFloat("_HasEmissiveVT") < 0.5f || mat.GetFloat("_EmissiveLightMode") >= 0) return false;
+            var pages = mat.GetTexture("_VTPageTable") as Texture2D;
+            var atlas = mat.GetTexture("_EmissiveTileAtlas");
+            if (pages == null || atlas == null || pages.format != TextureFormat.RGBA32 ||
+                atlas.width != atlas.height || atlas.width < 64) return false;
+            int side = pages.width / 6;
+            if (side < 1 || side > 128 || (side & (side-1)) != 0 ||
+                pages.width != 6*side || pages.height != 2*side-1) return false;
+            float tile = mat.GetFloat("_VTTileSize"), border = mat.GetFloat("_VTTileBorder");
+            if (!(tile >= 16 && border >= 0 && tile + 2 * border <= atlas.width)) return false;
+            float level = Mathf.Clamp(mat.GetFloat("_EmissiveMaxLevel"),0,Mathf.Round(Mathf.Log(side,2)));
+            Color color = mat.GetColor("_EmissiveColor");
+            if (color.maxColorComponent <= 0) return false;
+            Pages = pages;
+            Atlas = atlas;
+            Grid = new Vector4(tile,border,1f/atlas.width,side);
+            Tint = new Vector4(color.r,color.g,color.b,level);
+            return true;
+        }
+
+        internal void Bind(MaterialPropertyBlock block, Matrix4x4 worldToBody)
+        {
+            bool vt = Pages != null && Atlas != null;
+            float gain = Districts != null ? DistrictGain : 0;
+            if (!vt && gain <= 0) return; // FillCommon clears the property block.
+            block.SetMatrix("_CityBody",worldToBody);
+            block.SetVector("_CityMode",new Vector4(vt ? 1 : 0,gain,1/WidthKm,Pixels/WidthKm));
+            if (vt)
+            {
+                block.SetTexture("_CityPages",Pages);
+                block.SetTexture("_CityAtlas",Atlas);
+                block.SetVector("_CityGrid",Grid);
+                block.SetVector("_CityColor",Tint);
+            }
+            if (gain > 0)
+            {
+                block.SetTexture("_CityDistricts",Districts);
+                block.SetVector("_CityEast",East);
+                block.SetVector("_CityNorth",North);
+            }
+        }
+
+        // Energy per area rather than raw counts. Keep road lamps and lit
+        // buildings separate so each can follow its own switch and colour.
+        public static bool AddDistrict(Color32[] pixels, float xKm, float yKm, float sizeKm,
+            int lamps, int buildings)
+        {
+            if (sizeKm <= 0 || (lamps <= 0 && buildings <= 0)) return false;
+            float scale = Pixels/WidthKm;
+            float sigma = Mathf.Sqrt(0.36f + 0.28f*sizeKm*sizeKm);
+            float x = (Pixels-1)*0.5f + xKm*scale, y = (Pixels-1)*0.5f + yKm*scale;
+            float range = 3*sigma*scale;
+            int x0 = Mathf.Max(0,Mathf.CeilToInt(x-range)), x1 = Mathf.Min(Pixels-1,Mathf.FloorToInt(x+range));
+            int y0 = Mathf.Max(0,Mathf.CeilToInt(y-range)), y1 = Mathf.Min(Pixels-1,Mathf.FloorToInt(y+range));
+            if (x0>x1 || y0>y1) return false;
+            float k = 0.5f/(sigma*sigma*scale*scale);
+            float norm = 255f/(2*Mathf.PI*sigma*sigma);
+            float road = Mathf.Max(0,lamps)*norm/120f;
+            float windows = Mathf.Max(0,buildings)*norm/320f;
+            for (int j=y0;j<=y1;j++)
+            for (int i=x0;i<=x1;i++)
+            {
+                float falloff = Mathf.Exp(-k*((j-y)*(j-y)+(i-x)*(i-x)));
+                int index = j*Pixels+i;
+                Color32 c = pixels[index];
+                c.r = (byte)Mathf.Min(255,c.r+Mathf.RoundToInt(road*falloff));
+                c.g = (byte)Mathf.Min(255,c.g+Mathf.RoundToInt(windows*falloff));
+                pixels[index]=c;
+            }
+            return true;
+        }
+    }
+
     // Values shared by the live effect, the on-ground preview and offline tests.
     // Heights and dimensions remain in the same units as the rest of PlanetView.
     public sealed class EntryLook
@@ -197,6 +286,7 @@ namespace ReAtmo.RenderCore
         public float UnitsToKm = 0.001f;
 
         /// <summary>Rotation from world orientation to the planet's own frame (y = spin axis).</summary>
+        public CityLighting Cities;
         public Matrix4x4 WorldToBody = Matrix4x4.identity;
         // Maps a non-spherical backdrop mesh into the physical planet frame.
         public Matrix4x4 AtmosphereFrame = Matrix4x4.identity;

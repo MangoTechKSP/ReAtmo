@@ -27,7 +27,9 @@ namespace ReAtmo.Rendering
         /// <summary>Speeds cloud drift up at the main menu, where nothing else shows the passage of time.</summary>
         private const double MenuTimeScale = 120.0;
 
-        public static void Clear() { entries.Clear(); }
+        private static readonly CityLightBridge cities = new CityLightBridge();
+
+        public static void Clear() { entries.Clear(); cities.Clear(); }
 
         /// <summary>Planets for this camera, furthest first. Computed once per camera per frame and shared by all features.</summary>
         public static List<PlanetView> For(RenderContext rc)
@@ -67,6 +69,7 @@ namespace ReAtmo.Rendering
         {
             PlanetView pv;
             if (!e.Pool.TryGetValue(a.Body, out pv)) e.Pool[a.Body] = pv = new PlanetView { Name = a.Body };
+            pv.Cities=default(CityLighting);
             pv.ForegroundCount=0;
             pv.Terrain = pv.FogTerrain = pv.Ripples = pv.WaterTrail = null;
             pv.PatchAtEye = pv.TrailAtEye = 0;
@@ -245,6 +248,7 @@ namespace ReAtmo.Rendering
                         }
                     }
                 }
+                cities.Collect(pv,b);
                 e.Views.Add(pv);
                 e.Occlusion.AddTarget(i, pv);
             }
@@ -380,6 +384,7 @@ namespace ReAtmo.Rendering
             }
             if (!nativeBands || !UseNativeBands(a.Config))
                 AddCloudShells(pv, a);
+            cities.Collect(pv,b);
             e.Views.Add(pv);
         }
 

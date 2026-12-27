@@ -2,6 +2,9 @@
 
 ## 1.5.5
 
+- Gently roll off the brightest cloud highlights by up to 3%, preserving hue and lower tones.
+- Move the vapour above the wings aft five times faster, preserving the aircraft response and the speed of wingtip and engine trails.
+- Illuminate night clouds from Mirage city lights and loaded ReCity districts. Light fades with cloud height, sunlight and cloud self-shielding.
 - Add optional high-quality stock screenshots (F1 by default). A single frame uses full-resolution cloud sampling and 64 atmosphere steps, then normal settings resume.
 - Stabilize sparse cloud sampling and reduce the cost of solar shafts in economy mode.
 - Add optional cloud cost limits, live sampling information and direct numeric input for cloud and atmosphere sampling.

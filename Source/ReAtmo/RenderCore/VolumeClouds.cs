@@ -656,6 +656,7 @@ namespace ReAtmo.RenderCore
             int width = Mathf.Max(8, cam.pixelWidth / scale), height = Mathf.Max(8, cam.pixelHeight / scale);
             MaterialPropertyBlock block = PlanetPasses.block;
             PlanetPasses.FillCommon(pv, cam, s);
+            pv.Cities.Bind(block,pv.WorldToBody);
             float pixelAngle = PlanetPasses.PixelAngle(cam) * scale;
             bool glory = CloudGloryLookup.Bind(block, pv, s, pixelAngle);
             int cycle = scale==1 && vs.NativeCycle>0 && pv.ApplyBackground &&

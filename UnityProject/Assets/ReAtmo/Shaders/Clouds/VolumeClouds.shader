@@ -32,6 +32,7 @@ Shader "ReAtmo/Clouds/Volume"
         #include "../Include/CloudCoverage.hlsl"
         #include "../Include/CloudOptics.hlsl"
         #include "../Include/CloudLightning.hlsl"
+        #include "../Include/CityGlow.hlsl"
         #include "../Include/VolumeCloudCommon.hlsl"
 
         float4 _CameraDepthTexture_TexelSize;
@@ -815,7 +816,15 @@ Shader "ReAtmo/Clouds/Volume"
                         CloudCorona(cosine, disc, _RA_March.z);
                 }
                 MarchOutput o;
-                o.light = float4(light * _RV_Tint.rgb, through);
+                UNITY_BRANCH if (_CityMode.x+_CityMode.y>0)
+                {
+                    float distanceKm = distSum/distWeight;
+                    float3 litPoint = ray.origin + ray.dir*distanceKm;
+                    float radial = length(litPoint);
+                    light += distWeight * CityBounce(litPoint/max(radial,0.001),radial-_RA_Radii.x,
+                        ray.dir,distanceKm*_RA_March.z,distWeight);
+                }
+                o.light = float4(CloudHighlights(light * _RV_Tint.rgb), through);
                 if (_RV_Temporal.x > 0.5)
                 {
                     float3 rel = ray.dir * (distSum / distWeight);
