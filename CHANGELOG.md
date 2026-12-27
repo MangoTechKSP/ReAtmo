@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.5.7
+
+- Reduce fine stripes along distant low cloud edges on Earth and Kerbin, especially when flying level and panning across the horizon. Nearby rays now share a consistent sampling pattern.
+- Skip the remainder of a cloud ray once atmospheric extinction has reduced its contribution to zero. Existing quality settings and screenshot controls are unchanged.
+
 ## 1.5.6
 
 - Enable super screenshots by default while respecting saved preferences. The screenshot setting and the F7 reentry panel support all ten built-in UI languages.
