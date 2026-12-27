@@ -231,16 +231,18 @@ internal static class CloudAltitudeTest
     {
         var method=typeof(VolumeCloudLayer).Assembly.GetType("ReAtmo.EnvironmentFeature")
             .GetMethod("HasStrike",System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static);
-        var strike=(Func<double,float,bool>)Delegate.CreateDelegate(typeof(Func<double,float,bool>),method);
-        foreach (float liquid in new[]{ 0f,0.45f,0.5f,0.7f,0.8f,1f })
+        var strike=(Func<double,float,bool,bool,bool>)Delegate.CreateDelegate(typeof(Func<double,float,bool,bool,bool>),method);
+        foreach (float liquid in new[]{ 0f,0.45f,0.55f,0.7f,0.8f,1f })
+        for (int kind=0;kind<3;kind++)
         {
             int count=0;
-            for (int slot=0;slot<60000;slot++)
-                if(strike(1e9+slot,liquid)) count++;
-            double rate=count/6000d;
-            double target=liquid<=0.45f ? 0 : 1+9*Math.Pow((liquid-0.45)/0.55,2);
-            if(Math.Abs(rate-target)>0.08) throw new Exception("Unexpected local flash rate");
-            Console.WriteLine("PASS liquid={0} flashes/min={1:F2}",liquid,rate);
+            for (int slot=0;slot<120000;slot++)
+                if(strike(1e9+slot,liquid,kind!=0,kind==2)) count++;
+            double rate=count/12000d;
+            double limit=kind==2 ? 0.16 : kind==1 ? 0.8 : 2.2;
+            double target=limit*Math.Pow(Math.Max(0,liquid-0.55)/0.45,2);
+            if(Math.Abs(rate-target)>0.04 || target==0 && count!=0) throw new Exception("Unexpected local flash rate");
+            Console.WriteLine("PASS liquid={0} region={1} flashes/min={2:F3}",liquid,kind,rate);
         }
     }
 

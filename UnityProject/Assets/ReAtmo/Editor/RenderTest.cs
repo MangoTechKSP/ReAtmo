@@ -2883,7 +2883,7 @@ namespace ReAtmo.EditorTools
 
         // Use the same atlas, world orientation and elapsed times for the
         // camera and the lighting tests. No saved game or local map imports.
-        private static void LowCloudViews(Camera cam, Light light)
+        private static void LowCloudViews(Camera cam, Light light, bool storms = false)
         {
             bool wind=WindField.Enabled;
             WindField.Enabled=true;
@@ -2913,7 +2913,46 @@ namespace ReAtmo.EditorTools
                     var map=VectorWeatherMap.Decode(File.ReadAllBytes(Path.Combine(path,earth?"Earth.rav":"Stock.rav")),body);
                     try
                     {
-                        volumeLayer.ApplyAtlas(body,map,medium.GroundRadius*1000,medium.Height*1000,earth?EarthWeather.Year:9203545,false);
+                        var ice=volumeLayer.ApplyAtlas(body,map,medium.GroundRadius*1000,medium.Height*1000,earth?EarthWeather.Year:9203545,false);
+                        if (storms)
+                        {
+                            floor.SetActive(false);
+                            TestWeatherYear();
+                            foreach (int day in new[] { 249, 22, 184, 278, 12, 34 })
+                            {
+                                double ut = day * 86400.0;
+                                Vector4 center = EarthWeather.Cyclone(ut, 0, out Vector4 structure);
+                                float lat = Mathf.Asin(center.y)*Mathf.Rad2Deg;
+                                float lon = Mathf.Atan2(center.z, center.x)*Mathf.Rad2Deg;
+                                Debug.Log($"[ReAtmoTest] storm {day} lat={lat:F2} lon={lon:F2} speed={center.w:F1}");
+                                foreach (int km in new[] { 1750, 420 })
+                                    Ground($"low-puff-Earth-storm-{day}-{km}-hdr",null,cam,light,
+                                        km*1000,-90,93,53,60,true,true,oceanIce:ice,
+                                        oceanYaw:180-lon,oceanLatitude:lat,weatherUT:ut);
+                                if (day==34 && (center.y>=0 || structure.w>=0)) throw new Exception("Southern cyclone orientation");
+                                if(day==22 || day==249 || day==34 || day==12)
+                                {
+                                    // The test camera faces west. Start in the eastern eyewall
+                                    // and emerge into the eye, as seen from a survey aircraft.
+                                    float radius=structure.x*Mathf.Rad2Deg/Mathf.Cos(lat*Mathf.Deg2Rad);
+                                    void Eye(string tag, float offset, float altitude, float pitch, float fov)
+                                    {
+                                        Ground($"low-puff-Earth-storm-{day}-{tag}-hdr",null,cam,light,
+                                            altitude,pitch,108,56,fov,true,true,oceanIce:ice,
+                                            oceanYaw:180-lon-offset*radius,oceanLatitude:lat,weatherUT:ut);
+                                    }
+                                    Eye("vertical",0,104000,-90,60);
+                                    Eye("wall",.84f,4400,7,65);
+                                    Eye("breakout",.41f,4400,7,65);
+                                    Eye("inside",0,4400,7,65);
+                                    Eye("above",0,10500,0,66);
+                                    Eye("rim",0,15500,0,62);
+                                    Eye("overshoot",0,19000,0,38);
+                                    Eye("clear",0,21000,0,38);
+                                }
+                            }
+                            return;
+                        }
                         void View(string tag, float yaw, float altitude, float pitch, double ut=1000,
                             Action<Color32[]> capture=null)
                         {
@@ -3056,10 +3095,10 @@ namespace ReAtmo.EditorTools
                 luts.Release();
                 luts = new AtmosphereLuts();
                 luts.Build(lutMaterial, medium);
-                if (only=="sol-scatter-puffs")
+                if (only=="sol-scatter-puffs" || only=="sol-scatter-typhoon")
                 {
                     planet.SetActive(false);
-                    LowCloudViews(cam,light);
+                    LowCloudViews(cam,light,only=="sol-scatter-typhoon");
                     return;
                 }
                 if (only=="sol-scatter-surface")
@@ -3334,6 +3373,27 @@ namespace ReAtmo.EditorTools
         const double TyphoonTime = 249 * 86400.0;
         static void TestWeatherYear()
         {
+            // Walk actual forecast calls across the seam. Keep chronology
+            // independent of camera order, time warp and display scale.
+            double cursor = 0;
+            int typhoons = 0;
+            while (cursor < EarthWeather.Year)
+            {
+                double wait = EarthWeather.NextTyphoon(cursor, out Vector4 centre);
+                double peak = cursor + wait;
+                if (peak >= EarthWeather.Year) break;
+                if (wait < 0 || ++typhoons > 20 || centre.w < 33 || EarthWeather.PacificCount(peak) < 1 ||
+                    !EarthWeather.InCycloneCore(peak, (Vector3)centre))
+                    throw new Exception("Invalid typhoon forecast " + peak);
+                var small = new FlatCloudLayer { NativeAtlas = true, YearSeconds = EarthWeather.Year / 8 };
+                Vector4 scaled = EarthWeather.Cyclone(small.ForecastTime(peak / 8), 0, out _);
+                if ((centre-scaled).sqrMagnitude > 1e-6f ||
+                    (centre-EarthWeather.Cyclone(peak-EarthWeather.Year,0,out _)).sqrMagnitude > 1e-6f)
+                    throw new Exception("Typhoon moved at matching annual phase");
+                cursor = peak + 1;
+            }
+            if (typhoons != 20) throw new Exception("Unexpected annual typhoon count");
+            Debug.Log("[ReAtmoTest] NW Pacific typhoons per orbit=" + typhoons);
             int maxCount = 0;
             var northAtlantic = new Vector3(0.50f, 0.70710678f, -0.50f).normalized;
             Vector3 ground = EarthWeather.Sample(northAtlantic, 21.0*86400, 0f, 0f, false);
@@ -3411,9 +3471,21 @@ namespace ReAtmo.EditorTools
                 Medium = atmosphere ? medium : null,
                 Luts = atmosphere ? luts : null
             };
+            // The bundled configs get their native atlas at runtime. Mirror
+            // that setup before testing the virtual 16K to 64K weather page.
+            if (name.StartsWith("climate-") && volumeLayer != null && !volumeLayer.Flat.NativeAtlas)
+            {
+                bool earth = !name.StartsWith("climate-kerbin");
+                string body = earth ? "Earth" : "Kerbin";
+                string path = Path.Combine(Application.dataPath,"../../build/local-clouds/atlas",earth ? "Earth.rav" : "Stock.rav");
+                var atlas = VectorWeatherMap.Decode(File.ReadAllBytes(path),body);
+                garbage.Add(atlas);
+                volumeLayer.ApplyAtlas(body,atlas,medium.GroundRadius*1000,medium.Height*1000,0,false);
+            }
             if (name == "climate-typhoon" || name == "climate-january")
             {
                 Vector4 data;
+                pv.Name = "Earth";
                 Vector3 center = EarthWeather.Cyclone(TyphoonTime, 0, out data);
                 pv.Time = name == "climate-typhoon" ? TyphoonTime : 0;
                 pv.WorldToBody = Matrix4x4.Rotate(Quaternion.FromToRotation(Vector3.up, center));
@@ -5433,24 +5505,34 @@ namespace ReAtmo.EditorTools
                             if(storm)
                             {
                                 layer.Flat.Coverage=.77f;
-                                pv.Time=TyphoonTime+.38;
-                                pv.CloudLightning=false;
-                                pv.ReflectedLight=new Vector4(.015f,.018f,.03f,1);
-                                pv.ReflectorDirection=new Vector4(.8f,.6f,0,.0046f);
-                                Color32[] dark=null;
-                                Render(prefix+percent+"-dark",cam,pv,capture:image=>dark=image);
-                                pv.CloudLightning=true;
+                                // Sparse storms can legitimately be dark at a single UT.
+                                layer.Regime=new Vector4(.92f,0,.16f,1);
                                 Color32[] flash=null;
-                                Render(prefix+percent+suffix,cam,pv,capture:image=>flash=image);
                                 int lit=0,peak=0,leak=0;
-                                for(int i=0;i<flash.Length;i++)
+                                for(int sample=0;sample<16;sample++)
                                 {
-                                    int gain=flash[i].b-dark[i].b;
-                                    if(gain>5) lit++;
-                                    peak=Math.Max(peak,gain);
-                                    if(gain>5 && (i<SequenceWidth || i>=flash.Length-SequenceWidth)) leak++;
+                                    // Include separated activity windows even on the flat proxy.
+                                    int slot=sample==0 ? 0 : sample==1 ? 10 : sample==2 ? 65 : sample*7;
+                                    pv.Time=TyphoonTime+.38+slot*253.117;
+                                    pv.CloudLightning=false;
+                                    pv.ReflectedLight=new Vector4(.015f,.018f,.03f,1);
+                                    pv.ReflectorDirection=new Vector4(.8f,.6f,0,.0046f);
+                                    Color32[] dark=null;
+                                    Render(prefix+percent+"-dark",cam,pv,capture:image=>dark=image);
+                                    pv.CloudLightning=true;
+                                    Render(prefix+percent+suffix,cam,pv,capture:image=>flash=image);
+                                    lit=peak=0;
+                                    for(int i=0;i<flash.Length;i++)
+                                    {
+                                        int gain=flash[i].b-dark[i].b;
+                                        if(gain>5) lit++;
+                                        peak=Math.Max(peak,gain);
+                                        if(gain>5 && (i<SequenceWidth || i>=flash.Length-SequenceWidth)) leak++;
+                                    }
+                                    if(lit>=5 && peak>=8) break;
                                 }
-                                Debug.Log($"[ReAtmoTest] lightning {pv.Name} {percent} pixels={lit} peak={peak} edge={leak}");
+                                double flashTime=pv.Time;
+                                Debug.Log($"[ReAtmoTest] lightning {pv.Name} {percent} UT={flashTime} pixels={lit} peak={peak} edge={leak}");
                                 if(leak!=0 || lit<3 || peak<8) throw new Exception("Missing or unbounded cloud lightning");
                                 if(percent==100)
                                 {
@@ -5461,7 +5543,7 @@ namespace ReAtmo.EditorTools
                                     for(int i=0;i<flash.Length;i++)
                                         if(Math.Abs(later[i].b-flash[i].b)>5) moved++;
                                     if(moved<5) throw new Exception("Frozen lightning");
-                                    pv.Time=TyphoonTime+.38;
+                                    pv.Time=flashTime;
                                     Color32[] again=null;
                                     Render(prefix+"repeated",cam,pv,capture:image=>again=image);
                                     for(int i=0;i<flash.Length;i++)

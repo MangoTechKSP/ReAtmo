@@ -394,13 +394,26 @@ Shader "ReAtmo/Clouds/Flat"
 
             // The 16K chart and wind are slow compared with the depth of
             // the layer. Share their lookup across the samples on this ray.
-            // Match CloudWeather's ice backtraces, including the annual seam.
-            float2 IceChartAt(float3 p, float footprint, out float3 wind)
+            // Suppress the sparse cirrus cull only inside a cyclone's
+            // influence. No extra wind or noise lookup on ordinary clear sky.
+            bool NearCyclone(float3 p)
             {
+                UNITY_BRANCH if (_RC_Climate.w<0.5) return false;
+                UNITY_LOOP for (int i=0; i<(int)_RW_CycloneCount; i++)
+                {
+                    float3 offset = p - _RW_Cyclones[i].xyz;
+                    if (dot(offset,offset)<0.0256) return true;
+                }
+                return false;
+            }
+
+            // Match CloudWeather's ice backtraces, including the annual seam.
+            float2 IceChartAt(float3 p, float footprint, out float3 wind, out float4 storm)
+            {
+                storm = 0;
                 wind = 0;
                 float lod = log2(max(footprint*_RC_Map.y/(2*RA_PI),1.0));
                 UNITY_BRANCH if (_RC_Climate.w < 0.5) return EarthChart(p,lod);
-                float4 storm;
                 wind = EarthFlow(p,footprint,storm);
                 float3 delta = wind * (64844.0/6371000.0);
                 float t = frac(_RW_Season.x*730);
@@ -552,8 +565,9 @@ Shader "ReAtmo/Clouds/Flat"
                 float3 p = mul((float3x3)_RC_WorldToLayer,normalize(surface+sun*farT));
                 float3 wind;
                 float bank = CirrusLayout(p,footprint);
-                UNITY_BRANCH if (bank<=0) return 1;
-                float2 chart = IceChartAt(p,footprint,wind);
+                UNITY_BRANCH if (bank<=0 && !NearCyclone(p)) return 1;
+                float4 storm;
+                float2 chart = IceChartAt(p,footprint,wind,storm);
                 float mean = 0.118+0.178*chart.y;
                 float depth = smoothstep(0.83-_RC_Shell.z,1.43-_RC_Shell.z,mean);
                 float nearWeight = 1-smoothstep(22,76,ray.surfaceT/_RC_Shell.y);
@@ -562,6 +576,11 @@ Shader "ReAtmo/Clouds/Flat"
                     float amount = IceWeather(p,footprint,chart,wind,true).x;
                     float field = saturate(amount-(1-_RC_Shell.z));
                     depth = lerp(depth,field,nearWeight*0.80);
+                }
+                if (storm.x>0 || storm.y>0)
+                {
+                    depth = max(depth*bank,storm.x)*(1-storm.y);
+                    bank = 1;
                 }
                 float opacity = 1-exp(-depth*0.55/max(0.16,mu));
                 return 1-bank*_RC_Weight*_RC_Shape.w*opacity*_RC_Shell.w*smoothstep(0.02,0.2,mu);
@@ -597,13 +616,14 @@ Shader "ReAtmo/Clouds/Flat"
                     float cone = lerp(footprint,tNear*_RA_March.z/rc,mix3D);
                     float bank = CirrusLayout(direction,cone);
                     // Empty regions still receive shadows from up-sun banks.
-                    UNITY_BRANCH if (bank<=0)
+                    UNITY_BRANCH if (bank<=0 && !NearCyclone(direction))
                     {
                         if (shadow>=0.999) discard;
                         return float4(0,0,0,_RA_Flags.z>0.5 ? pow(shadow,1.0/2.2) : shadow);
                     }
                     float3 wind;
-                    float2 chart = IceChartAt(direction,cone,wind);
+                    float4 storm;
+                    float2 chart = IceChartAt(direction,cone,wind,storm);
                     float eyeH = (ray.originRadius-rc)/depth;
                     float top = smoothstep(-0.5,0.5,eyeH);
                     float limb = lerp(1.0,lerp(0.23,0.98,smoothstep(0.015,0.29,cosine)),top);
@@ -647,12 +667,28 @@ Shader "ReAtmo/Clouds/Flat"
                         a = lerp(a,fog.z,weight);
                         alpha = total;
                     }
+                    alpha *= bank;
+                    UNITY_BRANCH if (storm.x>0)
+                    {
+                        // The unresolved upper column has finite thickness.
+                        // Fade with the remaining path when crossing its base.
+                        float path = saturate(full*max(0.2,cosine)/depth);
+                        float cap = SlantAlpha(storm.x,cosine)*limb*path;
+                        float weight = saturate(cap/max(0.001,alpha+cap));
+                        float facing = lerp(0.41,1.69,storm.z);
+                        float through = exp(-1.16*storm.x*_RC_Shell.w)*0.9+0.1;
+                        float core = 1-exp(-2.8*storm.x*slant);
+                        transmission = lerp(transmission,facing*lerp(through,lerp(0.54,0.92,core),top),weight);
+                        face = lerp(face,facing,weight);
+                        a = max(a*bank,storm.x);
+                        alpha = max(alpha,cap);
+                    }
+                    alpha *= 1-storm.y;
                     UNITY_BRANCH if (alpha>1e-5)
                     {
                         float through = exp(-1.16*a*_RC_Shell.w)*0.9+0.1;
                         color = IceRadiance(ray.dir,n,a,face,transmission,slant,through);
                     }
-                    alpha *= bank;
                 }
                 if (alpha<=0 && shadow>=0.999) discard;
                 float keep = (1-alpha)*(_RA_Flags.z>0.5 ? pow(shadow,1.0/2.2) : shadow);

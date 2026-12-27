@@ -1,6 +1,7 @@
 #ifndef REATMO_VOLUME_CLOUD_COMMON_INCLUDED
 #define REATMO_VOLUME_CLOUD_COMMON_INCLUDED
 #include "Noise.hlsl"
+#include "CycloneFlow.hlsl"
 
 // Values describing one volumetric cloud layer, and the lookup of its coverage map. Shared by the cloud
 // pass itself and by the atmosphere pass, which draws the layer's shadow on the ground.
@@ -900,7 +901,102 @@ float RegionalDensity(float3 p, float r, float footprint, float2 fade, bool deta
     return lerp(ResolvedDensity(p,r,footprint,fade,detailed,pixelSpan,h,weather,spacing,dir,windWarp,cells3D),mean,blend);
 }
 
-float Density(float3 p, float r, float footprint, float2 fade, bool detailed, float pixelSpan,
+// Only rays near an active eyewall need a deeper march. The ordinary cloud
+// layer retains its own physical bounds, profile and sampling density.
+float4 _RV_Storm; // count, extra headroom km, planet scale, inflow ratio
+float4 _RV_Walls[6], _RV_WallData[6];
+
+float StormRayTop(float3 origin, float3 dir)
+{
+    float reach = 0;
+    UNITY_BRANCH if (_RV_Storm.x > 0)
+    {
+        float3 o = mul((float3x3)_RV_WorldToLayer,origin);
+        float3 d = mul((float3x3)_RV_WorldToLayer,dir);
+        UNITY_LOOP for (int i=0; i<(int)_RV_Storm.x; i++)
+        {
+            float3 v = _RV_Walls[i].xyz * (6381*_RV_Storm.z) - o;
+            float3 gap = v - d * max(0,dot(v,d));
+            float rm = _RV_WallData[i].x * (6371*_RV_Storm.z);
+            reach = max(reach,1-smoothstep(3.2*rm+12*_RV_Storm.z,4.5*rm+28*_RV_Storm.z,length(gap)));
+        }
+    }
+    return _RV_Shell.y + _RV_Storm.y*reach;
+}
+
+// x additional extinction, y surviving fraction of the background deck.
+// Use angular distance to the track itself, independent of UVs, weather
+// atlas resolution, camera zoom, near parcel rotation and chart refresh.
+float2 StormColumn(float3 p, float r, float footprint)
+{
+    float2 result = float2(0,1);
+    float3 up = p/r;
+    UNITY_LOOP for (int i=0; i<(int)_RV_Storm.x; i++)
+    {
+        float4 c = _RV_Walls[i];
+        float4 data = _RV_WallData[i];
+        float3 delta = up-c.xyz;
+        float rr = dot(delta,delta);
+        if (rr > 9*data.x*data.x) continue;
+
+        float km = (r - 6371*_RV_Storm.z)/_RV_Storm.z;
+        float ring = sqrt(rr)/data.x;
+        float maturity = smoothstep(18,39,c.w);
+        float power = smoothstep(31,56,c.w);
+        float spin;
+        float track = CycloneTrack(delta,c.xyz,data,rr,_RV_Storm.w,spin);
+        // Broken updrafts rise along the inflowing rainbands. The wall
+        // opens towards the tropopause, with a continuous sloping rim and
+        // scattered overshoots above the central dense overcast.
+        float lift = 0.5+0.5*cos(3*track+0.54*sin(5*track));
+        float eruption = smoothstep(0.37,0.97,0.70*lift+0.30*cos(7*spin+data.z*9));
+        float shield = 1-smoothstep(1.08,2.96,ring);
+        float tower = 10.6+4.8*power+4.6*power*eruption;
+        float ceiling = lerp(5.2,tower,shield);
+        float height = saturate(km/ceiling);
+        float level = smoothstep(0.0,1.0,height);
+        float radiusKm = 6371*data.x;
+        float inner = 0.50 + min(0.26,9/radiusKm)*level;
+        float width = max(0.92,0.52*footprint/_RV_Storm.z)/radiusKm;
+        // A low, broken stratus floor is still visible below the clear eye.
+        float floorCover = 1-smoothstep(1.7,3.0,km);
+        float clear = 1-smoothstep(inner-width,inner+width,ring);
+        result.y = min(result.y,1-maturity*clear);
+        if (km>min(20,ceiling+2.5) || (ring<inner-width-0.10 && floorCover<=0)) continue;
+        // Resolve several overlapping banks inside each band. Use a coarse
+        // column to vary the summit, then independent rounded cells and
+        // smaller erosion on the exposed surface. All repeats are local km.
+        const float3 axis = float3(0.36,0.48,0.8);
+        float3 column = delta*6371;
+        float3 q = column + up*(km*0.85);
+        float span = footprint/_RV_Storm.z;
+        float lod = log2(max(1,span*1.4));
+        float4 cluster = tex3Dlod(_RV_DetailTex,float4(column*0.017+data.z,lod));
+        float3 warped = q + (cluster.rgb-0.46)*2.7;
+        float4 head = tex3Dlod(_RV_DetailTex,float4(reflect(warped.zxy,axis)*0.041+data.z,lod+0.4));
+        float4 tuft = tex3Dlod(_RV_DetailTex,float4(warped.yzx*0.135+data.z,log2(max(1,span*7))));
+        float ripple = tex3Dlod(_RV_ShapeTex,float4(q*0.245+data.z,log2(max(1.4,span*24)))).r;
+        float billow = (head.a-0.68)*1.30+(tuft.a-0.68)*0.69+(ripple-0.55)*0.44;
+        float relief = clamp(billow + (cluster.a-0.68)*0.55,-1,1);
+        float edge = ring-inner + (2.6*relief+0.41*(lift-0.5))/radiusKm;
+        float wall = smoothstep(-width,width*1.7,edge);
+        float summit = min(20,ceiling-0.68+2.8*(cluster.a-0.68)+2.2*billow);
+        float cap = 1-smoothstep(summit-2.6,summit,km);
+        float profile = smoothstep(0.75,2.6,km)*cap;
+        float cells = smoothstep(-0.57,0.49,relief+0.17*lift);
+        // Patchy marine cloud below the inversion, with open water visible
+        // between the banks. Do not extend background cumulus into the eye.
+        float floorTop = 2.0+1.20*relief+1.55*(cluster.g-0.46);
+        float patches = smoothstep(0.04,0.54,relief+1.16*(cluster.r-0.46));
+        float skirt = floorCover*clear*patches*(1-smoothstep(floorTop-0.45,floorTop,km))
+            *smoothstep(1.28,1.60,km)*0.48;
+        float core = wall*shield*profile*(0.18+0.68*cells);
+        result.x = max(result.x,maturity*max(skirt,core));
+    }
+    return result;
+}
+
+float DeckDensity(float3 p, float r, float footprint, float2 fade, bool detailed, float pixelSpan,
               float spacing, float3 dir)
 {
     float h = (r - _RV_Shell.x) / (_RV_Shell.y - _RV_Shell.x);
@@ -920,6 +1016,18 @@ float Density(float3 p, float r, float footprint, float2 fade, bool detailed, fl
         if (liquid>=1) return local;
     }
     return lerp(RegionalDensity(p,r,footprint,fade,detailed,pixelSpan,spacing,dir,h,projectedKm),local,liquid);
+}
+
+float Density(float3 p, float r, float footprint, float2 fade, bool detailed, float pixelSpan,
+              float spacing, float3 dir)
+{
+    float base = DeckDensity(p,r,footprint,fade,detailed,pixelSpan,spacing,dir);
+    UNITY_BRANCH if (_RV_Storm.x > 0)
+    {
+        float2 wall = StormColumn(p,r,pixelSpan>0 ? pixelSpan : footprint);
+        return max(base*wall.y,wall.x);
+    }
+    return base;
 }
 
 // A broad solar interval needs column extinction, not fine visible-edge
@@ -949,7 +1057,7 @@ float RegionalSolarDensity(float3 p, float r, float footprint, float h)
     return profile * cover * smoothstep(0.35, 0.72, broad + (cover - 0.46) * 0.4);
 }
 
-float BroadSolarDensity(float3 p, float r, float footprint)
+float DeckSolarDensity(float3 p, float r, float footprint)
 {
     float h = (r - _RV_Shell.x) / (_RV_Shell.y - _RV_Shell.x);
     if (h <= 0.0 || h >= 1.0) return 0.0;
@@ -964,6 +1072,17 @@ float BroadSolarDensity(float3 p, float r, float footprint)
         if (liquid>=1) return local;
     }
     return lerp(RegionalSolarDensity(p,r,footprint,h),local,liquid);
+}
+
+float BroadSolarDensity(float3 p, float r, float footprint)
+{
+    float base = DeckSolarDensity(p,r,footprint);
+    UNITY_BRANCH if (_RV_Storm.x > 0)
+    {
+        float2 wall = StormColumn(p,r,footprint);
+        return max(base*wall.y,wall.x);
+    }
+    return base;
 }
 
 float Density(float3 p, float r, float footprint, float2 fade, bool detailed, float pixelSpan)
@@ -1012,7 +1131,7 @@ float VolumeGroundShadow(PlanetRay ray, out float beam)
     float3 surface = ray.origin + ray.dir * ray.surfaceT;
     float radius = length(surface);
     float muSun = dot(surface, _RA_SunDir.xyz) / radius;
-    if (radius >= _RV_Shell.y || muSun <= 0.02) return 1.0;
+    if (radius >= _RV_Shell.y + _RV_Storm.y || muSun <= 0.02) return 1.0;
 
     float directStrength=_RV_Weight*saturate(_RV_Light.w*4.0)*smoothstep(0.02,0.2,muSun);
     float strength=_RV_Weight*_RV_Light.w*smoothstep(0.02,0.2,muSun) *
@@ -1030,7 +1149,9 @@ float VolumeGroundShadow(PlanetRay ray, out float beam)
         }
     }
     float entry, exit;
-    RaySphere(surface, _RA_SunDir.xyz, _RV_Shell.y, entry, exit);
+    float rayTop = StormRayTop(surface,_RA_SunDir.xyz);
+    if (radius >= rayTop) return 1.0;
+    RaySphere(surface, _RA_SunDir.xyz, rayTop, entry, exit);
     float start = 0.0;
     if (radius < _RV_Shell.x)
         RaySphere(surface, _RA_SunDir.xyz, _RV_Shell.x, entry, start);

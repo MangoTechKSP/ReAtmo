@@ -9,6 +9,7 @@ using ReAtmo.Diagnostics;
 #endif
 using ReAtmo.Importers;
 using ReAtmo.Rendering;
+using ReAtmo.RenderCore;
 using ReAtmo.Settings;
 using UnityEngine;
 
@@ -244,6 +245,69 @@ namespace ReAtmo.UI
 
         // ------------------------------------------------------------------ overview
 
+        private FlatCloudLayer stormLayer;
+        private double stormMinute = double.NaN;
+        private string stormReport, stormLanguage;
+
+        // Use the same chart clock and body frame as the cloud renderer. Do
+        // not allocate a new planet, change the camera or warp the player's UT.
+        private void DrawStorms()
+        {
+            if (!ReAtmoLoader.MasterEnabled.Value || HighLogic.LoadedScene == GameScenes.MAINMENU) return;
+            foreach (var planet in PlanetAssetCache.All)
+            {
+                if (planet.Body != "Earth") continue;
+                foreach (var volume in planet.VolumeLayers)
+                {
+                    var layer = volume.Flat;
+                    if (layer == null || !layer.AnnualWeather || layer.Cirrus) continue;
+                    double ut = Planetarium.GetUniversalTime();
+                    double minute = System.Math.Floor(ut / 60);
+                    string language = KSP.Localization.Localizer.CurrentLanguage;
+                    if (stormLayer != layer || stormMinute != minute || stormLanguage != language)
+                    {
+                        stormReport = StormReport(layer, ut);
+                        stormMinute = minute;
+                        stormLayer = layer;
+                        stormLanguage = language;
+                    }
+                    GUILayout.Label(Loc.T("ov_storms"), headerStyle);
+                    GUILayout.Label(stormReport, dimStyle);
+                    GUILayout.Space(8f);
+                    return;
+                }
+            }
+            stormLayer = null;
+        }
+
+        private static string StormReport(FlatCloudLayer layer, double ut)
+        {
+            string Position(Vector4 c)
+            {
+                float lat = Mathf.Asin(Mathf.Clamp(c.y, -1f, 1f)) * Mathf.Rad2Deg;
+                float lon = Mathf.Atan2(c.z, c.x) * Mathf.Rad2Deg;
+                return Mathf.Abs(lat).ToString("0.0") + (lat < 0 ? "°S  " : "°N  ") +
+                       Mathf.Abs(lon).ToString("0.0") + (lon < 0 ? "°W" : "°E");
+            }
+            double forecast = layer.ForecastTime(ut);
+            var text = new System.Text.StringBuilder();
+            int count = EarthWeather.CycloneCount(forecast);
+            int pacific = EarthWeather.PacificCount(forecast);
+            for (int i = 0; i < count; i++)
+            {
+                var c = EarthWeather.Cyclone(forecast, i, out _);
+                if (c.w < 17) continue;
+                string label = i < pacific && c.w >= 33 ? "ov_typhoon" : "ov_cyclone";
+                text.Append(Loc.T(label)).Append("  ").Append(Position(c)).Append("  ·  ")
+                    .Append(Mathf.RoundToInt(c.w)).AppendLine(" m/s");
+            }
+            if (text.Length == 0) text.AppendLine(Loc.T("ov_quiet"));
+            double wait = EarthWeather.NextTyphoon(forecast, out Vector4 next);
+            if (layer.NativeAtlas) wait *= layer.YearSeconds / EarthWeather.Year;
+            text.Append(Loc.T("ov_next_typhoon", (wait / 3600).ToString("0.0"), Position(next)));
+            return text.ToString();
+        }
+
         private void DrawOverview()
         {
             ReAtmoLoader.MasterEnabled.Value = GUILayout.Toggle(ReAtmoLoader.MasterEnabled.Value, " " + Loc.T("ov_enabled"));
@@ -260,6 +324,7 @@ namespace ReAtmo.UI
             GUILayout.Label(Loc.T("ov_preset_hint"), dimStyle);
             GUILayout.Space(8f);
 
+            DrawStorms();
             DrawHotkeys();
             GUILayout.Space(8f);
 

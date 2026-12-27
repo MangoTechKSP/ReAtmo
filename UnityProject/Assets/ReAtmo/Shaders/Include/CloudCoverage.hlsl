@@ -1,6 +1,7 @@
 #ifndef REATMO_CLOUD_COVERAGE_INCLUDED
 #define REATMO_CLOUD_COVERAGE_INCLUDED
 #include "CirrusLayout.hlsl"
+#include "CycloneFlow.hlsl"
 
 // Where a cloud layer has cloud: the large-scale field shared by the 2D layers (evaluated per pixel) and the
 // volumetric layers (baked into a map). Requires AtmosphereCommon.hlsl and Noise.hlsl.
@@ -23,6 +24,7 @@ float4 _RW_Season; // year fraction, northern summer, forecast blend, wind enabl
 // A.w is the interpolation phase and B.w is seconds per metre of radius.
 float4 _RW_AirA, _RW_AirB;
 float _RW_CycloneCount;
+float4 _RW_Flow; // low-level inflow, upper outflow ratio and tangential decay
 float4 _RW_Cyclones[6], _RW_CycloneData[6];
 
 float2 GlobeAngles(float3 p)
@@ -38,7 +40,7 @@ float3 EarthFlow(float3 p, float footprint, out float4 cyclone)
     float2 en = lerp(pair.xy, pair.zw, _RW_Season.z);
     float3 east = float3(-p.z, 0, p.x) * rsqrt(max(1e-8, dot(p.xz, p.xz)));
     float3 velocity = east * en.x + cross(east, p) * en.y;
-    cyclone = 0; // bands, eye, convective eyewall, displaced background
+    cyclone = 0; // liquid bands or ice shield, eye, development, reach
     UNITY_LOOP for (int i = 0; i < (int)_RW_CycloneCount; i++)
     {
         float4 c = _RW_Cyclones[i];
@@ -52,27 +54,54 @@ float3 EarthFlow(float3 p, float footprint, out float4 cyclone)
         // half-day step through the eyewall would pull distant fronts into
         // radial streaks. Keep the tangent displacement within one turn.
         float rate = 2 * data.x * c.w * fade / (rr + data.x * data.x);
-        velocity += (cross(p, c.xyz) * data.w + 0.2 * inward) * (rate / (1 + rate / 540));
-        float3 axis = normalize(float3(-c.z, 0, c.x));
-        float angle = atan2(dot(delta, cross(axis, c.xyz)), dot(delta, axis));
-        float radius = sqrt(rr) / data.x;
-        float spin = data.w * (angle - data.z * 6.28318) - 12 * data.y;
+        float pitch = _RC_Climate.y > 0.5 ? _RW_Flow.y : _RW_Flow.x;
+        if (_RC_Climate.y > 0.5) rate *= _RW_Flow.z;
+        velocity += (cross(p, c.xyz) * data.w + pitch * inward) * (rate / (1 + rate / 540));
+        // Keep the eye tied to the radius of maximum wind. Outer rainbands
+        // scale independently so a compact, intense eye can feed a wide storm.
+        // Chord distances are in full-size Earth km, including on resized RSS.
+        float km = sqrt(rr) * 6371;
+        float spin;
+        float arc = CycloneTrack(delta,c.xyz,data,rr,pitch,spin);
         float ragged = PerlinFbm(p * 174 + data.z * 31, footprint * 174, 4);
         float lobes = Perlin3(p * 82 + data.z * 17);
-        float radiusWarp = max(0, radius * (1 + 0.086 * sin(3 * spin) + 0.095 * lobes) + ragged * 0.63);
-        float arc = spin + 3.67 * log(1 + radiusWarp) + ragged * 0.96;
-        float asymmetry = 0.57 * sin(spin + data.z * 5.4) + 0.40 * lobes;
-        float arms = smoothstep(-0.88, 1.1, cos(2 * arc + 0.53 * sin(3 * arc + radius)) + asymmetry);
-        float strength = saturate(c.w / 42) * fade;
-        float eye = (1 - smoothstep(0.14, 0.66, radiusWarp)) * smoothstep(21, 42, c.w);
-        float wall = 1 - smoothstep(0.88, 2.45, radiusWarp);
-        float reach = 1 - smoothstep(2.1, 12.5, radiusWarp);
-        float core = wall * (0.92 + 0.11 * ragged);
-        float rainbands = arms * reach * (0.52 + 0.54 * ragged + 0.16 * lobes);
-        float canopy = reach * (1-smoothstep(3.1,7.1,radiusWarp))
-            * lerp(0.12,0.45,smoothstep(-0.29,0.31,asymmetry+lobes));
-        float bands = 1 - (1-saturate(core))*(1-saturate(rainbands))*(1-canopy);
-        cyclone = max(cyclone, float4(bands * strength, eye, wall * strength, reach * strength));
+        float size = (0.89 + 0.25 * data.z) * lerp(0.58, 1.0, smoothstep(9, 44, c.w));
+        float radius = km / size;
+        float ring = km / (6371 * data.x);
+        float maturity = smoothstep(18, 42, c.w);
+        float strength = smoothstep(1, 36, c.w) * fade;
+        float eye = (1 - smoothstep(0.54, 0.70, ring)) * maturity;
+        float wall = smoothstep(0.52,0.72,ring) * (1-smoothstep(1.13,2.35,ring));
+        // Broken feeder bands spiral into a broader central overcast.
+        // Displace only the outer envelope, never the centre of the eye.
+        // Weather noise modulates the mass, never the pitch or eye radius.
+        float bias = sin(spin + data.z*5.4);
+        float warped = radius*(1 + 0.13*bias + 0.22*lobes + 0.19*ragged);
+        float reach = 1 - smoothstep(395, 940, warped);
+        float crest = cos(2*arc + 0.38*sin(3*arc+data.z*6.28));
+        float secondary = cos(5*arc + data.z*4.71);
+        float feeder = smoothstep(0.38,1.03,secondary + 0.28*bias + 0.39*lobes);
+        float arms = smoothstep(-0.69, 1.08, crest + 0.56*bias + 0.91*ragged + 0.37*lobes);
+        arms = max(arms, feeder * (0.46 + 0.25*sin(arc + data.z*13)));
+        float rain = arms * reach * saturate(0.89 + 0.39*ragged + 0.21*lobes);
+        float canopy = (1-smoothstep(125, 305, warped)) * saturate(0.96 + 0.13*ragged);
+        float bands = 1 - (1-rain)*(1-canopy)*(1-wall);
+        float depth = max(wall, max(canopy*0.92, rain*0.86));
+        // Outflow spreads ice beyond the individual convective cores.
+        // Reuse the same flow evaluation for the upper deck and its shadow.
+        if (_RC_Climate.y > 0.5)
+        {
+            // The liquid volume owns the towering core. Keep the lower
+            // cirrus shell out of its sight line, even in the map proxy.
+            eye = max(eye,maturity*(1-smoothstep(1.38,2.20,ring)));
+            float spread = 1-smoothstep(90, 556, warped + 57*crest - 84*lobes);
+            float plume = smoothstep(-0.82,1.1,cos(2*arc-0.94) + 0.69*bias + 0.51*ragged);
+            float outflow = reach*(0.18 + 0.58*plume + 0.14*feeder);
+            bands = saturate(max(wall, spread + (1-spread)*max(rain*0.77,outflow))
+                * (0.94 + 0.23*ragged + 0.07*lobes));
+            depth = saturate(0.56 + 0.13*ragged + 0.09*lobes + 0.064*secondary + 0.06*wall);
+        }
+        cyclone = max(cyclone, float4(bands*strength, eye, depth*strength, reach*strength));
     }
     if (_RC_EarthLayerHeight > 3)
     {
@@ -343,9 +372,15 @@ float2 CloudWeather(float3 p, float footprint, bool resolveIce = false)
     if (iceChart)
     {
         float region = CirrusLayout(p,footprint);
-        UNITY_BRANCH if (region<=0) return float2(0,0.5);
-        float2 cloud = IceWeather(p,footprint,atlas,wind,resolveIce);
-        cloud.x = lerp(1-_RC_Shell.z,cloud.x,region);
+        UNITY_BRANCH if (region<=0 && cyclone.x<=0) return float2(0,0.5);
+        float2 cloud = float2(1-_RC_Shell.z,0.5);
+        UNITY_BRANCH if (region>0)
+        {
+            cloud = IceWeather(p,footprint,atlas,wind,resolveIce);
+            cloud.x = lerp(1-_RC_Shell.z,cloud.x,region);
+        }
+        cloud.x = max(cloud.x,1-_RC_Shell.z+cyclone.x) * (1 - cyclone.y);
+        cloud.y = lerp(cloud.y,cyclone.z,saturate(cyclone.x*2));
         return cloud;
     }
     if (!annual) return saturate(float2(atlas.x + (weather.x-0.5)*0.36,
@@ -377,9 +412,9 @@ float2 CloudWeather(float3 p, float footprint, bool resolveIce = false)
     weather += float2(0.11, 0.18) * moisture;
     // Bands replace part of the existing cloud, rather than stacking two
     // opaque decks over a fully saturated photograph.
-    weather.x *= 1 - cyclone.w * lerp(0.38, 0.54, _RC_Climate.y);
-    weather.x = lerp(weather.x, lerp(0.95, 0.79, _RC_Climate.y), saturate(cyclone.x)) * (1 - cyclone.y);
-    weather.y = max(weather.y, max(cyclone.x * 0.62, cyclone.z * 0.83));
+    weather.x *= 1 - cyclone.w * lerp(0.37, 0.54, _RC_Climate.y);
+    weather.x = lerp(weather.x, lerp(1.0, 0.79, _RC_Climate.y), saturate(cyclone.x)) * (1 - cyclone.y);
+    weather.y = max(weather.y, max(cyclone.x * 0.72, cyclone.z)) * (1 - cyclone.y);
     return saturate(weather);
 }
 
