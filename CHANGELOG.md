@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.5.8
+
+- Give mature tropical cyclones a round eye with low cloud fragments and a thick eyewall that opens outward with height. Towers reach 10–20 km on full-size Earth, with the highest tops confined to strong updrafts.
+- Extend the cloud shield and align spiral rainbands with the cyclone wind field. Upper ice follows the outward flow. Both hemispheres use the same track geometry as the wind model.
+- Schedule 20 northwest Pacific typhoons per Earth orbit and increase tropical systems in other basins from 63 to 77. The Overview now lists active centres, winds and the next typhoon peak in all ten UI languages.
+- Reduce lightning in local rain and distant cloud decks. Separate land, marine and mature cyclone flash rates and add quiet intervals to distant cells.
+
 ## 1.5.7
 
 - Reduce fine stripes along distant low cloud edges on Earth and Kerbin, especially when flying level and panning across the horizon. Nearby rays now share a consistent sampling pattern.

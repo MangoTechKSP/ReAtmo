@@ -59,7 +59,14 @@ float LightningPulse(float3 n, float footprint)
     float phase = _RL_Cells.y + float(h & 65535u) * (12.0 / 65536.0);
     uint tick = (uint)_RL_Cells.z;
     if (phase >= 12) { phase -= 12; tick++; }
-    uint bits = StormBits(h + (tick & 65535u) * 131071u);
+    // Electrical activity persists for several minutes, with long quiet
+    // spells. In an active cell each 12 s slot has a 16% chance of a
+    // discharge (0.8/min). Use independent bits for timing and position.
+    tick &= 65535u;
+    uint window = ((tick + (h >> 26)) & 65535u) >> 6;
+    if (StormBits(h ^ (window * 65537u)) >= 0x50000000u) return nearby;
+    if (StormBits(h ^ (tick * 747796405u) ^ 0x9e3779b9u) >= 0x28f5c28fu) return nearby;
+    uint bits = StormBits(h + tick * 131071u);
     phase -= float((bits >> 25) & 127u) * (6.0/127.0);
     if (phase < 0 || phase >= 0.61) return nearby;
     float2 centre = 0.32 + float2(bits & 255u,(bits >> 8) & 255u) * (0.36 / 255.0);
@@ -78,8 +85,8 @@ float LightningPulse(float3 n, float footprint)
 
 float3 LightningRadiance(float pulse, float2 weather, float cosine)
 {
-    float convection = _RL_Cells.w > 0.5 ? smoothstep(0.36,0.79,weather.y) : 1;
-    float deep = smoothstep(0.34,0.76,weather.x) * convection;
+    float convection = _RL_Cells.w > 0.5 ? smoothstep(0.54,0.84,weather.y) : 1;
+    float deep = smoothstep(0.49,0.81,weather.x) * convection;
     float contrast = 1 - 0.82*smoothstep(-0.09,0.20,cosine);
     return float3(0.63,0.76,1.0) * (pulse*deep*contrast*1.75);
 }

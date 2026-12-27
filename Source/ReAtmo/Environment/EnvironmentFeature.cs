@@ -417,7 +417,8 @@ namespace ReAtmo
             return new Vector4(Vector3.Dot(east,shift),Vector3.Dot(Vector3.Cross(up,east),shift),width,strength);
         }
 
-        void LocalWeather(PlanetView view, Vector3 up,Vector4 column,float altitude,float clock)
+        void LocalWeather(PlanetView view, Vector3 up,Vector4 column,float altitude,float clock,
+            bool ocean, FlatCloudLayer layer)
         {
             float snow=view.FreezeFraction;
             float ceiling=view.PrecipitationCeilingKm;
@@ -445,7 +446,9 @@ namespace ReAtmo
                         strikePosition=candidate.normalized*view.RadiusKm;
                     }
                 }
-                if(!HasStrike(cycle,strikeStrength)) strikeStrength=0;
+                bool eyewall = strikeStrength > 0.55f && layer.AnnualWeather &&
+                    EarthWeather.InCycloneCore(layer.ForecastTime(view.Time),strikePosition.normalized);
+                if(!HasStrike(cycle,strikeStrength,ocean,eyewall)) strikeStrength=0;
             }
             Vector3 target=view.WorldToBody.transpose.MultiplyVector(strikePosition)-view.CameraPosKm;
             Vector2 plane=new Vector2(Vector3.Dot(target,east),Vector3.Dot(target,north));
@@ -462,10 +465,13 @@ namespace ReAtmo
             if(sound.Value) audio.Tick(view.Weather.x,cycle,age,range,strikeStrength,view.Time);
         }
 
-        internal static bool HasStrike(double slot, float liquid)
+        internal static bool HasStrike(double slot, float liquid, bool ocean, bool eyewall)
         {
-            float core=Mathf.InverseLerp(0.45f,1,liquid);
-            return core>0 && StrikeDraw(slot,2)<0.10f+0.90f*core*core;
+            // Calibrate per local active cell, not per rain sample. There are
+            // ten independent opportunities a minute, including quiet slots.
+            float core=Mathf.InverseLerp(0.55f,1,liquid);
+            float perMinute=eyewall ? 0.16f : ocean ? 0.8f : 2.2f;
+            return core>0 && StrikeDraw(slot,2)<0.1f*perMinute*core*core;
         }
 
         static float StrikeDraw(double slot, int draw)
@@ -1017,7 +1023,7 @@ namespace ReAtmo
                 pv.Moisture=air.magnitude;
                 if(craft!=null)
                     pv.SnowExclusion=new Vector4(offset.x,offset.y,offset.z,Mathf.Max(0.001f,craft.vesselSize.magnitude*0.00048f));
-                LocalWeather(pv,up,column,alt,clock);
+                LocalWeather(pv,up,column,alt,clock,oceanSurface,a.VolumeLayers[0].Flat);
             }
             if(craft!=null)
             {

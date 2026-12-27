@@ -489,6 +489,43 @@ namespace ReAtmo.RenderCore
             }
         }
 
+        // Store only the storms whose towers can clear the observer's horizon.
+        // Reuse these buffers, just as the annual chart reuses its track data.
+        static readonly Vector4[] walls = new Vector4[EarthWeather.MaxCyclones];
+        static readonly Vector4[] wallData = new Vector4[EarthWeather.MaxCyclones];
+
+        private static float BindWalls(MaterialPropertyBlock block, PlanetView pv, FlatCloudLayer flat,
+            Matrix4x4 frame, float top)
+        {
+            int active = 0;
+            float scale = pv.RadiusKm / 6371f;
+            if (flat.NativeAtlas && flat.AnnualWeather && !flat.Cirrus)
+            {
+                double time = flat.ForecastTime(pv.Time);
+                Vector3 camera = frame.MultiplyVector(pv.CameraPosKm);
+                float horizon = Mathf.Acos(pv.RadiusKm / Mathf.Max(pv.RadiusKm,camera.magnitude));
+                // 20 km tower horizon, outer rainbands and a margin for sunlight.
+                float limit = Mathf.Cos(horizon + .16f);
+                Vector3 up = camera.normalized;
+                int n = EarthWeather.CycloneCount(time);
+                for (int i = 0; i < n; i++)
+                {
+                    Vector4 c = EarthWeather.Cyclone(time, i, out Vector4 data);
+                    if (c.w <= 18 || Vector3.Dot(up,(Vector3)c) < limit) continue;
+                    walls[active] = c;
+                    wallData[active++] = data;
+                }
+            }
+            float extension = active == 0 ? 0 : Mathf.Max(0, pv.RadiusKm + 20.3f*scale - top);
+            block.SetVector("_RV_Storm", new Vector4(active, extension, scale, EarthWeather.Inflow));
+            if (active != 0)
+            {
+                block.SetVectorArray("_RV_Walls", walls);
+                block.SetVectorArray("_RV_WallData", wallData);
+            }
+            return top + extension;
+        }
+
         // The wake lives in the camera frame. All visible decks share it.
         private static void BindWake(MaterialPropertyBlock block, PlanetView pv)
         {
@@ -546,6 +583,8 @@ namespace ReAtmo.RenderCore
                 }
             }
             FlatCloudLayer flat = layer.Flat;
+            Matrix4x4 frame = PlanetPasses.LayerMatrix(pv,flat);
+            float stormTop = BindWalls(block, pv, flat, frame, top);
 
             // The fine noise drifts slowly through the pattern so individual clouds keep changing shape.
             // Closed path keeps oblique and non-integer noise scales continuous through the wrap.
@@ -591,7 +630,7 @@ namespace ReAtmo.RenderCore
             // the same vertical sampling density. Keep grazing rays continuous.
             int steps = flat.Cirrus ? Mathf.Min(vs.Steps, 24) : vs.Steps;
             int lights = flat.Cirrus ? 1 : vs.LightSteps;
-            block.SetVector(ShaderIds.VolMarch, new Vector4(steps, lights, vs.Detail ? 1f : 0f, march ? MaxDistance(pv, top) : 0f));
+            block.SetVector(ShaderIds.VolMarch, new Vector4(steps, lights, vs.Detail ? 1f : 0f, march ? MaxDistance(pv, stormTop) : 0f));
             float stepM = vs.StepLength >= 0.5f ? vs.StepLength : 12f;
             if (flat.Cirrus) stepM *= 1.6f;
             block.SetVector("_RV_Step", new Vector4(stepM * 0.001f, 2.8f, vs.GroundTaps, vs.ShadowWork > 0 ? vs.ShadowWork : 1f));
@@ -599,7 +638,6 @@ namespace ReAtmo.RenderCore
             block.SetVector(ShaderIds.VolOffset, new Vector4(drift, drift * 0.37f + cross * 0.8f, drift * 0.21f - cross * 0.62f, ClearanceCeiling(pv, layer)));
             block.SetFloat("_RV_Weight", pv.VolumeWeight);
             block.SetVector(ShaderIds.VolCovSize, new Vector4(layer.Coverage.width, 4f, layer.Wisps, layer.Waves));
-            Matrix4x4 frame=PlanetPasses.LayerMatrix(pv,flat);
             block.SetMatrix(ShaderIds.VolWorldToLayer, frame);
             block.SetTexture(ShaderIds.VolCoverageMap, layer.Coverage);
             block.SetTexture(ShaderIds.VolShapeTex, CloudNoise.Shape);

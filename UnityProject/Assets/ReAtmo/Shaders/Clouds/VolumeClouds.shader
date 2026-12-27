@@ -241,7 +241,7 @@ Shader "ReAtmo/Clouds/Volume"
                 if (BehindBody(ray.worldDir)) discard;
 
                 // Neither rejection needs depth. A front half ending at the eye has zero span.
-                float rb = _RV_Shell.x, rt = _RV_Shell.y;
+                float rb = _RV_Shell.x, rt = StormRayTop(ray.origin,ray.dir);
                 float t0, t1;
                 if (!RaySphere(ray.origin, ray.dir, rt, t0, t1) || t1 <= 0.0) discard;
                 float closest = -dot(ray.origin, ray.dir);
@@ -415,6 +415,10 @@ Shader "ReAtmo/Clouds/Volume"
                 // Independent offsets at each step leave gaps and overlaps
                 // exactly where a lit crown first becomes opaque.
                 float nearTop = _RV_NativeDeck*(1-orbit)*smoothstep(0.05,0.40,-dot(dirL,originL)/ray.originRadius);
+                // Within a tower the first opaque boundary can be vertical.
+                // Refine it even on a level or ascending view ray.
+                float nearWall = saturate((rt-_RV_Shell.y)/max(_RV_Storm.y,0.001))*(1-orbit);
+                nearTop = max(nearTop,nearWall);
                 jitterAmount=lerp(jitterAmount,1.0,nearTop);
 
                 float rayleighMax = max(max(_RA_Rayleigh.r, _RA_Rayleigh.g), max(_RA_Rayleigh.b, 1e-9));
@@ -506,7 +510,9 @@ Shader "ReAtmo/Clouds/Volume"
                 reachKm = lerp(reachKm,max(0,sharedReach-startA),lockWeight);
                 float offset = 0.94+0.26*startA;
                 float ratio = exp2(log2(1+reachKm/offset)/max(1,stepBudget-2))-1;
-                jitterAmount *= 1-0.58*geometric*(1-saturate(_RV_Temporal.x));
+                jitterAmount *= 1-0.58*geometric*(1-saturate(_RV_Temporal.x))*(1-nearWall);
+                // Limit phase noise on long steps when no history can average it.
+                jitterAmount *= 1-0.39*nearWall*(1-saturate(_RV_Temporal.x));
                 bool second = false;
                 float fineStep = 0;
                 int substeps = 0;
@@ -635,6 +641,9 @@ Shader "ReAtmo/Clouds/Volume"
                         float back = prevDensity<=0 && through>0.999 && !second ? dt*(1.0-samplePhase) : 0;
                         cursor=max(startA,lo-back);
                         fineStep=dt*lerp(0.86,0.32,smoothstep(0.01,0.62,nearTop));
+                        // Avoid a coarse staircase when crossing the rim at
+                        // 20-60 km. Reallocate from the same sample budget.
+                        fineStep=lerp(fineStep,min(fineStep,0.22*_RV_Storm.z),nearWall);
                         substeps=12;
                         edgeBudget--;
                         continue;
@@ -809,6 +818,11 @@ Shader "ReAtmo/Clouds/Volume"
                         // Neighbouring droplets return a neutral component
                         // to the lee even when the nearest direct beam is cut.
                         source += sun * (0.008*daylight*shade*(0.28+0.72*h));
+                        // Inside a sunlit eyewall the first few hundred metres
+                        // are filled with multiply scattered, almost white light.
+                        float mist = nearWall*(1-smoothstep(0.25,3.8,t/_RV_Storm.z))*
+                            smoothstep(0.16,0.60,density);
+                        source += sun*(0.038*mist*daylight*occlusion);
                         float white = dot(source,float3(0.2126,0.7152,0.0722));
                         float headroom = rcp(1+white*2.2);
                         source += litFace * ((1.01+0.14*closeDeck)*headroom*source*(0.70+0.30*rim)
@@ -988,7 +1002,7 @@ Shader "ReAtmo/Clouds/Volume"
                 float3 p = _RA_CamPos.xyz + SolarSpan() * ((i.uv.x - 0.5) * right + (i.uv.y - 0.5) * up);
                 float a, entry, exit;
                 if (!RaySphere(p, _RA_SunDir.xyz, _RV_Shell.x, a, entry)) return 1.0;
-                if (!RaySphere(p, _RA_SunDir.xyz, _RV_Shell.y, a, exit)) return 1.0;
+                if (!RaySphere(p, _RA_SunDir.xyz, StormRayTop(p,_RA_SunDir.xyz), a, exit)) return 1.0;
                 float3 start = mul((float3x3)_RV_WorldToLayer, p + entry * _RA_SunDir.xyz);
                 float3 sun = mul((float3x3)_RV_WorldToLayer, _RA_SunDir.xyz);
                 float fullTaps = clamp(ceil((exit - entry) * _RV_Noise.x * 32.0), 16.0, 40.0);
@@ -1039,7 +1053,7 @@ Shader "ReAtmo/Clouds/Volume"
                 float3 dir = normalize(sd + (right * j.x + up * j.y) * _RS_Dir.w);
                 if (_RS_RangeKm <= 0 && BehindBody(dir)) return 0.0;
 
-                float rb = _RV_Shell.x, rt = _RV_Shell.y;
+                float rb = _RV_Shell.x, rt = StormRayTop(o,dir);
                 float t0, t1, b0, b1;
                 if (!RaySphere(o, dir, rt, t0, t1) || t1 <= 0.0) return 1.0;
                 float startA = max(t0, 0.0), endA = t1;

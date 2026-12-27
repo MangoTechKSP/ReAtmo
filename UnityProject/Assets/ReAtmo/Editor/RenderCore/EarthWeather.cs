@@ -13,6 +13,9 @@ namespace ReAtmo.RenderCore
         public const double Year = Days * 86400.0;
         const int Width = 128, Height = 64, Intervals = 1460;
         public const int MaxCyclones = 6;
+        // Inward velocity relative to the tangential circulation at cloud inflow.
+        internal const float Inflow = 0.23f;
+        const float Outflow = 0.27f;
 
         // One bilinear lookup gives two successive ~6 h forecasts. Keep the same
         // texels on CPU for flight physics; no readback or GPU needed to sample.
@@ -23,7 +26,7 @@ namespace ReAtmo.RenderCore
         static readonly Vector4[] centers = new Vector4[MaxCyclones];
         static readonly Vector4[] details = new Vector4[MaxCyclones];
         static double stormTime = double.NaN;
-        static int count;
+        static int count, pacificCount;
 
         static double Phase(double time)
         {
@@ -129,19 +132,19 @@ namespace ReAtmo.RenderCore
         static readonly Basin[] basins =
         {
             // Northwest Pacific, eastern Pacific, Atlantic.
-            new Basin(148, 13, 10, 38, 22, 26, 22, 63, 101, 129, 148, 161, 176, 184, 195,
-                202, 212, 219, 225, 234, 242, 249, 255, 263, 270, 278, 287, 298, 311, 325, 346),
-            new Basin(-107, 9, 11, 31, 12, 10, 144, 162, 173, 191, 201, 210, 221, 230, 244,
-                253, 266, 281, 295, 309),
-            new Basin(-44, 19, 11, 48, 21, 29, 166, 193, 215, 229, 238, 246, 252, 259,
-                266, 274, 284, 299, 312),
+            new Basin(148, 13, 10, 38, 22, 26, 12, 22, 101, 129, 148, 176, 184, 195, 202, 212,
+                225, 234, 242, 249, 263, 270, 278, 287, 311, 325),
+            new Basin(-107, 9, 11, 31, 12, 10, 144, 152, 162, 173, 182, 191, 201, 210, 221, 230,
+                239, 244, 253, 266, 281, 295, 309),
+            new Basin(-44, 19, 11, 48, 21, 29, 166, 179, 193, 205, 215, 229, 238, 246, 252, 259,
+                266, 274, 284, 299, 312, 324),
             // North Indian Ocean: pre- and post-monsoon seasons.
-            new Basin(91, 3, 8, 10, 15, 8, 112, 139, 291, 310, 334),
-            new Basin(69, 3, 10, 14, 13, 5, 152, 301),
+            new Basin(91, 3, 8, 10, 15, 8, 112, 129, 139, 291, 310, 334),
+            new Basin(69, 3, 10, 14, 13, 5, 69, 152, 301),
             // Southwest Indian, Australian, South Pacific (crosses the dateline).
-            new Basin(79, 14, -10, 34, 18, 16, 0, 13, 29, 42, 56, 67, 82, 102, 327, 348),
-            new Basin(124, 9, -11, 23, 13, 9, 8, 19, 34, 49, 63, 77, 96, 320, 340, 357),
-            new Basin(177, 13, -12, 16, 17, 32, 4, 24, 39, 54, 72, 89, 317, 344, 359)
+            new Basin(79, 14, -10, 34, 18, 16, 0, 13, 29, 42, 56, 67, 82, 92, 102, 316, 327, 348),
+            new Basin(124, 9, -11, 23, 13, 9, 8, 19, 34, 49, 63, 77, 89, 96, 320, 340, 350, 357),
+            new Basin(177, 13, -12, 16, 17, 32, 4, 24, 39, 54, 72, 89, 110, 317, 333, 344, 359)
         };
 
         static float Random01(ref uint state)
@@ -224,7 +227,7 @@ namespace ReAtmo.RenderCore
 
         static void UpdateCyclones(double day)
         {
-            count = 0;
+            count = pacificCount = 0;
             Storm[] storms = StormCalendar.Storms;
             ushort[] entries = StormCalendar.Entries;
             int first = 0, end = 0;
@@ -253,7 +256,13 @@ namespace ReAtmo.RenderCore
                 lon *= Mathf.Deg2Rad;
                 lat *= Mathf.Deg2Rad;
                 float life = Mathf.SmoothStep(0, 1, 1 - Mathf.Abs(2 * age - 1));
-                float speed = life * (23 + 43 * storm.Speed);
+                // The first basin contains exactly twenty typhoon peaks.
+                // Keep a discernible mature phase even for the weakest tracks.
+                bool pacific = basin == basins[0];
+                if (pacific) pacificCount++;
+                float peakWind = 23 + 43 * storm.Speed;
+                if (pacific) peakWind = Mathf.Max(peakWind, 39 + 4 * storm.Speed);
+                float speed = life * peakWind;
                 float radius = (31 + 37 * storm.Radius + 24 * (1 - life)) / 6371f;
                 float cosLat = Mathf.Cos(lat);
                 centers[count] = new Vector4(Mathf.Cos(lon) * cosLat, Mathf.Sin(lat), Mathf.Sin(lon) * cosLat, speed);
@@ -262,6 +271,42 @@ namespace ReAtmo.RenderCore
             }
             Array.Clear(centers, count, MaxCyclones - count);
             Array.Clear(details, count, MaxCyclones - count);
+        }
+
+        // The calendar is ordered by basin. At a Pacific peak its centre
+        // always comes first because those peaks are at least six days apart.
+        public static double NextTyphoon(double time, out Vector4 center)
+        {
+            double day = Phase(time) * Days;
+            double wait = Days;
+            foreach (int peak in basins[0].Peaks)
+            {
+                double delta = peak - day;
+                if (delta < -1e-8) delta += Days;
+                wait = Math.Min(wait, Math.Max(0, delta));
+            }
+            center = Cyclone(time + wait * 86400, 0, out _);
+            return wait * 86400;
+        }
+
+        internal static int PacificCount(double time)
+        {
+            PrepareCyclones(Phase(time));
+            return pacificCount;
+        }
+
+        // Local flashes near a mature eyewall are much less common than
+        // in continental thunderstorms. Work in angular distance like the GPU.
+        internal static bool InCycloneCore(double time, Vector3 unitPosition)
+        {
+            PrepareCyclones(Phase(time));
+            for (int i = 0; i < count; i++)
+            {
+                float edge = 2.5f * details[i].x;
+                if (centers[i].w >= 33 && (unitPosition - (Vector3)centers[i]).sqrMagnitude < edge * edge)
+                    return true;
+            }
+            return false;
         }
 
         public static int CycloneCount(double time)
@@ -391,8 +436,8 @@ namespace ReAtmo.RenderCore
                 Vector3 inward = c - p * Vector3.Dot(p, c);
                 float rotor = 2 * r * centers[i].w / (d2 + r * r) * fade;
                 float decay = Mathf.Exp(-0.16f * Mathf.Max(0,heightKm-0.8f));
-                float inflow = 0.23f * (1 - Mathf.SmoothStep(0,1,Mathf.InverseLerp(0.15f,3.2f,heightKm)));
-                float outflow = 0.27f * Belt((heightKm - 10.9f) / 2.6f);
+                float inflow = Inflow * (1 - Mathf.SmoothStep(0,1,Mathf.InverseLerp(0.15f,3.2f,heightKm)));
+                float outflow = Outflow * Belt((heightKm - 10.9f) / 2.6f);
                 velocity += ((Vector3.Cross(p, c) * details[i].w + inflow * inward) * (surface * decay)
                     - outflow * inward) * rotor;
             }
@@ -460,6 +505,9 @@ namespace ReAtmo.RenderCore
             // cyclone velocity as in Sample, then multiply by season.w.
             block.SetTexture("_RW_Wind", map);
             block.SetVector("_RW_Season", new Vector4((float)phase, Summer(phase), blend, WindField.Enabled ? 1 : 0));
+            // The ice shield follows divergence near the outflow maximum.
+            float tangential = Mathf.Exp(-0.16f * (10.9f - 0.8f));
+            block.SetVector("_RW_Flow", new Vector4(Inflow, -Outflow / tangential, tangential, 0));
             block.SetFloat("_RW_CycloneCount", count);
             block.SetVectorArray("_RW_Cyclones", centers);
             block.SetVectorArray("_RW_CycloneData", details);
