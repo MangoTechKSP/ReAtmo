@@ -143,6 +143,8 @@ namespace ReAtmo.RenderCore
             Vector3 eye = pv.AtmosphereFrame.MultiplyVector(pv.CameraPosKm);
             block.SetVector(ShaderIds.CamPos, eye);
             block.SetFloat("_RA_OrbitalDay", orbit);
+            bool blueSky = pv.Name == "Earth" || pv.Name == "Kerbin" || pv.Name == "Laythe";
+            block.SetFloat("_RA_BlueSky", blueSky ? 1f : 0f);
             block.SetFloat("_RA_SurfaceLift", pv.MapView || pv.RestoreMenuDaylight || !s.ExactComposite
                 ? 0f : medium.SurfaceLift(eye.magnitude));
             Vector4 sunDir = pv.AtmosphereFrame.MultiplyVector(pv.SunDir).normalized;

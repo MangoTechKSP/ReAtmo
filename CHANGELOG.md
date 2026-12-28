@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.5.10
+
+- Give Earth, Kerbin and Laythe a softer twilight gradient from blue overhead through neutral haze to a pale gold horizon. Correct violet bands in the scattered light while preserving luminance, including in sky reflections and at the orbital limb.
+- Give growing cumulus clouds leaning heads, deeper gaps between towers and finer wisps along their edges. Sunlight samples follow the same large shapes.
+- Bring out clusters of convective cells from orbit. Fade fine detail with the projected sample size and skip fine noise lookups outside the visible fringe.
+
 ## 1.5.9
 
 - Simulate subsonic flight on a three-dimensional D3Q19 airflow grid. Resolve crosswinds, lateral deflection and wakes around exposed parts on a background CPU worker. The wind tunnel retains its separate 2D preview.

@@ -14,7 +14,8 @@ ReAtmo targets KSP 1.12.x and is a ground-up visual system spanning rendering th
 
 - **Sunrise and sunset** use pressure and atmospheric scale height to lift and flatten the visible stellar disc near the horizon. This approximate optical effect can be switched off.
 - **Auroral discharges** can briefly flash across the hull when a vessel enters an active curtain. They are optional and cause no damage.
-- **Orbital clouds** use moving spherical detail for both stock and RSS, including the poles and the longitude seam.
+- **Twilight** on Earth, Kerbin and Laythe fades from pale gold near the horizon to blue overhead. The colour adjustment acts on scattered light and its reflection. At orbital altitude the thin warm rim follows the atmospheric light path. See NASA shuttle photographs [STS039-610-37](https://eol.jsc.nasa.gov/searchphotos/photo.pl?frame=37&mission=STS039&roll=610) and [STS092-325-35](https://eol.jsc.nasa.gov/searchphotos/photo.pl?frame=35&mission=STS092&roll=325).
+- **Orbital clouds** use moving spherical detail for both stock and RSS, including the poles and the longitude seam. Growing cells form groups with distinct shoulders. In flight, their tops lean above a shared cloud base and the fine fringe follows larger billows.
 
 - **Atmosphere and lighting**: physically inspired atmospheric scattering, transmittance and multiple-scattering lookup tables; sun halos, aurora, twilight, crepuscular rays, and solar flares.
 - **Ice-crystal light pillars** form in sunlit or moonlit ice clouds when the light source sits low in the sky. The effect has a dedicated setting. [WMO International Cloud Atlas](https://cloudatlas.wmo.int/luminous-pillar.html)
@@ -33,7 +34,7 @@ ReAtmo targets KSP 1.12.x and is a ground-up visual system spanning rendering th
 - **Parallax Continued** is recommended. Choose terrain and texture packs that match your planetary system.
 - ReAtmo scans loaded plugins once on each game launch. Check **Overview** for detected mods, affected controls and automatic handoffs. Restart after changing plugins. The scan leaves your saved settings intact.
 
-| Mod or combination | What happens in 1.5.9 |
+| Mod or combination | What happens in 1.5.10 |
 | --- | --- |
 | **Scatterer**, **Environmental Visual Enhancements (EVE / EVE Redux)**, **Blackrack’s Volumetric Clouds** with those runtimes | **Incompatible.** ReAtmo stays off when it finds Scatterer or the EVE runtime. Remove the competing render plugins, including copies bundled with visual packs. |
 | StockVolumetricClouds, StockScatterConfigs, other EVE or Scatterer packs | Remove any required competing plugins. Configuration files alone are allowed as import sources. Some effects cannot be converted. |

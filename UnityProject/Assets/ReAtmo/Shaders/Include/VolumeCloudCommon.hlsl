@@ -387,7 +387,7 @@ float IceDensity(float3 p, float h, float2 weather, float column, float bend, fl
 
 // Native liquid clouds. The weather chart determines where clouds can
 // form. A group of neighbouring thermals shares a condensation level.
-// Keep the horizontal section fixed with height: solving a quadratic
+// Keep the horizontal section coherent with height: a quadratic
 // cap against that section produces connected, rounded shoulders.
 float4 _RV_ParcelRotation; // xy wind rotation, z local liquid fraction
 float NativeLiquid(float3 p, float r, float h, float2 weather, float footprint,
@@ -414,13 +414,18 @@ float NativeLiquid(float3 p, float r, float h, float2 weather, float footprint,
     float lod = log2(max(1.0,span*64));
     const float3 axis = float3(0.36,0.48,0.80);
     float4 group = tex3Dlod(_RV_DetailTex,float4(reflect(center.zxy,axis)*0.39,max(0.6,lod-1.25)));
-    // Offset all children together. The bounded displacement is strictly
-    // horizontal in cloud space and never driven by a fine erosion lookup.
-    center += (group.rgb-0.46)*0.074;
+    // Lean the head along a tangent shared by neighbouring updrafts.
+    // The condensation level stays in place, even on a sheared tower.
+    float convection = growth*(1-sheet);
+    float rise = smoothstep(0.12,1.20,z);
+    float3 shear = cross(up,group.gbr-0.46);
+    center += (group.rgb-0.46)*0.074 + shear*(0.095*convection*rise);
     float4 head = tex3Dlod(_RV_DetailTex,float4(reflect(center.yzx,axis)*0.84+0.37,lod));
     float saddle = (group.a-0.68)*0.57 + (head.a-0.68)*0.46;
     float support = smoothstep(-0.21,0.11,saddle);
+    // Recess the saddles between vigorous heads above their common base.
     float lift = 0.15 + 0.096*support;
+    lift += convection*rise*(0.16*(support-0.5)+0.12*(head.b-head.g));
     float cap = max(0,z-lift);
     float mass = (weather.x-0.54)*0.51 - 0.066;
     mass += saddle * (1-0.55*sheet-0.42*storm) + 0.050*sheet + 0.065*storm;
@@ -438,17 +443,26 @@ float NativeLiquid(float3 p, float r, float h, float2 weather, float footprint,
         float4 lobe = tex3Dlod(_RV_DetailTex,float4(uv,max(0.55,lod+0.6)));
         float shoulder = (lobe.a-0.68)*0.41 + (lobe.r-0.46)*0.16;
         float attach = smoothstep(-0.25,0.005,d)*(1-smoothstep(0.30,0.54,d));
-        d += shoulder * fine * attach * (0.85+0.32*support);
-        UNITY_BRANCH if (detail && _RV_March.z>0.5 && d<0.26 && pixelSpan*_RV_Noise.y<0.14)
+        float crown = convection*rise*support;
+        d += shoulder * fine * attach * (0.85+0.32*support+0.32*crown);
+        float detailSpan = max(pixelSpan,footprint*0.14)*_RV_Noise.y;
+        float rim = (1-smoothstep(0.045,0.22,abs(d-0.04)))*(1-smoothstep(0.035,0.14,detailSpan));
+        UNITY_BRANCH if (detail && _RV_March.z>0.5 && rim>0)
         {
-            float detailSpan = max(pixelSpan,footprint*0.14)*_RV_Noise.y;
             float3 pos = q*(_RV_Noise.y/_RV_Noise.x) + _RV_Offset.zxy*0.20;
             float m = log2(max(1.0,detailSpan*64));
             float4 billow = tex3Dlod(_RV_DetailTex,float4(pos*0.28,max(0.0,m-1.25)));
             float rolls = (billow.a-0.68)*0.095 + (billow.g-0.46)*0.15;
-            float rim = (1-smoothstep(0.05,0.31,abs(d-0.04)))*(1-smoothstep(0.035,0.14,detailSpan));
-            float4 tuft = tex3Dlod(_RV_DetailTex,float4(pos*0.89+0.12*lobe.rgb,m));
-            d += (rolls + (tuft.r-0.46)*0.13 + (tuft.a-0.68)*0.051)*rim*attach*fine*_RV_Noise.z*3.6;
+            // Curl the fine fringe around the larger rolls. Reuse the
+            // sampled channels so a ragged edge needs no extra fetch.
+            float3 curl = cross(up,billow.brg-0.46);
+            float3 uvFine = pos*0.89 + 0.12*lobe.rgb + curl*(0.08+0.11*crown);
+            float4 tuft = tex3Dlod(_RV_DetailTex,float4(uvFine,m));
+            float threads = 1-smoothstep(0.015,0.13,abs(tuft.b-tuft.g));
+            float wisp = (threads-0.28)*saturate(_RV_CovSize.z)*(1-smoothstep(0.0,0.10,d));
+            float subpixel = 1-smoothstep(0.018,0.075,detailSpan);
+            float fringe = (tuft.r-0.46)*0.13 + (tuft.a-0.68)*0.051 + 0.055*wisp*subpixel;
+            d += (rolls + fringe)*rim*attach*fine*_RV_Noise.z*3.6;
         }
     }
     // Average the thin fringe over a step instead of switching abruptly
