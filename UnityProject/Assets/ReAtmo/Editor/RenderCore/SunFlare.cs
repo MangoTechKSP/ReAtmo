@@ -294,8 +294,8 @@ namespace ReAtmo.RenderCore
         internal static float BindDisc(MaterialPropertyBlock block, SunFlareView view, Camera cam, Vector2 centre)
         {
             float radius = DiscRadius(view, cam);
-            block.SetVector("_RL_Source", new Vector4(centre.x, centre.y, radius, cam.aspect));
-            block.SetVector("_RL_Perspective", Vector4.zero);
+            block.SetVector(ShaderIds.RL_Source, new Vector4(centre.x, centre.y, radius, cam.aspect));
+            block.SetVector(ShaderIds.RL_Perspective, Vector4.zero);
             if (view.EyeDepth > 0 || view.Style?.HorizontalPlume == true || radius * cam.pixelHeight < 2) return radius;
             Vector3 axis = view.Direction.normalized;
             SunFlareView.DiscAxes(axis, CameraUp(cam), out Vector3 right, out Vector3 up);
@@ -320,9 +320,9 @@ namespace ReAtmo.RenderCore
             if (Mathf.Abs(det) < 1e-6f) return radius;
             float support = 1.12f * Mathf.Sqrt(Mathf.Max(a*a+b*b, c*c+d*d));
             float denominator = Mathf.Max(.01f, 1f - 1.12f * Mathf.Sqrt(x.w*x.w + y.w*y.w));
-            block.SetVector("_RL_DiscMap", new Vector4(a,b,c,d));
-            block.SetVector("_RL_DiscInverse", new Vector4(d,-b,-c,a) / det);
-            block.SetVector("_RL_Perspective", new Vector4(x.w, y.w, radius * support / denominator, 1));
+            block.SetVector(ShaderIds.RL_DiscMap, new Vector4(a,b,c,d));
+            block.SetVector(ShaderIds.RL_DiscInverse, new Vector4(d,-b,-c,a) / det);
+            block.SetVector(ShaderIds.RL_Perspective, new Vector4(x.w, y.w, radius * support / denominator, 1));
             return radius;
         }
 
@@ -352,29 +352,29 @@ namespace ReAtmo.RenderCore
             float radius = BindDisc(props, view, cam, ndc);
             if (view.FarMask != null)
             {
-                props.SetVector("_RL_FarTile",view.FarTile);
-                props.SetTexture("_RL_FarMask",view.FarMask);
+                props.SetVector(ShaderIds.RL_FarTile,view.FarTile);
+                props.SetTexture(ShaderIds.RL_FarMask,view.FarMask);
             }
             bool resolve = controls.ResolveDisc && radius * cam.pixelHeight >= 2;
             int limbs = resolve && view.EyeDepth <= 0 && view.LimbCount <= view.Limbs.Length ? view.LimbCount : 0;
-            props.SetVector("_RL_Disc", new Vector4(limbs, resolve ? 1 : 0,
+            props.SetVector(ShaderIds.RL_Disc, new Vector4(limbs, resolve ? 1 : 0,
                 0.5f / (radius * Mathf.Max(1, cam.pixelHeight)), view.EyeDepth <= 0 ? 1 : 0));
             if (limbs > 0)
             {
-                props.SetVectorArray("_RL_Limbs", view.Limbs);
-                props.SetFloat("_RL_Shaped", view.HasCurves ? 1 : 0);
+                props.SetVectorArray(ShaderIds.RL_Limbs, view.Limbs);
+                props.SetFloat(ShaderIds.RL_Shaped, view.HasCurves ? 1 : 0);
                 if (view.HasCurves)
                 {
-                    props.SetVectorArray("_RL_Curves", view.Curves);
-                    props.SetVectorArray("_RL_Fronts", view.Fronts);
+                    props.SetVectorArray(ShaderIds.RL_Curves, view.Curves);
+                    props.SetVectorArray(ShaderIds.RL_Fronts, view.Fronts);
                 }
             }
             var tint = view.Style.Color;
-            props.SetVector("_RL_Ray", new Vector4(view.Direction.x, view.Direction.y, view.Direction.z, view.EyeDepth));
-            props.SetFloat("_RL_DistanceKm", view.SourceDistance * 0.001f);
-            props.SetVector("_RL_Transmission", new Vector4(view.UseDepth ? controls.DepthTaps : 0,
+            props.SetVector(ShaderIds.RL_Ray, new Vector4(view.Direction.x, view.Direction.y, view.Direction.z, view.EyeDepth));
+            props.SetFloat(ShaderIds.RL_DistanceKm, view.SourceDistance * 0.001f);
+            props.SetVector(ShaderIds.RL_Transmission, new Vector4(view.UseDepth ? controls.DepthTaps : 0,
                 view.Air != null ? 1 : 0, masked ? 1 : 0, view.Visibility));
-            props.SetVector("_RL_Emission", new Vector4(tint.r * weight, tint.g * weight, tint.b * weight,
+            props.SetVector(ShaderIds.RL_Emission, new Vector4(tint.r * weight, tint.g * weight, tint.b * weight,
                 settings.GammaTarget ? 1 : 0));
             cb.GetTemporaryRT(sensor, 1, 1, 0, FilterMode.Point, RenderTextureFormat.ARGBHalf, RenderTextureReadWrite.Linear);
             cb.SetRenderTarget(sensor);
@@ -384,19 +384,19 @@ namespace ReAtmo.RenderCore
 
             var style = view.Style;
             float size = Mathf.Max(0.05f, style.Size);
-            props.SetVector("_RL_Lens", new Vector4(size, style.Glow, controls.Rays ? style.Rays : 0, style.Blades));
+            props.SetVector(ShaderIds.RL_Lens, new Vector4(size, style.Glow, controls.Rays ? style.Rays : 0, style.Blades));
             int arms = controls.Spikes && style.SpikeIntensity > 0 ? Mathf.Clamp(style.Spikes, 0, 32) : 0;
-            props.SetVector("_RL_Diffraction", new Vector4(arms, style.SpikeIntensity,
+            props.SetVector(ShaderIds.RL_Diffraction, new Vector4(arms, style.SpikeIntensity,
                 style.SpikeLength * size, style.SpikeRotation * Mathf.Deg2Rad));
-            props.SetVector("_RL_Internal", new Vector4(style.GhostSize * size, style.Ghosts,
+            props.SetVector(ShaderIds.RL_Internal, new Vector4(style.GhostSize * size, style.Ghosts,
                 controls.Halo ? style.Halo : 0, style.HaloRadius * size));
-            props.SetVector("_RL_SensorBloom", new Vector4(controls.Streak ? style.Streak : 0,
+            props.SetVector(ShaderIds.RL_SensorBloom, new Vector4(controls.Streak ? style.Streak : 0,
                 style.StreakLength * size, settings.HdrTarget ? controls.HdrGain : 1, style.HorizontalPlume ? 1 : 0));
             int returns = style.Ghosts > 0 ? Mathf.Clamp(controls.GhostCount, 0, 8) : 0;
             if (returns != 0)
             {
-                props.SetVectorArray("_RL_Image", Objective.Image);
-                props.SetVectorArray("_RL_Tint", Objective.Tint);
+                props.SetVectorArray(ShaderIds.RL_Image, Objective.Image);
+                props.SetVectorArray(ShaderIds.RL_Tint, Objective.Tint);
             }
             // A nozzle only needs the horizontal response, with no disc, halo or reflections.
             int elements = style.HorizontalPlume ? 1 : 3 + arms + returns;

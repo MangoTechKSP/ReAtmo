@@ -606,8 +606,14 @@ namespace ReAtmo
 
             previewMode = mode == 2 ? 2 : 1;
             GUILayout.Label(string.Format("{0}  {1:F1}°     {2:F0} m/s",UI.Loc.T("tunnel_aoa"),angle,speed));
+            GUILayout.BeginHorizontal();
             angle = GUILayout.HorizontalSlider(angle,-22f,22f);
+            if (Settings.ResetButton.Draw(angle != 5f)) angle = 5f;
+            GUILayout.EndHorizontal();
+            GUILayout.BeginHorizontal();
             speed = GUILayout.HorizontalSlider(speed,5f,190f);
+            if (Settings.ResetButton.Draw(speed != 55f)) speed = 55f;
+            GUILayout.EndHorizontal();
             if (phase == EventType.Repaint) RepaintTunnel(parts,craft,current,editor,quality);
 
             GUILayout.Label(UI.Loc.T(previewMode==2 ? "opt_aero_fluid" : "opt_aero_grid")+(gpu!=null ? "  GPU" : "  CPU"));

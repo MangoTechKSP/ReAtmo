@@ -20,12 +20,12 @@ namespace ReAtmo.RenderCore
         {
             if (material == null || strength < 0.01f || age < 0 || age >= 6.2f) return;
             props.Clear();
-            props.SetVector("_RY_Anchor", new Vector4(bottom.x,bottom.y,bottom.z,radius));
-            props.SetVector("_RY_Up", new Vector4(up.x,up.y,up.z,height));
-            props.SetVector("_RY_Axis", new Vector4(axis.x,axis.y,axis.z,age));
-            props.SetVector("_RY_Wind", new Vector4(wind.x,wind.y,wind.z,strength));
-            props.SetVector("_RY_Field", new Vector4(0,0,0.5f * gravity,0));
-            props.SetVector("_RY_Sun", sun);
+            props.SetVector(ShaderIds.RY_Anchor, new Vector4(bottom.x,bottom.y,bottom.z,radius));
+            props.SetVector(ShaderIds.RY_Up, new Vector4(up.x,up.y,up.z,height));
+            props.SetVector(ShaderIds.RY_Axis, new Vector4(axis.x,axis.y,axis.z,age));
+            props.SetVector(ShaderIds.RY_Wind, new Vector4(wind.x,wind.y,wind.z,strength));
+            props.SetVector(ShaderIds.RY_Field, new Vector4(0,0,0.5f * gravity,0));
+            props.SetVector(ShaderIds.RY_Sun, sun);
             int pieces = Mathf.RoundToInt(Mathf.Lerp(28,56,Mathf.Clamp01((quality-0.5f)*2)) * Mathf.Lerp(0.44f,1,strength));
             buffer.DrawProcedural(Matrix4x4.identity, material, 1, MeshTopology.Triangles, pieces * 6, 1, props);
         }
@@ -35,10 +35,10 @@ namespace ReAtmo.RenderCore
             float fill, float opacity, Vector3 sun)
         {
             props.Clear();
-            props.SetVector("_RY_Anchor", bottom);
-            props.SetVector("_RY_Up", new Vector4(up.x,up.y,up.z,height));
-            props.SetVector("_RY_Field", new Vector4(fill,opacity,0,0));
-            props.SetVector("_RY_Sun", sun);
+            props.SetVector(ShaderIds.RY_Anchor, bottom);
+            props.SetVector(ShaderIds.RY_Up, new Vector4(up.x,up.y,up.z,height));
+            props.SetVector(ShaderIds.RY_Field, new Vector4(fill,opacity,0,0));
+            props.SetVector(ShaderIds.RY_Sun, sun);
             buffer.DrawMesh(mesh, matrix, material, submesh, 0, props);
         }
     }

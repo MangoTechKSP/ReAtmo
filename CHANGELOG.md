@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.5.11
+
+- Replace broad Martian cloud banks with a thin, patchy ice veil. Reduce blue scattering on Jupiter and Saturn, preserve the cooler methane hues of Uranus and Neptune, and tune cloud decks and haze on Venus, Titan, Triton, Pluto, Duna, Eve and Jool.
+- Use installed cloud or colour maps for the four Solar System giants and automatic gas giants. Skip the cloud shell and its shadow if no suitable chart is available. Mirage handles shape independently of cloud selection. Keep the green band treatment specific to Jool in the built-in profiles.
+- Add drizzle, wet snow, graupel and hail to local precipitation. Strong winds drive rain and snow squalls. Dry air can leave visible fallstreaks that evaporate before reaching the ground.
+- Add shallow layers of blowing snow, dust, sea smoke and windblown spray. Overview reports the dominant local weather when data is available. Additional weather events can be switched off separately.
+- Add per-setting reset buttons to Features, Overview, Profiles, the wind tunnel and F7 entry effects. Reset quality restores only the options controlled by quality presets.
+- Add a persistent interface language selector with ten built-in languages and a Follow KSP option. Translate reset controls, weather reports and new preferences.
+- Cache shader property IDs, reuse airless-body parameters and avoid repeated text formatting in settings. Existing rendering budgets, cloud resolution and sample counts are unchanged.
+
 ## 1.5.10
 
 - Give Earth, Kerbin and Laythe a softer twilight gradient from blue overhead through neutral haze to a pale gold horizon. Correct violet bands in the scattered light while preserving luminance, including in sky reflections and at the orbital limb.

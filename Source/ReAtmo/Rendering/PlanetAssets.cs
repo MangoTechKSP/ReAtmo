@@ -32,6 +32,84 @@ namespace ReAtmo.Rendering
         public bool HasAtmosphere { get { return Medium != null; } }
         public bool LutsReady { get { return Luts != null && Luts.IsValid; } }
 
+        internal bool NeedsScaledMap;
+        private Texture inspectedMap, installedMap;
+        private bool searchedMaps;
+        internal string MapPrefix;
+        private bool placeholder;
+        private Mesh projectedMesh;
+        private Vector4 projection;
+        private static class ScaledMaps
+        {
+            // Prefer dedicated cloud textures. The active colour map is the
+            // next best source on planets without a solid visible surface.
+            internal static readonly int[] Properties = {
+                Shader.PropertyToID("_CloudMap"), Shader.PropertyToID("_CloudTex"),
+                Shader.PropertyToID("_CloudsTex"), Shader.PropertyToID("_MainTex"),
+                Shader.PropertyToID("_BaseMap"), Shader.PropertyToID("_AlbedoTex"),
+                Shader.PropertyToID("_ColorMap")
+            };
+        }
+
+        internal void BindScaledMap(Renderer renderer, Material material)
+        {
+            if (!NeedsScaledMap) return;
+            Texture map = null;
+            Matrix4x4 frame = Matrix4x4.identity;
+            if (renderer != null && material != null)
+            {
+                foreach (int id in ScaledMaps.Properties)
+                {
+                    if (!material.HasProperty(id)) continue;
+                    var candidate = material.GetTexture(id);
+                    if (candidate == null || candidate.dimension != UnityEngine.Rendering.TextureDimension.Tex2D ||
+                        candidate.width < 64 || candidate.width != 2 * candidate.height ||
+                        candidate is RenderTexture rt && !rt.IsCreated()) continue;
+                    var scale = material.GetTextureScale(id);
+                    var offset = material.GetTextureOffset(id);
+                    // Only global charts can be represented by a rigid sphere
+                    // transform. Reject tiled detail masks and atlas subrects.
+                    if (Mathf.Abs(Mathf.Abs(scale.x)-1) > 0.0001f || Mathf.Abs(Mathf.Abs(scale.y)-1) > 0.0001f ||
+                        Mathf.Abs(offset.y + 0.5f * scale.y - 0.5f) > 0.0001f) continue;
+                    if (candidate != inspectedMap)
+                    {
+                        inspectedMap = candidate;
+                        string name = candidate.name ?? "";
+                        placeholder = name.IndexOf("transparent", System.StringComparison.OrdinalIgnoreCase) >= 0 ||
+                            name.IndexOf("blank_color", System.StringComparison.OrdinalIgnoreCase) >= 0;
+                    }
+                    if (placeholder) continue;
+                    var filter = renderer.GetComponent<MeshFilter>();
+                    var mesh = filter != null ? filter.sharedMesh : null;
+                    if (mesh != projectedMesh || projection.x == 0)
+                    {
+                        projectedMesh = mesh;
+                        projection = SurfaceProjection(mesh);
+                    }
+                    float turns = projection.y * scale.x + offset.x - 0.5f;
+                    frame = Matrix4x4.Rotate(Quaternion.AngleAxis(-360 * turns, Vector3.up)) *
+                        Matrix4x4.Scale(new Vector3(1, projection.z * scale.y, projection.x * scale.x));
+                    map = candidate;
+                    break;
+                }
+            }
+            if (map == null)
+            {
+                if (!searchedMaps)
+                {
+                    installedMap = FlatLayerBuilder.FindScaledMap(Body, MapPrefix);
+                    searchedMaps = true;
+                }
+                map = installedMap;
+            }
+            foreach (var layer in FlatLayers)
+            {
+                if (!layer.RequiresScaledMap) continue;
+                layer.CoverageMap = map;
+                layer.ScaledMapFrame = frame;
+            }
+        }
+
         // Borrow the scaled planet's colour map without changing its sampler
         // or requiring CPU access to its (usually compressed) pixels.
         public void BindSurface(Renderer renderer)
@@ -180,6 +258,11 @@ namespace ReAtmo.Rendering
                         layer.Coverage?.IsValid != true) continue;
                     FlatCloudLayer flat = FlatLayerBuilder.Build(layer, cfg.Id, radiusM, depth);
                     if (flat == null) continue;
+                    if (flat.RequiresScaledMap)
+                    {
+                        a.NeedsScaledMap = true;
+                        a.MapPrefix = layer.Node.GetValue("mapPrefix");
+                    }
                     a.FlatLayers.Add(flat);
                     a.MenuLayers.Add(flat);
                 }

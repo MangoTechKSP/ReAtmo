@@ -390,6 +390,7 @@ internal static class CloudAltitudeTest
             foreach (string name in "Kerbin Laythe Earth Duna Eve Jool".Split(' '))
                 CheckProfile(ConfigNode.Parse(System.IO.File.ReadAllText(folder+"/"+name+".cfg")).GetNode("REATMO_BODY"));
         Console.WriteLine("PASS atmospheric profiles, cloud geometry and reflector colours");
+        Console.WriteLine("PASS Mars slant opacity and four map-only giants at three scales and 21 scattering angles");
     }
 
     static void CheckProfile(ConfigNode body)
@@ -401,6 +402,11 @@ internal static class CloudAltitudeTest
         {
             bool relative=body.HasValue("profile");
             double radius=600000*scale, depth=relative ? 70000*scale : 140000;
+            if (name=="Mars") { radius=3389500*scale; depth=125000*scale; }
+            if (name=="Jupiter") { radius=69911000*scale; depth=1550000*scale; }
+            if (name=="Saturn") { radius=58232000*scale; depth=2000000*scale; }
+            if (name=="Uranus") { radius=25362000*scale; depth=1400000*scale; }
+            if (name=="Neptune") { radius=24622000*scale; depth=1250000*scale; }
             var medium=ReAtmo.Atmosphere.MediumBuilder.Build(body.GetNode("ATMOSPHERE"),radius,depth,null);
             if (!(medium.LimbHaze>0 && medium.LimbHaze<=0.08f)) throw new Exception("Limb haze for "+name);
             foreach (var layer in layers)
@@ -411,6 +417,37 @@ internal static class CloudAltitudeTest
                 if (!(flat.ThicknessKm>0 && flat.AltitudeKm>0 && flat.AltitudeKm<depth/1000 &&
                       flat.BaseFrequency>0 && flat.DetailFrequency>0 && flat.Opacity>0 && flat.WindSpeed!=0))
                     throw new Exception("Cloud parameters for "+name);
+                if (name=="Mars")
+                {
+                    // FlatClouds.SlantAlpha bounds a fully covered grazing ray.
+                    if (!flat.Cirrus || cfg.Volumetric || flat.AnnualWeather || flat.Coverage>0.16f ||
+                        flat.BaseFrequency<20 || 1-Math.Pow(1-flat.Opacity,5)>0.37 || flat.ShadowStrength>0.015f)
+                        throw new Exception("Mars ice veil too broad or opaque");
+                }
+                bool giant=name=="Jupiter" || name=="Saturn" || name=="Uranus" || name=="Neptune";
+                if (giant)
+                {
+                    if (cfg.Volumetric || layer.GetNode("PROCEDURAL")!=null || !flat.RequiresScaledMap ||
+                        flat.HasCoverage || flat.Jets>0.5f || flat.Erosion!=0 || flat.MapChannel.w!=0 ||
+                        flat.Opacity>0.2f || flat.ThicknessKm>=2*flat.AltitudeKm)
+                        throw new Exception("Missing map, shadow or Jool tint guard for "+name);
+                    var ray=medium.RayleighScattering*medium.RayleighScaleHeight;
+                    var mie=medium.MieScattering*medium.MieScaleHeight;
+                    // Vertical single scattering with the same Rayleigh and
+                    // Cornette-Shanks factors as AtmosphereCommon, up to 4 pi.
+                    double g=medium.MieAnisotropy;
+                    for (int i=-10;i<=10;i++)
+                    {
+                        double mu=i*0.1;
+                        var rgb=ray*(float)(0.75*(1+mu*mu)) +
+                            mie*(float)(1.5*(1-g*g)*(1+mu*mu)/((2+g*g)*Math.Pow(1+g*g-2*g*mu,1.5)));
+                        bool warm=name=="Jupiter" || name=="Saturn";
+                        if (warm ? !(rgb.x>rgb.y && rgb.y>rgb.z && flat.Tint.r>flat.Tint.b) :
+                            !(rgb.z>rgb.y && rgb.y>rgb.x && flat.Tint.b>flat.Tint.r))
+                            throw new Exception("Giant scattering colour for "+name+" at "+mu);
+                    }
+                }
+                else if (flat.RequiresScaledMap || !flat.HasCoverage) throw new Exception("Unrelated map gate for "+name);
             }
         }
     }
@@ -489,6 +526,7 @@ internal static class CloudAltitudeTest
         CloudStepPlan.CaptureClouds(ref still);
         if (still.Steps!=850) throw new Exception("Capture reduced custom sampling");
         Console.WriteLine("PASS screenshot overrides are local to a single frame");
+        SettingsWeatherTest.Run();
         InlandWater();
         Seasons();
         foreach (bool builtIn in new[]{false,true})

@@ -20,12 +20,40 @@ namespace ReAtmo.Settings
         public abstract void ResetToDefault();
         public abstract void DrawGUI();
         internal virtual bool MatchesPreset(PresetLevel level) => true;
+        internal virtual bool HasPresets => false;
+        internal virtual bool IsDefault => false;
+
+        // Extension settings may implement DrawGUI only. Built-in numeric
+        // and choice fields share the row instead of nesting layout groups.
+        internal virtual void DrawFields() => DrawGUI();
+        internal void DrawRow()
+        {
+            GUILayout.BeginHorizontal();
+            DrawFields();
+            GUILayout.FlexibleSpace();
+            if (ResetButton.Draw(!IsDefault)) ResetToDefault();
+            GUILayout.EndHorizontal();
+        }
 
         protected static T Pick<T>(T[] presets, PresetLevel level, T fallback)
         {
             if (presets == null || presets.Length == 0) return fallback;
             int i = Mathf.Clamp((int)level, 0, presets.Length - 1);
             return presets[i];
+        }
+    }
+
+    internal static class ResetButton
+    {
+        private static readonly GUILayoutOption[] width = { GUILayout.Width(96f) };
+        internal static bool Draw(bool available, string label = null)
+        {
+            bool enabled = GUI.enabled;
+            GUI.enabled = enabled && available;
+            bool pressed = GUILayout.Button(label ?? Loc.T("reset_one"), width);
+            GUI.enabled = enabled;
+            if (pressed) GUI.FocusControl(null);
+            return pressed;
         }
     }
 
@@ -49,8 +77,16 @@ namespace ReAtmo.Settings
         public void LoadFromStore() { current = SettingsStore.GetBool(Key, Default); }
         public override void ApplyPreset(PresetLevel level) { if (Presets != null) Value = Pick(Presets, level, Default); }
         internal override bool MatchesPreset(PresetLevel level) => Presets == null || Value == Pick(Presets, level, Default);
+        internal override bool HasPresets => Presets != null;
+        internal override bool IsDefault => Value == Default;
         public override void ResetToDefault() { Value = Default; }
-        public override void DrawGUI() { Value = GUILayout.Toggle(Value, " " + Loc.T(TitleKey)); }
+        private string title, caption;
+        internal void DrawToggle(string label)
+        {
+            if (title != label) { title = label; caption = " " + label; }
+            Value = GUILayout.Toggle(Value, caption);
+        }
+        public override void DrawGUI() => DrawToggle(Loc.T(TitleKey));
     }
 
     // Keep partial input (e.g. "1" while entering "128") separate from
@@ -61,6 +97,8 @@ namespace ReAtmo.Settings
         string control, draft;
         float lastValue;
         bool wasEditing;
+        internal bool Editing => wasEditing;
+        internal void Cancel() { wasEditing = false; draft = null; }
 
         public float Draw(string key, float value, float min, float max, bool integer, GUILayoutOption[] width)
         {
@@ -87,8 +125,11 @@ namespace ReAtmo.Settings
                     value = number;
             }
             if (cancel || enter) GUI.FocusControl(null);
+            bool leaving = wasEditing && !editing;
             wasEditing = editing && !cancel && !enter;
-            draft = wasEditing ? input : null;
+            // Keep the formatted value across layout/repaint events. Discard
+            // partial text on every edit exit, even after invalid input.
+            draft = wasEditing ? input : (leaving || cancel || enter || focused || input != draft ? null : draft);
             lastValue = value;
             return value;
         }
@@ -100,6 +141,8 @@ namespace ReAtmo.Settings
         private static readonly GUILayoutOption[] sliderWidth = { GUILayout.Width(170) };
         private static readonly GUILayoutOption[] valueWidth = { GUILayout.Width(60) };
 
+        private string display;
+        private int displayed;
         internal int SliderMax;
         private NumericField field;
         public int Default, Min, Max;
@@ -122,11 +165,19 @@ namespace ReAtmo.Settings
         public override void ApplyPreset(PresetLevel level) { if (Presets != null) Value = Pick(Presets, level, Default); }
         internal override bool MatchesPreset(PresetLevel level) =>
             Presets == null || Value == Mathf.Clamp(Pick(Presets, level, Default), Min, Max);
-        public override void ResetToDefault() { Value = Default; }
+        internal override bool HasPresets => Presets != null;
+        internal override bool IsDefault => Value == Default && field?.Editing != true;
+        public override void ResetToDefault() { field?.Cancel(); Value = Default; }
 
         public override void DrawGUI()
         {
             GUILayout.BeginHorizontal();
+            DrawFields();
+            GUILayout.EndHorizontal();
+        }
+
+        internal override void DrawFields()
+        {
             GUILayout.Label(Loc.T(TitleKey), labelWidth);
             int end = SliderMax > 0 ? SliderMax : Max;
             int position = Mathf.Min(Value, end);
@@ -137,8 +188,15 @@ namespace ReAtmo.Settings
                 if (field == null) field = new NumericField();
                 Value = Mathf.RoundToInt(field.Draw(Key, Value, Min, Max, true, valueWidth));
             }
-            else GUILayout.Label(Value.ToString(), valueWidth);
-            GUILayout.EndHorizontal();
+            else
+            {
+                if (display == null || displayed != Value)
+                {
+                    displayed = Value;
+                    display = displayed.ToString();
+                }
+                GUILayout.Label(display, valueWidth);
+            }
         }
     }
 
@@ -148,6 +206,8 @@ namespace ReAtmo.Settings
         private static readonly GUILayoutOption[] sliderWidth = { GUILayout.Width(170) };
         private static readonly GUILayoutOption[] valueWidth = { GUILayout.Width(60) };
 
+        private string display;
+        private float displayed;
         internal float SliderMax;
         private NumericField field;
         public float Default, Min, Max;
@@ -161,7 +221,7 @@ namespace ReAtmo.Settings
             {
                 if (float.IsNaN(value) || float.IsInfinity(value)) return;
                 float v = Mathf.Clamp(value, Min, Max);
-                if (Mathf.Approximately(current, v)) return;
+                if (current == v || (v != Default && Mathf.Approximately(current, v))) return;
                 current = v;
                 SettingsStore.SetFloat(Key, v);
             }
@@ -171,11 +231,19 @@ namespace ReAtmo.Settings
         public override void ApplyPreset(PresetLevel level) { if (Presets != null) Value = Pick(Presets, level, Default); }
         internal override bool MatchesPreset(PresetLevel level) =>
             Presets == null || Mathf.Approximately(Value, Mathf.Clamp(Pick(Presets, level, Default), Min, Max));
-        public override void ResetToDefault() { Value = Default; }
+        internal override bool HasPresets => Presets != null;
+        internal override bool IsDefault => Value == Default && field?.Editing != true;
+        public override void ResetToDefault() { field?.Cancel(); Value = Default; }
 
         public override void DrawGUI()
         {
             GUILayout.BeginHorizontal();
+            DrawFields();
+            GUILayout.EndHorizontal();
+        }
+
+        internal override void DrawFields()
+        {
             GUILayout.Label(Loc.T(TitleKey), labelWidth);
             float end = SliderMax > 0 ? SliderMax : Max;
             float position = Mathf.Min(Value, end);
@@ -186,8 +254,15 @@ namespace ReAtmo.Settings
                 if (field == null) field = new NumericField();
                 Value = field.Draw(Key, Value, Min, Max, false, valueWidth);
             }
-            else GUILayout.Label(Value.ToString("0.###"), valueWidth);
-            GUILayout.EndHorizontal();
+            else
+            {
+                if (display == null || displayed != Value)
+                {
+                    displayed = Value;
+                    display = displayed.ToString("0.###");
+                }
+                GUILayout.Label(display, valueWidth);
+            }
         }
     }
 
@@ -219,16 +294,23 @@ namespace ReAtmo.Settings
         public override void ApplyPreset(PresetLevel level) { if (Presets != null) Value = Pick(Presets, level, Default); }
         internal override bool MatchesPreset(PresetLevel level) =>
             Presets == null || Value == Mathf.Clamp(Pick(Presets, level, Default), 0, OptionKeys.Length - 1);
+        internal override bool HasPresets => Presets != null;
+        internal override bool IsDefault => Value == Default;
         public override void ResetToDefault() { Value = Default; }
 
         public override void DrawGUI()
         {
             GUILayout.BeginHorizontal();
+            DrawFields();
+            GUILayout.EndHorizontal();
+        }
+
+        internal override void DrawFields()
+        {
             GUILayout.Label(Loc.T(TitleKey), labelWidth);
             if (GUILayout.Button("<", buttonWidth)) Value = (Value + OptionKeys.Length - 1) % OptionKeys.Length;
             GUILayout.Label(Loc.T(OptionKeys[Value]), valueWidth);
             if (GUILayout.Button(">", buttonWidth)) Value = (Value + 1) % OptionKeys.Length;
-            GUILayout.EndHorizontal();
         }
     }
 
@@ -302,6 +384,14 @@ namespace ReAtmo.Settings
             var g = new SettingsGroup { Id = id, TitleKey = "grp_" + id.Replace('.', '_') };
             Groups.Add(g);
             return new SettingsBuilder(g);
+        }
+
+        internal static void ResetQuality()
+        {
+            foreach (SettingsGroup group in Groups)
+                foreach (SettingDef item in group.Items)
+                    if (item.HasPresets) item.ResetToDefault();
+            SettingsStore.Remove("core.preset");
         }
 
         public static void ApplyPreset(PresetLevel level)

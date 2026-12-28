@@ -178,15 +178,15 @@ namespace ReAtmo.RenderCore
             if(reset && current>=0) Invalidate();
             bake.Clear();
             VolumeCloudPass.FillDensityLayer(bake,view,layer,bakeSettings);
-            bake.SetMatrix("_RW_ToLayer",PlanetPasses.LayerMatrix(view,layer.Flat)*view.WorldToBody.transpose);
-            bake.SetVector("_RW_Centre",new Vector4(0,0,0,view.RadiusKm));
-            bake.SetVector("_RE_Season",view.Season);
+            bake.SetMatrix(ShaderIds.RW_ToLayer,PlanetPasses.LayerMatrix(view,layer.Flat)*view.WorldToBody.transpose);
+            bake.SetVector(ShaderIds.RW_Centre,new Vector4(0,0,0,view.RadiusKm));
+            bake.SetVector(ShaderIds.RE_Season,view.Season);
             Vector3 light=view.WorldToBody.MultiplyVector(view.SunDir.normalized);
-            bake.SetVector("_RW_SnowGlobe",new Vector4(light.x,light.y,light.z,target.width));
+            bake.SetVector(ShaderIds.RW_SnowGlobe,new Vector4(light.x,light.y,light.z,target.width));
             // A new chart has no past observations. Seed only active snowfall,
             // then integrate precipitation and thaw in simulation seconds.
-            bake.SetVector("_RW_Bake",new Vector4(reset ? 60 : (float)System.Math.Min(600,elapsed),0,reset ? 0 : 1,layer.ThicknessKm));
-            if(!reset) bake.SetTexture("_RW_Previous",snow[snowIndex]);
+            bake.SetVector(ShaderIds.RW_Bake,new Vector4(reset ? 60 : (float)System.Math.Min(600,elapsed),0,reset ? 0 : 1,layer.ThicknessKm));
+            if(!reset) bake.SetTexture(ShaderIds.RW_Previous,snow[snowIndex]);
             cb.SetRenderTarget(target);
             cb.DrawProcedural(Matrix4x4.identity,material,7,MeshTopology.Triangles,3,1,bake);
             cb.SetRenderTarget(BuiltinRenderTextureType.CameraTarget);
@@ -244,44 +244,44 @@ namespace ReAtmo.RenderCore
                 bake.Clear();
                 VolumeCloudPass.FillDensityLayer(bake,view,layer,bakeSettings);
                 Matrix4x4 bodyToLayer=PlanetPasses.LayerMatrix(view,layer.Flat)*view.WorldToBody.transpose;
-                bake.SetMatrix("_RW_ToLayer",bodyToLayer);
-                bake.SetVector("_RW_Centre",new Vector4(centre.x,centre.y,centre.z,view.RadiusKm));
-                bake.SetVector("_RW_BakeEast",east*Span);
-                bake.SetVector("_RW_BakeNorth",north*Span);
+                bake.SetMatrix(ShaderIds.RW_ToLayer,bodyToLayer);
+                bake.SetVector(ShaderIds.RW_Centre,new Vector4(centre.x,centre.y,centre.z,view.RadiusKm));
+                bake.SetVector(ShaderIds.RW_BakeEast,east*Span);
+                bake.SetVector(ShaderIds.RW_BakeNorth,north*Span);
                 if(view.Terrain!=null)
                 {
                     // Reproject the ground height patch into the moving storm
                     // chart, in body coordinates. Do not move snow with clouds.
                     Vector3 tx=view.WorldToBody.MultiplyVector(view.TerrainEast);
                     Vector3 ty=view.WorldToBody.MultiplyVector(view.TerrainNorth);
-                    bake.SetVector("_RW_HeightX",new Vector4(tx.x,tx.y,tx.z,view.TerrainEast.w+Vector3.Dot(centre-eye,tx)));
-                    bake.SetVector("_RW_HeightY",new Vector4(ty.x,ty.y,ty.z,view.TerrainNorth.w+Vector3.Dot(centre-eye,ty)));
-                    bake.SetTexture("_RV_Terrain",view.Terrain);
-                    bake.SetVector("_RV_Relief",view.TerrainRelief);
+                    bake.SetVector(ShaderIds.RW_HeightX,new Vector4(tx.x,tx.y,tx.z,view.TerrainEast.w+Vector3.Dot(centre-eye,tx)));
+                    bake.SetVector(ShaderIds.RW_HeightY,new Vector4(ty.x,ty.y,ty.z,view.TerrainNorth.w+Vector3.Dot(centre-eye,ty)));
+                    bake.SetTexture(ShaderIds.RV_Terrain,view.Terrain);
+                    bake.SetVector(ShaderIds.RV_Relief,view.TerrainRelief);
                 }
-                bake.SetVector("_RE_Season",view.Season);
+                bake.SetVector(ShaderIds.RE_Season,view.Season);
                 Vector3 light=view.WorldToBody.MultiplyVector(view.SunDir.normalized);
-                bake.SetVector("_RW_SnowGlobe",new Vector4(light.x,light.y,light.z,0));
-                bake.SetVector("_RW_Thermal",new Vector4(view.Terrain!=null?1:0,view.SnowSurface.w,
+                bake.SetVector(ShaderIds.RW_SnowGlobe,new Vector4(light.x,light.y,light.z,0));
+                bake.SetVector(ShaderIds.RW_Thermal,new Vector4(view.Terrain!=null?1:0,view.SnowSurface.w,
                     view.GroundKelvin,Mathf.Clamp01(Vector3.Dot(view.SunDir,view.CameraPosKm.normalized))));
                 // Returning from orbit can start a new chart. Seed its cold
                 // ground from the body-fixed cover rather than starting dry.
                 bool seed=reset && SnowMap!=null;
-                bake.SetVector("_RW_Bake",new Vector4(reset ? 0 : Mathf.Clamp((float)(view.Time-lastTime),0f,120f),
+                bake.SetVector(ShaderIds.RW_Bake,new Vector4(reset ? 0 : Mathf.Clamp((float)(view.Time-lastTime),0f,120f),
                     view.FreezeFraction,seed ? -1 : reset ? 0 : 1, layer.ThicknessKm));
-                if(seed) bake.SetTexture("_RW_Previous",SnowMap);
+                if(seed) bake.SetTexture(ShaderIds.RW_Previous,SnowMap);
                 if(!reset)
                 {
                     if(move && SnowMap!=null)
                     {
                         // Fresh edges of a recentered local chart inherit
                         // settled snow from the same body-fixed sheet.
-                        bake.SetTexture("_RW_Settled",SnowMap);
-                        bake.SetFloat("_RW_HasSettled",1);
+                        bake.SetTexture(ShaderIds.RW_Settled,SnowMap);
+                        bake.SetFloat(ShaderIds.RW_HasSettled,1);
                     }
-                    bake.SetTexture("_RW_Previous",textures[current]);
-                    bake.SetVector("_RW_PreviousEast",ChartAxis(oldEast,centre-oldCentre));
-                    bake.SetVector("_RW_PreviousNorth",ChartAxis(oldNorth,centre-oldCentre));
+                    bake.SetTexture(ShaderIds.RW_Previous,textures[current]);
+                    bake.SetVector(ShaderIds.RW_PreviousEast,ChartAxis(oldEast,centre-oldCentre));
+                    bake.SetVector(ShaderIds.RW_PreviousNorth,ChartAxis(oldNorth,centre-oldCentre));
                 }
                 cb.SetRenderTarget(textures[next]);
                 cb.DrawProcedural(Matrix4x4.identity,material,7,MeshTopology.Triangles,3,1,bake);

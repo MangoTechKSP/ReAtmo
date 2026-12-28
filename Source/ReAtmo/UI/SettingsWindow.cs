@@ -39,7 +39,7 @@ namespace ReAtmo.UI
             }
         }
 
-        private Rect rect = new Rect(140f, 90f, 500f, DefaultWindowHeight);
+        private Rect rect = new Rect(140f, 90f, 606f, DefaultWindowHeight);
         private int layoutScreenHeight;
         private GUILayoutOption[] compactWindowOptions;
         private int tab;
@@ -86,13 +86,19 @@ namespace ReAtmo.UI
         private bool hotkeysLoaded;
         private bool altF9;
         private Hotkey second;
+        private string secondName;
+        private void SetSecond(Hotkey binding)
+        {
+            second = binding;
+            secondName = binding.ToString();
+        }
         private bool capturing;
 
         private void LoadHotkeys()
         {
             hotkeysLoaded = true;
             altF9 = SettingsStore.GetBool(AltF9Key, true);
-            second = Hotkey.Parse(SettingsStore.GetString(SecondKey, null), DefaultSecond);
+            SetSecond(Hotkey.Parse(SettingsStore.GetString(SecondKey, null), DefaultSecond));
         }
 
         private void Update()
@@ -122,8 +128,8 @@ namespace ReAtmo.UI
 
             if (e.keyCode != KeyCode.Escape)
             {
-                second = new Hotkey { Key = e.keyCode, Ctrl = e.control, Alt = e.alt, Shift = e.shift };
-                SettingsStore.SetString(SecondKey, second.ToString());
+                SetSecond(new Hotkey { Key = e.keyCode, Ctrl = e.control, Alt = e.alt, Shift = e.shift });
+                SettingsStore.SetString(SecondKey, secondName);
             }
             capturing = false;
             e.Use();
@@ -132,7 +138,11 @@ namespace ReAtmo.UI
         private void DrawHotkeys()
         {
             GUILayout.Label(Loc.T("ov_hotkeys"), headerStyle);
+            GUILayout.BeginHorizontal();
             bool wanted = GUILayout.Toggle(altF9, " Alt+F9");
+            GUILayout.FlexibleSpace();
+            if (ResetButton.Draw(!wanted)) wanted = true;
+            GUILayout.EndHorizontal();
             if (wanted != altF9)
             {
                 altF9 = wanted;
@@ -140,8 +150,15 @@ namespace ReAtmo.UI
             }
             GUILayout.BeginHorizontal();
             GUILayout.Label(Loc.T("ov_hotkey_second"), GUILayout.Width(150f));
-            GUILayout.Label(capturing ? Loc.T("ov_hotkey_press") : second.ToString(), GUILayout.Width(170f));
+            GUILayout.Label(capturing ? Loc.T("ov_hotkey_press") : secondName, GUILayout.Width(170f));
             if (GUILayout.Button(capturing ? Loc.T("ov_hotkey_cancel") : Loc.T("ov_hotkey_change"), GUILayout.Width(90f))) capturing = !capturing;
+            GUILayout.FlexibleSpace();
+            if (ResetButton.Draw(capturing || second.Key != DefaultSecond.Key || second.Ctrl != DefaultSecond.Ctrl || second.Alt || second.Shift))
+            {
+                capturing = false;
+                SetSecond(DefaultSecond);
+                SettingsStore.Remove(SecondKey);
+            }
             GUILayout.EndHorizontal();
             GUILayout.Label(Loc.T("ov_hotkey_hint"), dimStyle);
         }
@@ -263,7 +280,7 @@ namespace ReAtmo.UI
                     if (layer == null || !layer.AnnualWeather || layer.Cirrus) continue;
                     double ut = Planetarium.GetUniversalTime();
                     double minute = System.Math.Floor(ut / 60);
-                    string language = KSP.Localization.Localizer.CurrentLanguage;
+                    string language = Loc.Language;
                     if (stormLayer != layer || stormMinute != minute || stormLanguage != language)
                     {
                         stormReport = StormReport(layer, ut);
@@ -310,7 +327,23 @@ namespace ReAtmo.UI
 
         private void DrawOverview()
         {
-            ReAtmoLoader.MasterEnabled.Value = GUILayout.Toggle(ReAtmoLoader.MasterEnabled.Value, " " + Loc.T("ov_enabled"));
+            var master = ReAtmoLoader.MasterEnabled;
+            GUILayout.BeginHorizontal();
+            master.DrawToggle(Loc.T("ov_enabled"));
+            GUILayout.FlexibleSpace();
+            if (ResetButton.Draw(!master.IsDefault)) master.ResetToDefault();
+            GUILayout.EndHorizontal();
+
+            int language = Loc.Selected;
+            GUILayout.BeginHorizontal();
+            GUILayout.Label(Loc.T("ov_language"), GUILayout.Width(150));
+            if (GUILayout.Button("<", GUILayout.Width(28))) language = (language + Loc.Names.Length - 1) % Loc.Names.Length;
+            GUILayout.Label(language == 0 ? Loc.T("ov_follow") : Loc.Names[language], GUILayout.Width(185));
+            if (GUILayout.Button(">", GUILayout.Width(28))) language = (language + 1) % Loc.Names.Length;
+            GUILayout.FlexibleSpace();
+            if (ResetButton.Draw(language != 0)) language = 0;
+            GUILayout.EndHorizontal();
+            Loc.Selected = language;
             GUILayout.Space(8f);
 
             int current = SettingsRegistry.ActivePreset();
@@ -320,10 +353,13 @@ namespace ReAtmo.UI
             DrawPresetButton(PresetLevel.Medium, "preset_mid", current);
             DrawPresetButton(PresetLevel.High, "preset_high", current);
             DrawPresetButton(PresetLevel.Ultra, "preset_ultra", current);
+            if (GUILayout.Button(Loc.T("reset_quality"))) SettingsRegistry.ResetQuality();
             GUILayout.EndHorizontal();
             GUILayout.Label(Loc.T("ov_preset_hint"), dimStyle);
             GUILayout.Space(8f);
 
+            string localWeather = FeatureRegistry.Get<EnvironmentFeature>()?.CurrentWeather;
+            if (localWeather != null) GUILayout.Label(Loc.T("ov_weather") + " · " + Loc.T(localWeather), headerStyle);
             DrawStorms();
             DrawHotkeys();
             GUILayout.Space(8f);
@@ -345,7 +381,7 @@ namespace ReAtmo.UI
                     GUILayout.Label(Loc.T("ov_cloud_feedback", status.TargetFps, status.FrameMs.ToString("0.0")), dimStyle);
             }
             GUILayout.Label(Loc.T("ov_mods") + ": "
-                + (ConflictDetector.Detected.Count > 0 ? string.Join(", ", ConflictDetector.Detected.ToArray()) : Loc.T("none")), dimStyle);
+                + (ConflictDetector.Detected.Count > 0 ? string.Join(", ", ConflictDetector.Detected) : Loc.T("none")), dimStyle);
 
             if (ConflictDetector.Has("TUFX")) GUILayout.Label(Loc.T("compat_tufx"), dimStyle);
             if (ConflictDetector.Overlaps.Count != 0) GUILayout.Label(Loc.T("compat_overlap"), dimStyle);
@@ -473,7 +509,7 @@ namespace ReAtmo.UI
                         GUILayout.Label(title, headerStyle);
                         header = true;
                     }
-                    def.DrawGUI();
+                    def.DrawRow();
                 }
 
                 if (header && group.Id == "clouds.volume")
@@ -590,6 +626,8 @@ namespace ReAtmo.UI
             if (option == options[0] && effective != null) display += " (" + effective + ")";
             GUILayout.Label(display, GUILayout.Width(250f));
             if (GUILayout.Button(">", GUILayout.Width(28f))) index = (index + 1) % options.Count;
+            GUILayout.FlexibleSpace();
+            if (ResetButton.Draw(index != 0)) index = 0;
             GUILayout.EndHorizontal();
             return options[index];
         }
@@ -656,7 +694,11 @@ namespace ReAtmo.UI
 
             GUILayout.Space(8f);
             GUILayout.Label(Loc.T("dbg_stock"), headerStyle);
+            GUILayout.BeginHorizontal();
             StockSuppressor.KeepStock = GUILayout.Toggle(StockSuppressor.KeepStock, " " + Loc.T("dbg_keep_stock"));
+            GUILayout.FlexibleSpace();
+            if (ResetButton.Draw(StockSuppressor.KeepStock)) StockSuppressor.KeepStock = false;
+            GUILayout.EndHorizontal();
         }
 #endif
     }

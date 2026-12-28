@@ -503,14 +503,14 @@ namespace ReAtmo.RenderCore
             }
             // lerp(RG, BA, season.z) is east/north m/s; add the analytic
             // cyclone velocity as in Sample, then multiply by season.w.
-            block.SetTexture("_RW_Wind", map);
-            block.SetVector("_RW_Season", new Vector4((float)phase, Summer(phase), blend, WindField.Enabled ? 1 : 0));
+            block.SetTexture(ShaderIds.RW_Wind, map);
+            block.SetVector(ShaderIds.RW_Season, new Vector4((float)phase, Summer(phase), blend, WindField.Enabled ? 1 : 0));
             // The ice shield follows divergence near the outflow maximum.
             float tangential = Mathf.Exp(-0.16f * (10.9f - 0.8f));
-            block.SetVector("_RW_Flow", new Vector4(Inflow, -Outflow / tangential, tangential, 0));
-            block.SetFloat("_RW_CycloneCount", count);
-            block.SetVectorArray("_RW_Cyclones", centers);
-            block.SetVectorArray("_RW_CycloneData", details);
+            block.SetVector(ShaderIds.RW_Flow, new Vector4(Inflow, -Outflow / tangential, tangential, 0));
+            block.SetFloat(ShaderIds.RW_CycloneCount, count);
+            block.SetVectorArray(ShaderIds.RW_Cyclones, centers);
+            block.SetVectorArray(ShaderIds.RW_CycloneData, details);
         }
 
         public static void Release()

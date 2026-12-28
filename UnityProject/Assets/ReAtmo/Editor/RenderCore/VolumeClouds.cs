@@ -430,8 +430,8 @@ namespace ReAtmo.RenderCore
             layer.TilePhase=layer.BakedPhase;
             bakeBlock.Clear();
             PlanetPasses.FillField(bakeBlock,layer.Flat,layer.BakedPhase,layer.BakedTime);
-            bakeBlock.SetMatrix("_RV_TileFrame",layer.TileFrame);
-            bakeBlock.SetVector("_RV_Page",layer.WeatherPage);
+            bakeBlock.SetMatrix(ShaderIds.RV_TileFrame,layer.TileFrame);
+            bakeBlock.SetVector(ShaderIds.RV_Page,layer.WeatherPage);
             bakeBlock.SetVector(ShaderIds.VolCovSize,new Vector4(requested,4,0,1));
             cb.SetRenderTarget(layer.LocalTile);
             cb.DrawProcedural(Matrix4x4.identity,mat,0,MeshTopology.Triangles,3,1,bakeBlock);
@@ -517,11 +517,11 @@ namespace ReAtmo.RenderCore
                 }
             }
             float extension = active == 0 ? 0 : Mathf.Max(0, pv.RadiusKm + 20.3f*scale - top);
-            block.SetVector("_RV_Storm", new Vector4(active, extension, scale, EarthWeather.Inflow));
+            block.SetVector(ShaderIds.RV_Storm, new Vector4(active, extension, scale, EarthWeather.Inflow));
             if (active != 0)
             {
-                block.SetVectorArray("_RV_Walls", walls);
-                block.SetVectorArray("_RV_WallData", wallData);
+                block.SetVectorArray(ShaderIds.RV_Walls, walls);
+                block.SetVectorArray(ShaderIds.RV_WallData, wallData);
             }
             return top + extension;
         }
@@ -529,12 +529,12 @@ namespace ReAtmo.RenderCore
         // The wake lives in the camera frame. All visible decks share it.
         private static void BindWake(MaterialPropertyBlock block, PlanetView pv)
         {
-            block.SetInt("_RV_WakeCount",pv.WakeCount);
+            block.SetInt(ShaderIds.RV_WakeCount,pv.WakeCount);
             if(pv.WakeCount>=2)
             {
-                block.SetVector("_RV_WakeBounds",pv.WakeBounds);
-                block.SetVectorArray("_RV_WakeNodes",pv.WakeNodes);
-                block.SetVectorArray("_RV_WakeMotion",pv.WakeMotion);
+                block.SetVector(ShaderIds.RV_WakeBounds,pv.WakeBounds);
+                block.SetVectorArray(ShaderIds.RV_WakeNodes,pv.WakeNodes);
+                block.SetVectorArray(ShaderIds.RV_WakeMotion,pv.WakeMotion);
             }
         }
 
@@ -560,7 +560,7 @@ namespace ReAtmo.RenderCore
             float thickness = Mathf.Max(layer.ThicknessKm, 0.05f);
             float crown = CrownKm(pv.Volumes, layer);
             float top = bottom + thickness + crown;
-            block.SetFloat("_RV_Crown", crown / thickness);
+            block.SetFloat(ShaderIds.RV_Crown, crown / thickness);
             if (march)
             {
                 // Cull each receiving shell independently. A tangent light
@@ -574,12 +574,12 @@ namespace ReAtmo.RenderCore
                     float pad = pv.AircraftShadowBounds.w + 0.002f;
                     if (r < bottom-pad || r > top+reach+pad) count=0;
                 }
-                block.SetInt("_RV_AircraftCount",count);
-                block.SetVector("_RV_AircraftBounds",count>0 ? pv.AircraftShadowBounds : Vector4.zero);
+                block.SetInt(ShaderIds.RV_AircraftCount,count);
+                block.SetVector(ShaderIds.RV_AircraftBounds,count>0 ? pv.AircraftShadowBounds : Vector4.zero);
                 if (count>0)
                 {
-                    block.SetVectorArray("_RV_AircraftA",pv.AircraftShadowA);
-                    block.SetVectorArray("_RV_AircraftB",pv.AircraftShadowB);
+                    block.SetVectorArray(ShaderIds.RV_AircraftA,pv.AircraftShadowA);
+                    block.SetVectorArray(ShaderIds.RV_AircraftB,pv.AircraftShadowB);
                 }
             }
             FlatCloudLayer flat = layer.Flat;
@@ -594,17 +594,17 @@ namespace ReAtmo.RenderCore
             float drift = (float)System.Math.Sin(phase);
             float cross = (float)(1.0 - System.Math.Cos(phase));
 
-            block.SetFloat("_RV_MountainClouds",pv.CloudClearance && pv.MountainClouds ? 1 : 0);
-            block.SetFloat("_RV_TerrainLift",pv.TerrainLift && pv.TerrainRelief.x>.25f && !flat.Cirrus && flat.Jets<.5f ? 1 : 0);
-            block.SetFloat("_RV_TileActive",layer.LocalTile!=null?1:0);
-            block.SetFloat("_RV_Morphology", flat.Cirrus ? 2 : flat.WeatherTypes ? 1 : 0);
-            block.SetFloat("_RV_NativeDeck", flat.NativeAtlas && !flat.Cirrus ? 1 : 0);
+            block.SetFloat(ShaderIds.RV_MountainClouds,pv.CloudClearance && pv.MountainClouds ? 1 : 0);
+            block.SetFloat(ShaderIds.RV_TerrainLift,pv.TerrainLift && pv.TerrainRelief.x>.25f && !flat.Cirrus && flat.Jets<.5f ? 1 : 0);
+            block.SetFloat(ShaderIds.RV_TileActive,layer.LocalTile!=null?1:0);
+            block.SetFloat(ShaderIds.RV_Morphology, flat.Cirrus ? 2 : flat.WeatherTypes ? 1 : 0);
+            block.SetFloat(ShaderIds.RV_NativeDeck, flat.NativeAtlas && !flat.Cirrus ? 1 : 0);
             // Keep imported and synthetic decks on the same wind field as
             // the main deck, without changing the giant-planet presets.
             bool terrestrial = pv.Name=="Kerbin" || pv.Name=="Earth" || flat.AnnualWeather;
             float flow = WindField.Enabled ? Mathf.Clamp(flat.WindSpeed/14f,-1,1) : 0;
-            block.SetVector("_RV_Stream",new Vector4(terrestrial?1:0,flow,flat.AnnualWeather?1:0,flat.Jets));
-            block.SetVector("_RV_Regime",layer.Regime);
+            block.SetVector(ShaderIds.RV_Stream,new Vector4(terrestrial?1:0,flow,flat.AnnualWeather?1:0,flat.Jets));
+            block.SetVector(ShaderIds.RV_Regime,layer.Regime);
             // In flight the observer resolves individual updrafts. From
             // orbit keep the chart's integrated mass and its cloud bands.
             // Use atmosphere-relative height so resized planets hand off too.
@@ -613,12 +613,12 @@ namespace ReAtmo.RenderCore
             float height = (pv.CameraPosKm.magnitude-pv.RadiusKm)/airHeight;
             parcel.z = flat.NativeAtlas && !flat.Cirrus && layer.Regime.w==0
                 ? 1f-Mathf.SmoothStep(0,1,Mathf.InverseLerp(0.12f,0.32f,height)) : 0f;
-            block.SetVector("_RV_ParcelRotation",parcel);
+            block.SetVector(ShaderIds.RV_ParcelRotation,parcel);
             if(layer.LocalTile!=null)
             {
-                block.SetMatrix("_RV_TileFrame",layer.TileFrame);
-                block.SetVector("_RV_Page",layer.WeatherPage);
-                block.SetTexture("_RV_Tile",layer.LocalTile);
+                block.SetMatrix(ShaderIds.RV_TileFrame,layer.TileFrame);
+                block.SetVector(ShaderIds.RV_Page,layer.WeatherPage);
+                block.SetTexture(ShaderIds.RV_Tile,layer.LocalTile);
             }
 
             block.SetVector(ShaderIds.VolShell, new Vector4(bottom, top, Mathf.Clamp01(flat.Coverage), Mathf.Max(layer.Density, 0.01f)));
@@ -633,10 +633,10 @@ namespace ReAtmo.RenderCore
             block.SetVector(ShaderIds.VolMarch, new Vector4(steps, lights, vs.Detail ? 1f : 0f, march ? MaxDistance(pv, stormTop) : 0f));
             float stepM = vs.StepLength >= 0.5f ? vs.StepLength : 12f;
             if (flat.Cirrus) stepM *= 1.6f;
-            block.SetVector("_RV_Step", new Vector4(stepM * 0.001f, 2.8f, vs.GroundTaps, vs.ShadowWork > 0 ? vs.ShadowWork : 1f));
+            block.SetVector(ShaderIds.RV_Step, new Vector4(stepM * 0.001f, 2.8f, vs.GroundTaps, vs.ShadowWork > 0 ? vs.ShadowWork : 1f));
             block.SetVector(ShaderIds.VolLight, new Vector4(2.4f * layer.Brightness, layer.Ambient, Mathf.Clamp(vs.Downscale, 1, 8), Mathf.Clamp01(layer.ShadowStrength)));
             block.SetVector(ShaderIds.VolOffset, new Vector4(drift, drift * 0.37f + cross * 0.8f, drift * 0.21f - cross * 0.62f, ClearanceCeiling(pv, layer)));
-            block.SetFloat("_RV_Weight", pv.VolumeWeight);
+            block.SetFloat(ShaderIds.RV_Weight, pv.VolumeWeight);
             block.SetVector(ShaderIds.VolCovSize, new Vector4(layer.Coverage.width, 4f, layer.Wisps, layer.Waves));
             block.SetMatrix(ShaderIds.VolWorldToLayer, frame);
             block.SetTexture(ShaderIds.VolCoverageMap, layer.Coverage);
@@ -782,8 +782,8 @@ namespace ReAtmo.RenderCore
                 int y=(visit&2) | ((visit>>3)&1);
                 if (nx==8) x=2*x+((visit>>4)&1);
                 if (ny==8) y=2*y+((visit>>5)&1);
-                block.SetVector("_RV_Grid",new Vector4((x+0.5f-0.5f*nx)/width,(y+0.5f-0.5f*ny)/height,nx,ny));
-                block.SetVector("_RV_NativeSize",new Vector4(width,height,1f/width,1f/height));
+                block.SetVector(ShaderIds.RV_Grid,new Vector4((x+0.5f-0.5f*nx)/width,(y+0.5f-0.5f*ny)/height,nx,ny));
+                block.SetVector(ShaderIds.RV_NativeSize,new Vector4(width,height,1f/width,1f/height));
                 cb.GetTemporaryRT(PackedLight,width/nx,height/ny,0,FilterMode.Bilinear,RenderTextureFormat.ARGBHalf,RenderTextureReadWrite.Linear);
                 cb.GetTemporaryRT(PackedDepth,width/nx,height/ny,0,FilterMode.Bilinear,
                     WideMoments(pv) ? RenderTextureFormat.RGFloat : RenderTextureFormat.RGHalf,RenderTextureReadWrite.Linear);
@@ -814,24 +814,24 @@ namespace ReAtmo.RenderCore
                     ShockOverlap(pv,layer,out float bow,out float pulse);
                     if (bow>0)
                     {
-                        block.SetVector("_RV_BowTip",pv.BowShock);
-                        block.SetVector("_RV_BowFlow",pv.BowFlow);
+                        block.SetVector(ShaderIds.RV_BowTip,pv.BowShock);
+                        block.SetVector(ShaderIds.RV_BowFlow,pv.BowFlow);
                     }
-                    if (pulse>0) block.SetVector("_RV_Front",pv.PressureFront);
-                    block.SetVector("_RV_Shocks",new Vector4(bow,pulse,pv.BowSlope,0));
+                    if (pulse>0) block.SetVector(ShaderIds.RV_Front,pv.PressureFront);
+                    block.SetVector(ShaderIds.RV_Shocks,new Vector4(bow,pulse,pv.BowSlope,0));
                     // One lookup through the nearest overlying deck. Independent
                     // of camera sort order (also works above both layers).
                     VolumeCloudLayer upper = null;
                     foreach (var other in scratch)
                         if (other.BottomKm > layer.BottomKm && other.ShadowStrength > 0 &&
                             (upper == null || other.BottomKm < upper.BottomKm)) upper = other;
-                    block.SetVector("_RV_Upper", upper == null ? Vector4.zero :
+                    block.SetVector(ShaderIds.RV_Upper, upper == null ? Vector4.zero :
                         new Vector4(pv.RadiusKm + upper.Flat.AltitudeKm, upper.Flat.Coverage,
                         upper.ShadowStrength, upper.Density * upper.ThicknessKm));
                     if (upper != null)
                     {
-                        block.SetMatrix("_RV_UpperFrame", PlanetPasses.LayerMatrix(pv, upper.Flat));
-                        block.SetTexture("_RV_UpperCoverage", upper.Coverage);
+                        block.SetMatrix(ShaderIds.RV_UpperFrame, PlanetPasses.LayerMatrix(pv, upper.Flat));
+                        block.SetTexture(ShaderIds.RV_UpperCoverage, upper.Coverage);
                     }
                     else if (pv.FlatShadows && layer.Flat.NativeAtlas)
                     {
@@ -840,16 +840,16 @@ namespace ReAtmo.RenderCore
                         foreach (var ice in pv.Clouds)
                         {
                             if (!ice.NativeAtlas || !ice.Cirrus || ice.CoverageMap==null) continue;
-                            block.SetMatrix("_RV_UpperFrame",PlanetPasses.LayerMatrix(pv,ice));
-                            block.SetVector("_RC_BankRotation",ice.BankRotation(pv.Time));
-                            block.SetTexture("_RV_UpperCoverage",ice.CoverageMap);
-                            block.SetVector("_RV_Upper",new Vector4(pv.RadiusKm+ice.AltitudeKm,
+                            block.SetMatrix(ShaderIds.RV_UpperFrame,PlanetPasses.LayerMatrix(pv,ice));
+                            block.SetVector(ShaderIds.RC_BankRotation,ice.BankRotation(pv.Time));
+                            block.SetTexture(ShaderIds.RV_UpperCoverage,ice.CoverageMap);
+                            block.SetVector(ShaderIds.RV_Upper,new Vector4(pv.RadiusKm+ice.AltitudeKm,
                                 ice.MapLongitudeOffset,ice.Opacity,-ice.CoverageMap.width));
                             break;
                         }
                     }
                 }
-                block.SetFloat("_RV_LayerSide", splitShells ? (back ? -1f : 1f) : 0f);
+                block.SetFloat(ShaderIds.RV_LayerSide, splitShells ? (back ? -1f : 1f) : 0f);
                 cb.DrawProcedural(Matrix4x4.identity, material, 1, MeshTopology.Triangles, 3, 1, block);
             }
 
@@ -894,11 +894,11 @@ namespace ReAtmo.RenderCore
                         cb.DrawProcedural(Matrix4x4.identity, material, 3, MeshTopology.Triangles, 3, 1, block);
                     }
                     cb.SetGlobalTexture(ShaftMap,map);
-                    cb.SetGlobalFloat("_RV_ShaftResolution", res);
+                    cb.SetGlobalFloat(ShaderIds.RV_ShaftResolution, res);
                 }
             }
             cb.SetRenderTarget(BuiltinRenderTextureType.CameraTarget);
-            cb.SetGlobalVector("_RV_CloudBufferSize",
+            cb.SetGlobalVector(ShaderIds.RV_CloudBufferSize,
                 new Vector4(1f / width, 1f / height, scale, 0f));
             cb.SetGlobalTexture(ShaderIds.VolBuffer0, targets[0]);
             cb.SetGlobalTexture(ShaderIds.VolBuffer1, targets[1]);
@@ -954,8 +954,8 @@ namespace ReAtmo.RenderCore
             if (climate)
             {
                 var main = pv.Volumes[0];
-                block.SetMatrix("_RV_SkyFrame", PlanetPasses.LayerMatrix(pv, main.Flat));
-                block.SetVector("_RV_SkyIce", new Vector4(main.Flat.SurfaceClimate && !main.Flat.NativeAtlas && !main.Flat.Cirrus &&
+                block.SetMatrix(ShaderIds.RV_SkyFrame, PlanetPasses.LayerMatrix(pv, main.Flat));
+                block.SetVector(ShaderIds.RV_SkyIce, new Vector4(main.Flat.SurfaceClimate && !main.Flat.NativeAtlas && !main.Flat.Cirrus &&
                     main.Regime.w == 0 ? 1 : 0, 1, pv.RadiusKm + 8.8f, pv.RadiusKm + Mathf.Min(83, pv.Medium.Height * 0.86f)));
                 if (!shadow)
                 {
@@ -964,7 +964,7 @@ namespace ReAtmo.RenderCore
                     block.SetTexture(ShaderIds.VolCoverageMap, main.Coverage);
                 }
             }
-            else block.SetVector("_RV_SkyIce", Vector4.zero);
+            else block.SetVector(ShaderIds.RV_SkyIce, Vector4.zero);
             block.SetVector(ShaderIds.VolEnable, new Vector4(pv.CloudBuffer ? 1f : 0f, shadow ? 1f : 0f, shadow ? pv.ShaftStrength : 0f, 0f));
             // Orbital snow follows the storm map even above the volume.
             // It used to overwrite the shadow bindings in this case.
@@ -974,7 +974,7 @@ namespace ReAtmo.RenderCore
                 FillDensityLayer(block, pv, pv.ShadowLayer, pv.ShadowSettings);
             else
             {
-                block.SetFloat("_RV_Weight", pv.VolumeWeight);
+                block.SetFloat(ShaderIds.RV_Weight, pv.VolumeWeight);
                 if (!climate) block.SetTexture(ShaderIds.VolCoverageMap, Texture2D.blackTexture);
             }
         }

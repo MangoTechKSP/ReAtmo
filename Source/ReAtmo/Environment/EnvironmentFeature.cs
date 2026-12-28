@@ -35,7 +35,7 @@ namespace ReAtmo
         internal readonly BlastHistory Blasts = new BlastHistory();
         readonly StormField stormField=new StormField();
         CelestialBody stormOwner;
-        BoolSetting glStormFeedback,cloudLightning;
+        BoolSetting glStormFeedback,cloudLightning,weatherEvents;
         readonly WheelWeather wheels=new WheelWeather();
         readonly WaterTrail waterTrail=new WaterTrail();
         readonly JetHeatHistory heatMarks = new JetHeatHistory();
@@ -69,7 +69,8 @@ namespace ReAtmo
         float gravity;
         sealed class ViewMotion
         {
-            public Vector3 Anchor, Forward;
+            public Vector3 Anchor, Forward, Drift;
+            public double DriftTime=double.NaN;
             public double Time=double.NaN;
             public float Water, Snow, Fly;
             public bool Under, Ready;
@@ -119,6 +120,7 @@ namespace ReAtmo
             mountainClouds=b.Bool("mountainClouds",true);
             interaction=b.Bool("interaction",true);
             weather=b.Bool("weather",false);
+            weatherEvents=b.Bool("weatherEvents",true);
             cloudLightning=b.Bool("cloudLightning",true);
             tornadoes=b.Bool("tornadoes",true);
             explosions=b.Bool("explosions",true);
@@ -415,6 +417,35 @@ namespace ReAtmo
             if(ship) shift=direction*Mathf.Min(width*0.92f,9);
             Vector3 east=view.WaterEast;
             return new Vector4(Vector3.Dot(east,shift),Vector3.Dot(Vector3.Cross(up,east),shift),width,strength);
+        }
+
+        string weatherKey;
+        int weatherFrame=-100;
+        internal string CurrentWeather => weather.Value && weatherEvents.Value && IsRunning &&
+            Time.frameCount-weatherFrame<=1 ? weatherKey : null;
+
+        void PopulateEvents(PlanetView view, Vector4 column, bool ocean, Vector3 air, Vector3 up)
+        {
+            float terrain=view.SnowSurface.w;
+            float temperature=view.GroundKelvin;
+            float speed=view.Moisture;
+            float humidity=Mathf.Clamp01(climate.w+0.15f*vapour);
+            float dry=WeatherEvents.DryAir(humidity,column.y,ocean);
+            bool readable=stormField.Recent(view.StormLayer,view.Time,Time.realtimeSinceStartup,
+                view.WorldToBody.MultiplyVector(view.CameraPosKm));
+            view.WeatherEvents=new Vector4(1,temperature,terrain,dry);
+            view.Suspension=WeatherEvents.Suspension(column,temperature,speed,
+                Vector3.Dot(up,view.SunDir),humidity,ocean,snowCover.Value,readable);
+            var motion=MotionOf(view);
+            double dt=view.Time-motion.DriftTime;
+            if (!(dt>=0 && dt<60)) motion.Drift=Vector3.zero;
+            else if (dt>0)
+                motion.Drift=WrapAnchor((Vector3d)motion.Drift+
+                    (Vector3d)view.WorldToBody.MultiplyVector(air)*(dt*0.76));
+            motion.DriftTime=view.Time;
+            view.WeatherAdvection=motion.Drift;
+            weatherKey=WeatherEvents.Describe(column,view.Suspension,temperature,speed,dry);
+            weatherFrame=Time.frameCount;
         }
 
         void LocalWeather(PlanetView view, Vector3 up,Vector4 column,float altitude,float clock,
@@ -1021,6 +1052,8 @@ namespace ReAtmo
             if(rainy && localEffects)
             {
                 pv.Moisture=air.magnitude;
+                if(weatherEvents.Value && pv.UnitsToKm<=0.001f && alt<12)
+                    PopulateEvents(pv,column,oceanSurface,air,up);
                 if(craft!=null)
                     pv.SnowExclusion=new Vector4(offset.x,offset.y,offset.z,Mathf.Max(0.001f,craft.vesselSize.magnitude*0.00048f));
                 LocalWeather(pv,up,column,alt,clock,oceanSurface,a.VolumeLayers[0].Flat);

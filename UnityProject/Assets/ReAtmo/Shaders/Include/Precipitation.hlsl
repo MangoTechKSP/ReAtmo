@@ -30,6 +30,40 @@ Drop DropVert(uint vertex:SV_VertexID)
         _RE_Weather.y/max(0.0001,_RE_Weather.x+_RE_Weather.y);
     float snow=1-step(snowFraction,shape.z);
     float3 velocity=lerp(0.48,0.81,snow)*_RE_Wind.xyz - up*lerp(6+3*shape.x,0.55+1.1*shape.y,snow);
+    float kind=snow; // 0 rain, 1 snow, 2 hail, 3 graupel, 4 drizzle, 5 wet aggregates
+    float gust=0;
+    float4 eventColumn=0;
+    UNITY_BRANCH if(_RW_Events.x>0 && _RW_Parameters.x>0.5)
+    {
+        // The 128 m lattice fits well inside a single 1.5 km weather cell.
+        // Use its centre for phase selection and reuse the same chart fetch.
+        eventColumn=SampleStorm(0);
+        float rate=eventColumn.r;
+        float deep=smoothstep(0.54,0.91,eventColumn.a)*smoothstep(0.50,0.94,rate);
+        float cold=1-smoothstep(271,280,_RW_Events.y);
+        float seed=frac(shape.x*7.19+shape.y*3.43);
+        float hail=deep*(1-cold)*(1-smoothstep(292,301,_RW_Events.y))*0.32;
+        float graupel=cold*smoothstep(0.16,0.70,rate)*smoothstep(0.30,0.69,eventColumn.a)*0.66;
+        float wet=1-smoothstep(0.7,3.8,abs(_RW_Events.y-273.15));
+        if(seed<hail || seed<hail+graupel)
+        {
+            bool hard=seed<hail;
+            kind=hard ? 2 : 3;
+            float fall=hard ? 13+12*shape.y : 1.7+2.3*shape.y;
+            velocity=(hard ? 0.24 : 0.68)*_RE_Wind.xyz-up*fall;
+        }
+        else if(snow>0 && seed<wet)
+        {
+            kind=5;
+            velocity=0.74*_RE_Wind.xyz-up*(1.05+1.35*shape.y);
+        }
+        else if(snow==0 && seed<(1-smoothstep(0.07,0.32,rate))*(1-cold))
+        {
+            kind=4;
+            velocity=0.87*_RE_Wind.xyz-up*(0.75+1.35*shape.y);
+        }
+        gust=smoothstep(6,17,_RW_Parameters.w)*smoothstep(0.30,0.88,rate);
+    }
     float3 advect=mul((float3x3)_RE_Body,velocity);
     // Anchor is the camera in body metres and is rewritten every frame.
     // The lattice stays planet-fixed, so a still camera sees only falling
@@ -38,7 +72,15 @@ Drop DropVert(uint vertex:SV_VertexID)
     float3 pos=(frac(rnd+(advect*_RE_Weather.w-_RE_Anchor.xyz)/box)-0.5)*box;
     float fade=1-smoothstep(0.34,0.50,max(abs(pos.x),max(abs(pos.y),abs(pos.z)))/box);
     float3 center=mul(pos,(float3x3)_RE_Body);
-    if(snow>0)
+    // Integrate gusts over a bounded displacement. Multiplying a varying
+    // gust speed by universal time would teleport the entire particle field.
+    if(gust>0)
+    {
+        float wave=_RE_Weather.w*(6.283185*863/4096)+dot(rnd,float3(1.7,0.9,2.1));
+        center+=_RE_Wind.xyz*(0.064*gust*sin(wave));
+        velocity+=_RE_Wind.xyz*(0.085*gust*cos(wave));
+    }
+    if(kind==1 || kind==5)
     {
         float3 sway=sin(_RE_Weather.w*(1.3+shape.x)+rnd*6.283185);
         sway-=up*dot(up,sway);
@@ -47,7 +89,8 @@ Drop DropVert(uint vertex:SV_VertexID)
     if(_RW_Parameters.x>0.5)
     {
         float altitude=length(_RA_CamPos.xyz)-_RA_Radii.x + 0.001*dot(center,up);
-        float4 storm=SampleStorm(center*0.001);
+        float4 storm=eventColumn;
+        UNITY_BRANCH if(_RW_Events.x<=0) storm=SampleStorm(center*0.001);
         fade*=smoothstep(0.02,0.5,storm.r)*(1-smoothstep(_RW_Parameters.y-0.1,_RW_Parameters.y+0.25,altitude));
     }
     // Deflect only nearby drops. Never multiply a moving nozzle by world time.
@@ -79,8 +122,17 @@ Drop DropVert(uint vertex:SV_VertexID)
     float2 dir=len<0.002 ? float2(0,1) : delta/len;
     float width=clamp((0.38+shape.y*0.56)*2.4/max(1,clip.w),0.69,1.48);
     if(snow>0) width=clamp((0.0028+shape.x*shape.x*0.010)/(_RA_March.z*max(0.7,clip.w)),0.74,5.6);
+    float aspect=lerp(clamp(len*0.5,1,21),width,snow);
+    if(kind==2 || kind==3)
+    {
+        float diameter=kind==2 ? 0.004+0.010*shape.y : 0.001+0.003*shape.y;
+        width=clamp(diameter/(_RA_March.z*max(0.7,clip.w)),0.74,4.5);
+        aspect=width+min(0.22*len,width*1.3);
+    }
+    else if(kind==4) { width*=0.78; aspect=clamp(len*0.26,0.85,5); fade*=0.55; }
+    else if(kind==5) { width*=1.36; aspect=width*1.13; }
     float2 corner=float2((k==0u || k==3u || k==5u)?-1:1,k==2u || k>=4u?1:-1);
-    float2 offset=dir*corner.y*lerp(clamp(len*0.5,1,21),width,snow)+float2(dir.y,-dir.x)*width*corner.x;
+    float2 offset=dir*corner.y*aspect+float2(dir.y,-dir.x)*width*corner.x;
     clip.xy+=offset*(2/_ScreenParams.xy)*clip.w;
     clip.y*=_ProjectionParams.x*_RA_Flip.x;
     clip.z=clip.w*0.5;
@@ -88,7 +140,7 @@ Drop DropVert(uint vertex:SV_VertexID)
     o.vertex=clip; o.uv=corner;
     o.flake=float2(rnd.x*6.283185+_RE_Weather.w*(shape.y-0.5)*3,width);
     if(clip.w<0.3 || fade<0.001) o.vertex=float4(3,3,0,1);
-    o.data=float4(clip.w,fade*(0.19+0.19*shape.z)*smoothstep(0.4,1.5,clip.w),snow,saturate(dot(up,_RA_SunDir.xyz)*3));
+    o.data=float4(clip.w,fade*(0.19+0.19*shape.z)*smoothstep(0.4,1.5,clip.w),kind,saturate(dot(up,_RA_SunDir.xyz)*3));
     return o;
 }
 float4 DropFrag(Drop i):SV_Target
@@ -108,7 +160,8 @@ float4 DropFrag(Drop i):SV_Target
     if(RaySphere(_RA_CamPos.xyz,dropDir,_RA_Radii.x,dropG0,dropG1) && dropG0>0)
         clip(dropG0*max(-dropView.z,1e-4)/max(_RA_Radii.w,1e-6)-i.data.x);
     float profile=saturate(1-dot(i.uv,i.uv));
-    if(i.data.z>0 && i.flake.y>1.5)
+    float kind=i.data.z;
+    if(kind==1 && i.flake.y>1.5)
     {
         // Six irregular lobes only on resolved flakes. Distant flakes
         // keep an area-filtered core instead of shimmering spokes.
@@ -123,7 +176,23 @@ float4 DropFrag(Drop i):SV_Target
         float aa=0.72/i.flake.y;
         profile=lerp(profile,1-smoothstep(edge-aa,edge+aa,r),smoothstep(1.5,3.8,i.flake.y));
     }
-    float alpha=profile*i.data.y*lerp(1,2.45,i.data.z)/(1+0.014*i.data.x);
-    return float4(lerp(float3(0.79,0.85,0.91),float3(0.91,0.96,1),i.data.z)*
+    if(kind==5 && i.flake.y>1.5)
+    {
+        float2 axis=float2(cos(i.flake.x),sin(i.flake.x));
+        float2 lobe=i.uv+axis*0.33;
+        profile=max(profile,0.74*saturate(1-2.7*dot(lobe,lobe)));
+    }
+    float frozen=(kind==0 || kind==4) ? 0 : 1;
+    float alpha=profile*i.data.y*lerp(1,2.45,frozen)/(1+0.014*i.data.x);
+    if(kind==2 || kind==3)
+    {
+        // Clear ice has a cool translucent core and a compact glint.
+        // Rimed snow pellets scatter more uniformly.
+        float2 glint=i.uv-float2(0.24,0.30);
+        float shine=saturate(1-6*dot(glint,glint));
+        float3 pellet=kind==2 ? float3(0.59,0.75,0.84)+0.60*shine*shine : float3(0.90,0.94,0.96);
+        return float4(pellet*(0.17+0.83*i.data.w+_RE_Weather.z),saturate(alpha*(kind==2 ? 0.86 : 1.12)));
+    }
+    return float4(lerp(float3(0.79,0.85,0.91),float3(0.91,0.96,1),frozen)*
         (0.17+0.83*i.data.w+_RE_Weather.z),alpha);
 }

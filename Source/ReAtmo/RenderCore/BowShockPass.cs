@@ -114,13 +114,13 @@ namespace ReAtmo.RenderCore
             Vector2 offset = new Vector2(rect.x * iw, rect.y * ih);
             PlanetPasses.FillCommon(view, cam, settings);
             var block = PlanetPasses.block;
-            block.SetVector("_RB_Tip", pulse ? view.RefractionFront : view.BowShock);
-            block.SetVector("_RB_Axis", view.BowFlow);
-            block.SetVector("_RB_Clip", new Vector4(view.TrailNearClipKm, view.TrailFarClipKm,
+            block.SetVector(ShaderIds.RB_Tip, pulse ? view.RefractionFront : view.BowShock);
+            block.SetVector(ShaderIds.RB_Axis, view.BowFlow);
+            block.SetVector(ShaderIds.RB_Clip, new Vector4(view.TrailNearClipKm, view.TrailFarClipKm,
                 view.CloudBuffer ? view.VolumeWeight : 0, 0));
-            block.SetVector("_RB_Crop", new Vector4(offset.x, offset.y, 1 / scale.x, 1 / scale.y));
-            block.SetVector("_RB_Pixel", new Vector4(iw, ih, view.BowSlope, pulse ? view.RefractionGain : 0));
-            block.SetVector("_RB_Heat", new Vector4(pulse ? 0 : view.PlasmaPreview ? view.PlasmaActualHeat : view.PlasmaCenter.w, (float)(view.Time % 512), 0, 0));
+            block.SetVector(ShaderIds.RB_Crop, new Vector4(offset.x, offset.y, 1 / scale.x, 1 / scale.y));
+            block.SetVector(ShaderIds.RB_Pixel, new Vector4(iw, ih, view.BowSlope, pulse ? view.RefractionGain : 0));
+            block.SetVector(ShaderIds.RB_Heat, new Vector4(pulse ? 0 : view.PlasmaPreview ? view.PlasmaActualHeat : view.PlasmaCenter.w, (float)(view.Time % 512), 0, 0));
             cb.GetTemporaryRT(Scene, (int)rect.width, (int)rect.height, 0, FilterMode.Bilinear,
                 settings.HdrTarget ? RenderTextureFormat.DefaultHDR : RenderTextureFormat.Default);
             cb.Blit(BuiltinRenderTextureType.CurrentActive, Scene, scale, offset);

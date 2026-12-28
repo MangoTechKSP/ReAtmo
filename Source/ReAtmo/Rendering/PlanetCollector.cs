@@ -94,6 +94,7 @@ namespace ReAtmo.Rendering
             pv.CloudStroke=Vector4.zero;
             pv.Season=pv.SnowSurface=pv.SnowExclusion=Vector4.zero;
             pv.GroundKelvin=pv.FreezeFraction=pv.Moisture=0;
+            pv.WeatherEvents=pv.Suspension=pv.WeatherAdvection=Vector4.zero;
             pv.Lens=pv.SurfaceFlow=pv.CamMotion=pv.Strike=Vector4.zero;
             pv.RadiusKm = (float)(a.RadiusM / 1000.0);
             pv.Aurora = a.AtmosphereHeightM>0 || a.HasAtmosphere ? Aurora.For(a.Body) : default(Aurora);
@@ -168,7 +169,11 @@ namespace ReAtmo.Rendering
                 var layers = drawFlat ? a.MenuLayers : null;
                 if (!PlanetPasses.IsVisible(pv,cam,FlatRadius(pv,layers))) continue;
                 a.BindSurface(renderer);
-                if (layers != null) AddFlatLayers(pv,layers);
+                if (layers != null)
+                {
+                    a.BindScaledMap(renderer, surface);
+                    AddFlatLayers(pv,layers);
+                }
                 e.Views.Add(pv);
             }
         }
@@ -203,8 +208,9 @@ namespace ReAtmo.Rendering
                 ScaledMaterial kind = ClassifyScaledMaterial(surface);
                 bool mirageGasGiant = kind == ScaledMaterial.MirageGasGiant;
                 if (mirageGasGiant) pv.WorldToBody = BodyRotation(b);
-                bool nativeBands = BindScaledShape(pv, surface, kind);
-                var layers = drawFlat && (!nativeBands || !UseNativeBands(a.Config)) ? a.MenuLayers : null;
+                BindScaledShape(pv, surface, kind);
+
+                var layers = drawFlat ? a.MenuLayers : null;
                 // Visibility uses Medium.TopRadius even before the LUT textures are ready.
                 if (!PlanetPasses.IsVisible(pv,cam,FlatRadius(pv,layers))) continue;
                 pv.Luts = a.LutsReady ? a.Luts : null;
@@ -213,7 +219,11 @@ namespace ReAtmo.Rendering
                 pv.Time = rc.Frame.UniversalTime;
                 if (!localDrawsMain && b.Body == rc.Frame.MainBody)
                     CollectVolumes(rc, pv, a);
-                if (layers != null) AddCloudShells(pv, a);
+                if (layers != null)
+                {
+                    a.BindScaledMap(renderer, surface);
+                    AddCloudShells(pv, a);
+                }
 
                 pv.UseMeshSurface = UsesMirageScaledSurface(renderer, cam, kind);
                 pv.UseDepth = pv.UseMeshSurface;
@@ -274,11 +284,6 @@ namespace ReAtmo.Rendering
             return radius;
         }
 
-        private static bool UseNativeBands(Config.BodyConfig config)
-        {
-            return config?.Profile == "SolarSystem" || config?.Profile == "Automatic";
-        }
-
         private enum ScaledMaterial { Other, Mirage, MirageGasGiant }
         private static readonly int Oblateness = Shader.PropertyToID("_Oblateness");
 
@@ -294,11 +299,10 @@ namespace ReAtmo.Rendering
             }
         }
 
-        private static bool BindScaledShape(PlanetView view, Material material, ScaledMaterial kind)
+        private static void BindScaledShape(PlanetView view, Material material, ScaledMaterial kind)
         {
-            if (kind != ScaledMaterial.MirageGasGiant || !material.HasProperty(Oblateness)) return false;
+            if (kind != ScaledMaterial.MirageGasGiant || !material.HasProperty(Oblateness)) return;
             view.AtmosphereFrame = SpheroidFrame(material, view.WorldToBody);
-            return true;
         }
 
         private static Matrix4x4 SpheroidFrame(Material material, Matrix4x4 rotation)
@@ -376,14 +380,14 @@ namespace ReAtmo.Rendering
                 try { env.Blasts.CloudFront(pv, rc, b.Body); }
                 catch (System.Exception ex) { env.Faulted=true; Log.Exception("pressure front", ex); }
             }
-            bool nativeBands = false;
-            if (b.Body.pqsController == null && b.ScaledRenderer != null)
+            if (b.Body.pqsController == null || a.NeedsScaledMap)
             {
-                Material surface = b.ScaledRenderer.sharedMaterial;
-                nativeBands = BindScaledShape(pv, surface, ClassifyScaledMaterial(surface));
+                Renderer renderer = b.ScaledRenderer;
+                Material surface = renderer != null ? renderer.sharedMaterial : null;
+                BindScaledShape(pv, surface, ClassifyScaledMaterial(surface));
+                a.BindScaledMap(renderer, surface);
             }
-            if (!nativeBands || !UseNativeBands(a.Config))
-                AddCloudShells(pv, a);
+            AddCloudShells(pv, a);
             cities.Collect(pv,b);
             e.Views.Add(pv);
         }
@@ -422,9 +426,12 @@ namespace ReAtmo.Rendering
         private static void AddFlatLayers(PlanetView pv, List<FlatCloudLayer> layers, bool addProxyOccluders = true)
         {
             if (!FeatureRegistry.Get<FlatCloudFeature>().CanDraw) return;
-            pv.Clouds.AddRange(layers);
             foreach (var layer in layers)
+            {
+                if (!layer.HasCoverage) continue;
+                pv.Clouds.Add(layer);
                 if (addProxyOccluders || !layer.VolumeProxy) pv.SunOccluders.Add(layer);
+            }
         }
 
         /// <param name="camLocal">Camera position in the local (unscaled) world, metres.</param>

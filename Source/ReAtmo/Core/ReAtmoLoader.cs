@@ -74,6 +74,7 @@ namespace ReAtmo
                     Log.Info(Loc.T(item.Value) + " -> " + item.Key);
 
                 SettingsStore.Load();
+                UI.Loc.LoadLanguage();
 #if DEBUG
                 DevConfig.Load();
 #endif

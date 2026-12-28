@@ -34,7 +34,7 @@ ReAtmo targets KSP 1.12.x and is a ground-up visual system spanning rendering th
 - **Parallax Continued** is recommended. Choose terrain and texture packs that match your planetary system.
 - ReAtmo scans loaded plugins once on each game launch. Check **Overview** for detected mods, affected controls and automatic handoffs. Restart after changing plugins. The scan leaves your saved settings intact.
 
-| Mod or combination | What happens in 1.5.10 |
+| Mod or combination | What happens in 1.5.11 |
 | --- | --- |
 | **Scatterer**, **Environmental Visual Enhancements (EVE / EVE Redux)**, **Blackrack’s Volumetric Clouds** with those runtimes | **Incompatible.** ReAtmo stays off when it finds Scatterer or the EVE runtime. Remove the competing render plugins, including copies bundled with visual packs. |
 | StockVolumetricClouds, StockScatterConfigs, other EVE or Scatterer packs | Remove any required competing plugins. Configuration files alone are allowed as import sources. Some effects cannot be converted. |
@@ -51,7 +51,7 @@ ReAtmo targets KSP 1.12.x and is a ground-up visual system spanning rendering th
 | PlanetShine, Planet Fall Effects, Reentry Particle Effect Renewed | Check reflected celestial light, precipitation or reentry particles for duplicate effects. |
 | GroundBlastFx, KerbalFX ImpactPuffs / RoverDust | Check exhaust spray and wheel dust. Other KerbalFX components are independent. |
 | Kopernicus sun flares, replacement stock water textures | ReAtmo can cover the original flare and water. Disable the ReAtmo lens effect to use a Kopernicus flare. |
-| Sol / RSS, Mirage, Parallax | Keep the planetary assets. ReAtmo supplies the atmosphere, clouds and local ocean. Mirage can supply terrain, displacement, city lights and native giant-planet bands. Shader-only terrain displacement can exceed the sampled terrain. |
+| Sol / RSS, Mirage, Parallax | Keep the planetary assets. ReAtmo supplies the atmosphere, clouds and local ocean. Mirage can supply terrain, displacement, city lights and oblate planet geometry. Cloud selection is independent of the surface shader. Shader-only terrain displacement can exceed the sampled terrain. |
 
 The table describes detection rules and likely visual overlaps. Live combinations with TUFX, Deferred, Mirage, FAR and other plugins still need KSP testing.
 
@@ -134,6 +134,10 @@ The DLL has fallback atmosphere profiles for Venus, Earth, Mars, Jupiter, Saturn
 
 The default Earth profile gives the low clouds an 8.2 km layer starting at 1.27 km, with up to 1.8 km of additional clearance for rising cloud tops. Local weather determines how much of that space fills. All three distances scale with the planetary radius. Earth’s ATMOSPHERE node exposes `hdrDaylightGain` for the local HDR camera and `oceanDaylight` for sunlit deep water. The HDR gain fades out at sunset and with altitude. Post-processing presets can still affect the result.
 
+**Solar System clouds.** Mars uses sparse, high ice wisps. Jupiter and Saturn use warm scattering, while Uranus and Neptune retain distinct blue-green tones. Choose **SolarSystem** for an individual body in **Profiles** to use these settings if an imported profile takes priority.
+
+The four giant planets and automatic gas giants use flat layers with `climate = scaled`. ReAtmo looks for a cloud texture or colour map on the planet material. If neither works, it checks the body's EVE cloud settings and then the optional Sol `mapPrefix` with `_Clouds` or `_Color`. The map must be a 2:1 global texture. Tile atlases, tiny placeholders and virtual texture page tables are unsuitable. Without a compatible map the atmosphere remains visible and ReAtmo draws no extra cloud shell or shadow. No planet textures are redistributed.
+
 The stock and Solar System profiles vary limb haze, cloud spacing, wind and erosion by body. Pluto has a thin blue haze layer. The embedded `REATMO_REFLECTORS` table gives each listed world its own reflected-light tint. Airless moons can colour the night sky on another body without acquiring an atmosphere. The game's albedo, visible phase and eclipse geometry still determine brightness.
 
 Map view and the tracking station always use 2D cloud layers. Their HDR cameras brighten atmospheric scattering and clouds independently of the surface. On Mirage main menu planets, ReAtmo also brightens the air and clouds and omits cloud coronas, ice halos and glories. Post-processing can still affect menu text and the background.
@@ -141,6 +145,14 @@ Map view and the tracking station always use 2D cloud layers. Their HDR cameras 
 With both cloud renderers enabled in flight, the main planet keeps its volumetric deck through one radius above sea level. The transition to distant shells finishes at 1.5 radii. This corresponds to 600–900 km above stock Kerbin and 6,371–9,557 km above a 6,371 km Earth. The same rule uses the actual body radius in rescaled systems. Other planets in the view use shells.
 
 **Rain, snow, mist and lightning** is off by default. Select **Atmospheric scattering → Compositing → Scene copy**, then turn it on under **Wind and local environment**. Precipitation needs a volumetric cloud layer on Kerbin, Earth, Laythe or a compatible ocean world. **Cloud illumination by lightning** controls the glow in convective decks, including their distant shells. The light follows the evolving cloud field and game time. The local discharge can also light the cloud above it. The storm cells and light transport are visual approximations.
+
+**Additional weather events** is on by default within the optional weather system. To use it, choose **Atmospheric scattering → Compositing → Scene copy** and enable **Rain, snow, mist and lightning**. Turn off **Additional weather events** to keep the original rain and snow treatment. The extra effects reuse the local weather map and existing rendering passes.
+
+- Light warm rain breaks into short, fine drizzle. Near freezing, larger wet flakes mix with rain. Cold showers can produce soft graupel, while intense, deep cells in warmer air can produce faster, glinting hail.
+- In strong winds, rain and snow squalls sweep across the view. Snow reduces visibility more quickly than rain. In dry air, faint streaks of virga end below the cloud without creating surface water.
+- Wind lifts cold, settled snow over land when snow accumulation is enabled. Warm, dry ground can raise dust. Cold, calm conditions over open water can produce sea smoke, while strong winds carry spray above the sea.
+
+**Overview → Local weather** shows a dominant nearby event when one can be identified. It describes the local camera area. The separate Earth cyclone forecast still follows the planetary chart. Chart readback is needed for local rain reports and land-based drifting snow or dust. A missing chart is never treated as proof of dry land. The visual estimates use cloud depth, temperature, humidity, surface state and wind. Hail does not damage parts and squalls do not add forces.
 
 **Seasons and snowfall.** Latitude and the Sun's angle relative to the planet's equator determine daily sunlight, including polar day and night. The visual temperature estimate also drops with elevation. With axial tilt, a winter storm can leave snow in one hemisphere while snow thaws in the other. TiltEm is optional. ReAtmo leaves KSP's thermal simulation unchanged.
 
@@ -193,7 +205,7 @@ In scaled space, cloud clearance can use visible main-body terrain depth when th
 
 **Bow shock refraction** bends the view along a detached front in supersonic flight. Its strength follows the measured airflow.
 
-**Entry effects and F7.** Press **F7** in flight to adjust entry effects. The panel follows KSP’s language. Use the language button to cycle through English, Simplified Chinese, Traditional Chinese, Russian, Japanese, German, French, Spanish, Brazilian Portuguese and Italian. Choose **KSP** to follow the game again. The **General** tab controls onset speed, quality and stock effects. Keep ReAtmo atmosphere, local environment and reentry plasma enabled. Simulated entries, heat overrides and the live geometry readout are available only in Debug builds.
+**Entry effects and F7.** Press **F7** in flight to adjust entry effects. The panel follows the main ReAtmo language by default. Use the language button to cycle through English, Simplified Chinese, Traditional Chinese, Russian, Japanese, German, French, Spanish, Brazilian Portuguese and Italian. Choose **Auto** to follow the main panel again. The **General** tab controls onset speed, quality and stock effects. Keep ReAtmo atmosphere, local environment and reentry plasma enabled. Simulated entries, heat overrides and the live geometry readout are available only in Debug builds.
 
 The bow, skin, plasma, interior light and sparks have separate controls. The **Wake** page adjusts the near envelope, how long the wake retains its width before diffusing and the response to the measured hull. The three quality levels vary the sampling and spark budget. F7 also offers three starting looks and five named slots. Changes stay in ReAtmo's own `PluginData/entry-look.cfg` with a backup copy. Saved looks leave the shared speed threshold, master switch and stock-effects preference alone.
 
@@ -231,7 +243,9 @@ The primary and secondary **rainbows** use the Sun's position and the optical pa
 
 The atmosphere, cloud renderers, weather, airflow, flight trails, optics and vessel reflections have feature controls. Ocean spectrum and screen-space reflections can be disabled independently, and cloud light shafts share the main GPU work budget.
 
-The settings interface has built-in labels and messages for English, Simplified and Traditional Chinese, Russian, Japanese, German, French, Spanish, Brazilian Portuguese and Italian. Installed KSP translations take precedence.
+The settings interface has built-in labels and messages for English, Simplified and Traditional Chinese, Russian, Japanese, German, French, Spanish, Brazilian Portuguese and Italian. Choose **Overview → Language** to override the game language. **Follow KSP** restores automatic selection and uses installed translations when available. The main preference is saved in `PluginData/settings.cfg`. F7 has its own temporary override.
+
+**Reset** restores the factory default beside a setting. It discards unfinished input in that field and leaves other settings alone. A global profile resets to automatic selection. Individual bodies return to following the global profile. **Reset quality** restores just the preset-controlled options. It keeps custom shortcuts, profile overrides and saved entry looks.
 
 Ocean transmission uses the depth of the first submerged surface along the ray. This keeps a shallow aircraft visible over deep water and lets longer paths absorb and scatter its light. The reentry wake grows from the vessel's cross-section into diffuse downstream strands, using cached bounds from visible hull meshes.
 
