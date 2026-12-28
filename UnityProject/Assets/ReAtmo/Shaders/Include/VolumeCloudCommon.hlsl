@@ -1208,7 +1208,7 @@ float4 SampleCloudBuffers(float2 uv, PlanetRay ray, out float distance)
     // ray to sea level. The march already clipped each ray to its own globe.
     // Reproject the filtered centroid onto this ray instead of punching
     // holes in low decks. Actual foreground geometry retains strict depth.
-    bool reduced = _RV_CloudBufferSize.z >= 1.5;
+    bool reduced = _RV_CloudBufferSize.z > 1.0;
     // A coarse footprint can straddle the limb well before orbital altitude.
     // Restrict the correction to the analytic globe. A nearer scene surface
     // (vessel, ridge or displaced mesh) still rejects the filtered sample.
@@ -1249,6 +1249,7 @@ float4 SampleCloudBuffers(float2 uv, PlanetRay ray, out float distance)
     // At orbital scale bilinear reconstruction already spans multiple
     // cloud systems. Four more depth-dependent taps add a moving grid.
     float reconstruction = 1.0 - smoothstep(0.045, 0.12, (ray.originRadius - _RA_Radii.x) / _RA_Radii.x);
+    reconstruction *= smoothstep(1.25, 2.0, _RV_CloudBufferSize.z);
     if (!reduced || reconstruction <= 0.0) return lerp(clearCloud, centre, _RV_Weight);
     // The buffer may round down at odd target sizes. Use its actual texel size,
     // including on paths which do not bind a cloud shadow caster.

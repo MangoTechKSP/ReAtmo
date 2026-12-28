@@ -236,7 +236,7 @@ Shader "ReAtmo/Clouds/Volume"
                 // The corner gather replaces all four scene-depth fields on coarse pixels.
                 // A displaced scaled surface needs the exact depth path, including
                 // its ellipsoid path scale and the below-sea-level mesh exception.
-                bool coarseDepth = _RA_Flags.x > 0.5 && _RA_Flags.x < 1.5 && _RV_Light.z > 1.5 && _RA_March.w < 0.5;
+                bool coarseDepth = _RA_Flags.x > 0.5 && _RA_Flags.x < 1.5 && _RV_Light.z > 1.0 && _RA_March.w < 0.5;
                 PlanetRay ray = BuildPlanetRay(i, !coarseDepth);
                 if (BehindBody(ray.worldDir)) discard;
 

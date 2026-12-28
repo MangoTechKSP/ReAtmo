@@ -33,7 +33,7 @@ ReAtmo targets KSP 1.12.x and is a ground-up visual system spanning rendering th
 - **Parallax Continued** is recommended. Choose terrain and texture packs that match your planetary system.
 - ReAtmo scans loaded plugins once on each game launch. Check **Overview** for detected mods, affected controls and automatic handoffs. Restart after changing plugins. The scan leaves your saved settings intact.
 
-| Mod or combination | What happens in 1.5.8 |
+| Mod or combination | What happens in 1.5.9 |
 | --- | --- |
 | **Scatterer**, **Environmental Visual Enhancements (EVE / EVE Redux)**, **Blackrack’s Volumetric Clouds** with those runtimes | **Incompatible.** ReAtmo stays off when it finds Scatterer or the EVE runtime. Remove the competing render plugins, including copies bundled with visual packs. |
 | StockVolumetricClouds, StockScatterConfigs, other EVE or Scatterer packs | Remove any required competing plugins. Configuration files alone are allowed as import sources. Some effects cannot be converted. |
@@ -133,6 +133,8 @@ The DLL has fallback atmosphere profiles for Venus, Earth, Mars, Jupiter, Saturn
 
 The default Earth profile gives the low clouds an 8.2 km layer starting at 1.27 km, with up to 1.8 km of additional clearance for rising cloud tops. Local weather determines how much of that space fills. All three distances scale with the planetary radius. Earth’s ATMOSPHERE node exposes `hdrDaylightGain` for the local HDR camera and `oceanDaylight` for sunlit deep water. The HDR gain fades out at sunset and with altitude. Post-processing presets can still affect the result.
 
+The stock and Solar System profiles vary limb haze, cloud spacing, wind and erosion by body. Pluto has a thin blue haze layer. The embedded `REATMO_REFLECTORS` table gives each listed world its own reflected-light tint. Airless moons can colour the night sky on another body without acquiring an atmosphere. The game's albedo, visible phase and eclipse geometry still determine brightness.
+
 Map view and the tracking station always use 2D cloud layers. Their HDR cameras brighten atmospheric scattering and clouds independently of the surface. On Mirage main menu planets, ReAtmo also brightens the air and clouds and omits cloud coronas, ice halos and glories. Post-processing can still affect menu text and the background.
 
 With both cloud renderers enabled in flight, the main planet keeps its volumetric deck through one radius above sea level. The transition to distant shells finishes at 1.5 radii. This corresponds to 600–900 km above stock Kerbin and 6,371–9,557 km above a 6,371 km Earth. The same rule uses the actual body radius in rescaled systems. Other planets in the view use shells.
@@ -144,6 +146,8 @@ With both cloud renderers enabled in flight, the main planet keeps its volumetri
 **Snow accumulation** is on by default and requires weather. Turn it off to keep falling snow without ground cover. A small body-fixed map keeps settled snow visible from orbit, updates in game time and seeds the local weather chart on descent. The scaled view uses elevation where available and an approximate land-colour test near unresolved coasts. Changing bodies, rewinding time or jumping far ahead can reset the map. Snow is session state and is not stored in a save.
 
 **Lake and river ice.** With **Scene copy**, the local ocean renderer checks for cold inland water on Kerbin and Earth even when weather is off. A 6 × 6 km terrain survey samples the shoreline every 125 m. It can identify enclosed lakes and channels with two banks. A warming channel that was cold enough to freeze can show broken floes. Large lakes, bays, very narrow streams and custom water above sea level may be missed or misclassified. Ice and breakup are visual effects. Water levels, collisions and buoyancy stay unchanged.
+
+**Wet ground.** Puddles reflect nearby scenery through screen-space depth tracing out to 300 m. Reflections of the sky and clouds extend to 900 m, fading from 400 m. The extra distance uses the existing sky map.
 
 **Exhaust melts snow and evaporates puddles** follows the active vessel's exhaust impacts on land. Heat leaves short-lived marks that both flight cameras share. Moist ground can produce steam that drifts with the local wind. The effect uses the existing spray renderer and does not alter the save, part temperatures or ocean level.
 
@@ -168,6 +172,8 @@ Minimum also skips near-field filaments and light shafts. Economy mode retains s
 
 **Direct entry.** Type in the number beside a sampling slider. Enter or changing focus commits a valid number. Escape cancels. Cloud view steps use a 16–160 slider and accept 16–8192 by keyboard. Near step length uses a 0.5–64 m slider and accepts up to 800 m. Large manual step counts can be very expensive. For exact manual sampling, turn off automatic steps, economy mode and cloud cost limits and set the render budget to 100%.
 
+**Cloud resolution divisor.** Enter a value from 1 to 4 in the volumetric cloud settings and press Enter. A divisor of 1.5 renders a 1920 × 1080 frame at 1280 × 720 before depth-aware reconstruction. The default remains 2. Economy mode, a target frame rate or a cost limit can increase the divisor. A camera above every deck looking entirely away from the planet skips the cloud buffers and ray march. This check includes the maximum storm height.
+
 **Native 1:1 refresh (experimental).** Set the resolution divisor to 1, enable temporal cloud AA and disable economy mode and the cloud cost limit. Choose 4 × 4, 8 × 4 or 8 × 8. Each frame samples one native pixel in each cell and reprojects the other pixels into full-size light and distance buffers. Larger cells reduce work but take longer to refresh moving detail and can soften edges or leave trails. The 8 × 8 mode switches to 8 × 4 during motion. This replaces the automatic resolution drop on eligible views. Turn it off for independent full-frame sampling.
 
 The initial frame, camera cuts and invalid history use a full march. The feature needs one active volume, a background camera, both dimensions divisible by eight and up to 128 MiB for history (about 84 MiB at 2560 × 1440 in low flight). Other views use the usual renderer. Results depend on the scene, hardware and other mods.
@@ -176,7 +182,9 @@ The initial frame, camera cuts and invalid history use a full march. The feature
 
 The Overview shows the latest 3D cloud resolution and march settings while the main planet's volumetric cloud renderer is active. The FPS target and whole-frame measurement appear when adaptive cloud feedback has a current sample.
 
-**Vessel airflow grid** switches the fluid mode and wind-tunnel preview among 48 × 24, 80 × 40 and 128 × 64 cells. The default is 80 × 40. The two-dimensional D2Q9 solver consumes completed GPU snapshots. It uses a CPU fallback and transitions to compressible panel loads near Mach 1.
+**Vessel airflow grid.** Fluid mode simulates low-speed flight in three dimensions on a 24 × 12 × 18, 32 × 16 × 24 (default) or 44 × 22 × 33 lattice. A CPU worker streams and collides D3Q19 populations around exposed part boxes. Pressure and all three velocity components are sampled upstream of each part, including during sideslip. This is an approximate low-speed model. The grid loads take over progressively from Mach 0.6 to 1.05. FAR still takes priority.
+
+The wind tunnel panel remains a 2D side preview at 48 × 24, 80 × 40 or 128 × 64. Its force estimates can differ from flight, especially on wide aircraft or in a crosswind.
 
 **Valley and basin fog** follows sheltered ground on Kerbin and Earth in calm, moist conditions. It shares the local terrain survey with cloud clearance, terrain shadows and shallow water. **Keep clouds above local terrain** uses the same PQS elevation survey even with local terrain shadows and rain shadow turned off. It also removes the corresponding cloud opacity from shafts, ground shadows and lens transmission. Clouds also clear the same slopes along their own light paths. **Windward cloud thickening** uses the local wind and the cached slope to increase existing cloud density where air rises. **Lift and thin clouds over terrain** compares the measured surface with each deck separately. Where a slope enters the cloud base, the lower part rises, compresses toward its original ceiling and gradually thins. A peak above that ceiling clears the affected column. Higher decks that already clear the mountain keep their original density. The first 64 measured heights cover the central 10 km while the full 30 km survey loads. The survey follows the camera up to 32 km altitude. It cannot resolve individual rocks or displacement added only by a terrain shader.
 

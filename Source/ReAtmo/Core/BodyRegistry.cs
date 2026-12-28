@@ -13,6 +13,7 @@ namespace ReAtmo
         public CelestialBody Body;
         public string Name;
         public double Radius;
+        internal Vector3 ReflectorTint;
         public double AtmosphereHeight;
         public bool HasStockAtmosphere;
         public Transform ScaledTransform;
@@ -64,6 +65,7 @@ namespace ReAtmo
                     Body = body,
                     Name = body.bodyName,
                     Radius = body.Radius,
+                    ReflectorTint = ConfigDatabase.ReflectorTint(body.bodyName),
                     HasStockAtmosphere = body.atmosphere,
                     AtmosphereHeight = body.atmosphere ? body.atmosphereDepth : 0.0,
                     ScaledTransform = body.scaledBody != null ? body.scaledBody.transform : null,

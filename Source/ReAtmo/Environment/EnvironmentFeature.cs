@@ -112,7 +112,7 @@ namespace ReAtmo
             shipFoam=b.Bool("shipFoam",true);
             affectVessel=b.Bool("affectVessel",false);
             mode=b.Choice("aeroMode",new[]{"opt_aero_low","opt_aero_grid","opt_aero_fluid"},0);
-            airflowPrecision=b.Choice("airflowPrecision",new[]{"48 × 24","80 × 40","128 × 64"},1);
+            airflowPrecision=b.Choice("airflowPrecision",new[]{"24 × 12 × 18","32 × 16 × 24","44 × 22 × 33"},1);
             terrain=b.Bool("terrain",true);
             cloudClearance=b.Bool("cloudClearance",true);
             terrainLift=b.Bool("terrainLift",true);

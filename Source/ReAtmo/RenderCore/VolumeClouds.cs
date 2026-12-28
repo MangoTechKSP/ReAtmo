@@ -117,7 +117,7 @@ namespace ReAtmo.RenderCore
         public int NativeCycle;
         /// <summary>The clouds are rendered at 1 / Downscale of the screen resolution.</summary>
         public CloudHistory History;
-        public int Downscale;
+        public float Downscale;
         public int Steps;
         internal int UnscaledSteps;
         internal float ShadowWork;
@@ -667,6 +667,40 @@ namespace ReAtmo.RenderCore
             return glory ? liquid | CloudHistoryOptics.Glory : liquid;
         }
 
+        // A perspective frustum is a cone spanned by its four corner rays.
+        // If even its most inward ray goes outwards, no positive distance
+        // along any ray can reach a sphere entirely below the camera.
+        public static bool AboveVisibleDecks(PlanetView view, Vector3 forward, float tanX, float tanY)
+        {
+            float distance2=view.CameraPosKm.sqrMagnitude;
+            float outward=Vector3.Dot(view.CameraPosKm,forward);
+            if (!(outward>0)) return false;
+            float tangent2=tanX*tanX+tanY*tanY;
+            if (!(outward*outward > distance2*(tangent2/(1+tangent2)+0.0001f))) return false;
+            for (int i=0;i<view.Volumes.Count;i++)
+            {
+                var layer=view.Volumes[i];
+                float top=layer.BottomKm+Mathf.Max(0.05f,layer.ThicknessKm)+CrownKm(view.Volumes,layer);
+                if (layer.Flat.NativeAtlas && layer.Flat.AnnualWeather)
+                    top=Mathf.Max(top,20.3f*(view.RadiusKm/6371f));
+                float bound=view.RadiusKm+top+0.05f;
+                if (!(distance2>bound*bound)) return false;
+            }
+            return true;
+        }
+
+        private static bool LookingAway(PlanetView pv, Camera camera)
+        {
+            if (camera.orthographic || camera.stereoEnabled || !pv.AtmosphereFrame.Equals(Matrix4x4.identity))
+                return false;
+            Matrix4x4 p=camera.projectionMatrix;
+            if (p.m01!=0 || p.m10!=0 || p.m30!=0 || p.m31!=0 || p.m32!=-1 || p.m33!=0 ||
+                p.m03!=0 || p.m13!=0 || p.m00==0 || p.m11==0) return false;
+            // Include asymmetric projections and a guard band for subpixel jitter.
+            return AboveVisibleDecks(pv,camera.transform.forward,(1.02f+Mathf.Abs(p.m02))/Mathf.Abs(p.m00),
+                (1.02f+Mathf.Abs(p.m12))/Mathf.Abs(p.m11));
+        }
+
         // Native history is opt-in and has a separate allocation ceiling.
         public static bool CanInterleave(Camera cam, PlanetView view, Material material)
         {
@@ -686,21 +720,23 @@ namespace ReAtmo.RenderCore
             vs.ShadowWork = s.WorkScale;
             if (material == null || pv.Volumes.Count == 0 || !CloudNoise.IsValid) return false;
 
+            if (LookingAway(pv,cam)) return false;
             scratch.Clear();
             for (int i = 0; i < pv.Volumes.Count; i++)
                 if (pv.Volumes[i].CoverageReady) scratch.Add(pv.Volumes[i]);
             if (scratch.Count == 0) return false;
             sortAltitude = pv.CameraPosKm.magnitude - pv.RadiusKm;
-            scratch.Sort(ByBase);
+            if (scratch.Count>1) scratch.Sort(ByBase);
             bool splitShells = scratch.Count > 1;
             for (int i = 1; i < scratch.Count && splitShells; i++)
                 splitShells = scratch[i-1].BottomKm + scratch[i-1].ThicknessKm <= scratch[i].BottomKm;
-            if (!splitShells) scratch.Sort(FarToNear);
+            if (!splitShells && scratch.Count>1) scratch.Sort(FarToNear);
             foreach(var l in scratch)
                 PrepareTile(cb,material,pv,l,l.Flat.WeatherTypes ? vs.WeatherSize : vs.CoverageSize);
 
-            int scale = Mathf.Clamp(vs.Downscale, 1, 8);
-            int width = Mathf.Max(8, cam.pixelWidth / scale), height = Mathf.Max(8, cam.pixelHeight / scale);
+            float scale = Mathf.Clamp(vs.Downscale, 1, 8);
+            int width = CloudStepPlan.BufferSize(cam.pixelWidth, scale);
+            int height = CloudStepPlan.BufferSize(cam.pixelHeight, scale);
             MaterialPropertyBlock block = PlanetPasses.block;
             PlanetPasses.FillCommon(pv, cam, s);
             pv.Cities.Bind(block,pv.WorldToBody);
@@ -708,7 +744,7 @@ namespace ReAtmo.RenderCore
             bool glory = CloudGloryLookup.Bind(block, pv, s, pixelAngle);
             int cycle = scale==1 && vs.NativeCycle>0 && pv.ApplyBackground &&
                 CanInterleave(cam,pv,material) ? vs.NativeCycle : 0;
-            pv.PersistentCloudBuffer = vs.History != null && scratch.Count == 1 && (scale >= 2 || cycle>0)
+            pv.PersistentCloudBuffer = vs.History != null && scratch.Count == 1 && (scale > 1 || cycle>0)
                 && vs.History.Begin(pv,cam,scratch[0],width,height,block,
                     HistoryOptics(pv, scratch[0].Flat, s, glory) |
                     (pv.UseScaledTerrainDepth ? CloudHistoryOptics.ScaledRelief : CloudHistoryOptics.None) |

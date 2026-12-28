@@ -362,8 +362,116 @@ internal static class CloudAltitudeTest
         Console.WriteLine("PASS cloud cost limits and lower manual settings");
     }
 
+    static void BodyProfiles()
+    {
+        var names=new System.Collections.Generic.HashSet<string>();
+        using (var stream=typeof(CloudStepPlan).Assembly.GetManifestResourceStream("ReAtmo.SolarSystem.cfg"))
+        using (var reader=new System.IO.StreamReader(stream))
+        {
+            var root=ConfigNode.Parse(reader.ReadToEnd());
+            var colours=root.GetNode("REATMO_REFLECTORS");
+            foreach (string name in "Moho Eve Gilly Kerbin Mun Minmus Duna Ike Dres Jool Laythe Vall Tylo Bop Pol Eeloo Mercury Venus Earth Moon Mars Jupiter Saturn Uranus Neptune".Split(' '))
+            {
+                var rgb=ReAtmo.Atmosphere.MediumBuilder.Vec3(colours.GetValue(name),UnityEngine.Vector3.zero);
+                if (!(rgb.x>0 && rgb.y>0 && rgb.z>0 && rgb.x<=1 && rgb.y<=1 && rgb.z<=1))
+                    throw new Exception("Invalid reflector tint for "+name);
+            }
+            foreach (var body in root.GetNodes("REATMO_BODY"))
+            {
+                string name=body.GetValue("name");
+                if (!names.Add(name)) throw new Exception("Duplicate "+name);
+                CheckProfile(body);
+            }
+        }
+        foreach (string name in "Venus Earth Mars Jupiter Saturn Titan Uranus Neptune Triton Pluto Kerbin Eve Duna Jool Laythe".Split(' '))
+            if (!names.Contains(name)) throw new Exception("Missing "+name);
+        const string folder="GameData/ReAtmo/Configs/Bodies";
+        if (System.IO.Directory.Exists(folder))
+            foreach (string name in "Kerbin Laythe Earth Duna Eve Jool".Split(' '))
+                CheckProfile(ConfigNode.Parse(System.IO.File.ReadAllText(folder+"/"+name+".cfg")).GetNode("REATMO_BODY"));
+        Console.WriteLine("PASS atmospheric profiles, cloud geometry and reflector colours");
+    }
+
+    static void CheckProfile(ConfigNode body)
+    {
+        string name=body.GetValue("name");
+        var layers=body.GetNodes("CLOUD_LAYER");
+        if (layers.Length==0) throw new Exception("No clouds for "+name);
+        foreach (double scale in new[]{0.25,1,2})
+        {
+            bool relative=body.HasValue("profile");
+            double radius=600000*scale, depth=relative ? 70000*scale : 140000;
+            var medium=ReAtmo.Atmosphere.MediumBuilder.Build(body.GetNode("ATMOSPHERE"),radius,depth,null);
+            if (!(medium.LimbHaze>0 && medium.LimbHaze<=0.08f)) throw new Exception("Limb haze for "+name);
+            foreach (var layer in layers)
+            {
+                var cfg=new CloudLayerConfig {Name=layer.GetValue("name"),Node=layer,Volumetric=layer.GetValue("type")=="Volumetric"};
+                var flat=cfg.Volumetric ? VolumeLayerBuilder.Build(cfg,name+"@Test",radius,depth).Flat :
+                    FlatLayerBuilder.Build(cfg,name+"@Test",radius,depth);
+                if (!(flat.ThicknessKm>0 && flat.AltitudeKm>0 && flat.AltitudeKm<depth/1000 &&
+                      flat.BaseFrequency>0 && flat.DetailFrequency>0 && flat.Opacity>0 && flat.WindSpeed!=0))
+                    throw new Exception("Cloud parameters for "+name);
+            }
+        }
+    }
+
+    static void FlightVolume()
+    {
+        if (CloudStepPlan.BufferSize(1920,1.5f)!=1280 || CloudStepPlan.BufferSize(1080,1.25f)!=864 ||
+            CloudStepPlan.BufferSize(1919,2)!=959 || CloudStepPlan.BufferSize(1,4)!=8)
+            throw new Exception("Fractional cloud buffer dimensions");
+        var view=new PlanetView { RadiusKm=6371, CameraPosKm=UnityEngine.Vector3.up*6389 };
+        var low=new VolumeCloudLayer { BottomKm=1, ThicknessKm=8, Flat=new FlatCloudLayer {NativeAtlas=true,AnnualWeather=true} };
+        view.Volumes.Add(low);
+        var up=UnityEngine.Vector3.up;
+        if (VolumeCloudPass.AboveVisibleDecks(view,up,1,1)) throw new Exception("Culled a cyclone tower");
+        view.CameraPosKm=up*6400;
+        if (!VolumeCloudPass.AboveVisibleDecks(view,up,1,1) ||
+            VolumeCloudPass.AboveVisibleDecks(view,-up,1,1) ||
+            VolumeCloudPass.AboveVisibleDecks(view,(up+UnityEngine.Vector3.right).normalized,1,1))
+            throw new Exception("Cloud frustum or grazing ray");
+        view.Volumes.Add(new VolumeCloudLayer { BottomKm=28, ThicknessKm=2, Flat=new FlatCloudLayer() });
+        if (VolumeCloudPass.AboveVisibleDecks(view,up,1,1)) throw new Exception("Culled an upper layer");
+        var side=UnityEngine.Vector3.forward;
+        var ahead=UnityEngine.Vector3.right;
+        for (int quality=0;quality<3;quality++)
+        {
+            var solver=new FlightFlow(quality,1);
+            var centre=new UnityEngine.Vector3(solver.Width/2,solver.Height/2,solver.Depth/2);
+            solver.Advance(side,5);
+            var free=solver.Probe(centre);
+            if (Math.Abs(free.z-1)>0.001f || Math.Abs(free.w)>0.001f || Math.Abs(free.x)>0.001f)
+                throw new Exception("Lateral free stream changed");
+            solver.Clear();
+            solver.Obstacle(0,centre,UnityEngine.Vector3.one*3);
+            var watch=System.Diagnostics.Stopwatch.StartNew();
+            solver.Advance(ahead,60);
+            watch.Stop();
+            var wake=solver.Probe(centre+ahead*3);
+            var outside=solver.Probe(centre+ahead*3+side*5);
+            var left=solver.Probe(centre-ahead*2-side*2);
+            var right=solver.Probe(centre-ahead*2+side*2);
+            Console.WriteLine($"3D tier {quality}: wake {wake.x:F3}, outside {outside.x:F3}, lateral {left.z:F3}/{right.z:F3}, {watch.Elapsed.TotalMilliseconds/60:F2} ms/step");
+            if (!(wake.x+0.1f<outside.x && left.z< -0.01f && right.z>0.01f && solver.Results[0].w>0))
+                throw new Exception("Missing wake, lateral displacement or stagnation pressure");
+            solver.Queue(side,2);
+            if (!System.Threading.SpinWait.SpinUntil(()=>!solver.Busy,5000) || solver.Failure!=null ||
+                solver.Steps!=2 || !(solver.Results[0].sqrMagnitude<10))
+                throw new Exception("Async sideslip reset",solver.Failure);
+        }
+        var velocity=ahead*100;
+        float cp=AirLoads.ApplyFlight(ref velocity,ahead,100,340,ahead+side*0.15f,1,1);
+        if (!(velocity.z>14 && cp>0)) throw new Exception("Missing spanwise correction");
+        velocity=ahead*400;
+        cp=AirLoads.ApplyFlight(ref velocity,ahead,400,340,ahead+side*0.15f,1,1);
+        if (velocity.z!=0 || cp!=0) throw new Exception("Supersonic correction");
+        Console.WriteLine("PASS fractional buffers and 3D flight airflow");
+    }
+
     static int Main()
     {
+        FlightVolume();
+        BodyProfiles();
         CloudLimits();
         DistrictLights();
         var flight = new VolumeSettings { Downscale=4, Steps=36, StepLength=32, LightSteps=1, GroundShadow=true };

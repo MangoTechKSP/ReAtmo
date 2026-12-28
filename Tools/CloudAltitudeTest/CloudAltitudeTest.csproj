@@ -8,6 +8,7 @@
     <OutputPath>..\..\build\out\CloudAltitudeTest\</OutputPath>
   </PropertyGroup>
   <ItemGroup>
+    <Compile Include="..\..\Source\ReAtmo\Environment\FlightFlow.cs" Link="FlightFlow.cs" />
     <ProjectReference Include="..\..\Source\ReAtmo\ReAtmo.csproj" />
     <Compile Include="..\..\Source\ReAtmo\Environment\InlandIce.cs" Link="InlandIce.cs" />
     <Compile Include="..\..\Source\ReAtmo\Environment\JetContrail.cs" Link="JetContrail.cs" />

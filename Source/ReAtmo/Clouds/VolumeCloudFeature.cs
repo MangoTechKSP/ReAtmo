@@ -25,14 +25,15 @@ namespace ReAtmo.Clouds
         private int lastDrawFrame = -100, lastCaptureFrame = -100;
         private int lastNative;
         internal int NativeStatus => nativeCycle.Value==0 ? 0 : lastNative>0 && NativeRequested ? lastNative : -1;
-        private int inactiveSince=-1, lastDivisor, lastSteps, lastLight;
+        private int inactiveSince=-1, lastSteps, lastLight;
+        private float lastDivisor;
 
         internal readonly struct BudgetStatus
         {
-            internal readonly int Divisor, ViewSteps, LightSteps, TargetFps;
-            internal readonly float FrameMs;
+            internal readonly int ViewSteps, LightSteps, TargetFps;
+            internal readonly float Divisor, FrameMs;
 
-            internal BudgetStatus(int divisor, int viewSteps, int lightSteps, int targetFps, float frameMs)
+            internal BudgetStatus(float divisor, int viewSteps, int lightSteps, int targetFps, float frameMs)
             {
                 Divisor = divisor;
                 ViewSteps = viewSteps;
@@ -101,7 +102,7 @@ namespace ReAtmo.Clouds
                 inactiveSince=int.MaxValue;
             }
         }
-        private IntSetting downscale;
+        private FloatSetting downscale;
         private IntSetting steps;
         private FloatSetting stepLength;
         private IntSetting lightSteps;
@@ -124,11 +125,12 @@ namespace ReAtmo.Clouds
                 "opt_native_32", "opt_native_64" }, 0);
             autoSteps = settings.Bool("autoSteps", true);
             targetFps = settings.Choice("targetFps", new[] { "opt_fps_off", "opt_fps_30", "opt_fps_45", "opt_fps_60", "opt_fps_90", "opt_fps_120" }, 3);
-            downscale = settings.Int("downscale", 2, 1, 4, 4, 3, 2, 1);
+            downscale = settings.Float("downscale", 2, 1, 4, 4, 3, 2, 1);
             steps = settings.Int("steps", 64, 16, 8192, 32, 48, 64, 96);
             stepLength = settings.Float("stepLength", 12f, 0.5f, 800f, 32f, 20f, 12f, 8f);
             lightSteps = settings.Int("lightSteps", 6, 1, 8, 2, 4, 6, 8);
             // Preserve advanced values in existing saves and direct entry.
+            downscale.SliderMax = 4;
             steps.SliderMax = 160;
             stepLength.SliderMax = 64;
             lightSteps.SliderMax = 8;

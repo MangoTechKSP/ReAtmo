@@ -12,6 +12,10 @@ namespace ReAtmo.RenderCore
         public const int MinSteps = 16;
         public const int MaxSteps = 8192;
 
+        // Match the render target exactly when calculating the memory budget.
+        public static int BufferSize(int pixels, float divisor) =>
+            Mathf.Max(8, (int)(pixels / Mathf.Clamp(divisor, 1f, 8f)));
+
         // Record the adaptive step count before manual scaling, so a single
         // slider tick cannot halve both axes of the shaft map.
         public static void ApplyWork(ref VolumeSettings settings, PassSettings pass)
@@ -135,8 +139,8 @@ namespace ReAtmo.RenderCore
             if (efficient || automatic && hasTarget)
             {
                 while (settings.Downscale < 4 &&
-                    (long)(camera.pixelWidth / settings.Downscale) * (camera.pixelHeight / settings.Downscale) * 24 > 32L * 1024 * 1024)
-                    settings.Downscale++;
+                    (long)BufferSize(camera.pixelWidth, settings.Downscale) * BufferSize(camera.pixelHeight, settings.Downscale) * 24 > 32L * 1024 * 1024)
+                    settings.Downscale = Mathf.Min(4f, settings.Downscale + 0.25f);
                 budget.Apply(ref settings, automatic && !efficient);
                 if (budget.Level >= 2) settings.LowCost = true;
                 if (budget.Level == 3) settings.Downscale = Mathf.Max(settings.Downscale, 3);

@@ -24,6 +24,8 @@ namespace ReAtmo
             public bool Replaced, Shielded;
             public float CellX, CellY;
             public Vector3 Flow=Vector3.right;
+            public Vector4 FlightSample;
+            public Vector3 Box, VolumeCentre;
             public ModuleLiftingSurface[] Wings;
             public float[] Lift;
             public bool[] InternalDrag;
@@ -90,6 +92,23 @@ namespace ReAtmo
         TunnelGrid grid;
         int iterations, replaced, consumed, precision = 1;
         GpuTunnel gpu;
+        FlightFlow volume;
+        Vector3 sampledDirection;
+        float volumeTime, nextShapeCheck, cellMetres;
+        Transform volumeAxes;
+        int sampledSteps;
+        bool volumeFailed;
+
+        void ResetVolume()
+        {
+            // A previous worker owns only its arrays. Dropping the reference
+            // invalidates its result without waiting on the physics thread.
+            volume=null;
+            volumeAxes=null;
+            volumeTime=0;
+            sampledSteps=0;
+            sampledDirection=Vector3.zero;
+        }
         bool cpuOnly;
         Vector2[] probes;
         float nextImage, nextRead;
@@ -118,6 +137,7 @@ namespace ReAtmo
             gpu?.Dispose();
             gpu=null;
             grid=null;
+            ResetVolume();
             accumulator=0; replaced=iterations=0; lastMach=0;
             root=null;
             vessel=null;
@@ -154,6 +174,7 @@ namespace ReAtmo
             iterations=0;
             nextProjection=0;
             lastDirection=Vector3.zero;
+            ResetVolume();
             for(int i=0;i<parts.Count;i++)
             {
                 Part part=parts[i];
@@ -217,12 +238,23 @@ namespace ReAtmo
             for(int i=0;i<stations.Count;i++) stations[i].Exposed=exposure.Fraction(i);
         }
 
-        static Vector3 Force(Station s, Transform frame, Vector3 velocity, Vector3 up, float rho, float sound, float fluid, Vector3 inlet)
+        static Vector3 Force(Station s, Transform frame, Vector3 velocity, Vector3 up, float rho, float sound, float fluid, Vector3 inlet, Transform axes=null)
         {
             float magnitude=velocity.magnitude;
             if(magnitude<0.01f) return Vector3.zero;
             Vector3 axis=velocity/magnitude;
-            float pressure=fluid>0 ? AirLoads.ApplyTunnel(ref velocity,inlet,up,magnitude,sound,s.Flow,fluid)*s.Exposed : 0;
+            float pressure=0;
+            if (fluid>0)
+            {
+                if (axes==null) pressure=AirLoads.ApplyTunnel(ref velocity,inlet,up,magnitude,sound,s.Flow,fluid);
+                else
+                {
+                    Vector4 q=s.FlightSample;
+                    Vector3 relative=axes.TransformDirection(new Vector3(-q.z,q.x,q.y));
+                    pressure=AirLoads.ApplyFlight(ref velocity,inlet,magnitude,sound,relative,q.w,fluid);
+                }
+                pressure*=s.Exposed;
+            }
             if (pressure!=0) pressure=AirLoads.LocalPressureCoefficient(pressure,magnitude,velocity);
             Vector3 n=frame.InverseTransformDirection(axis);
             Vector3 a=s.Size;
@@ -344,11 +376,104 @@ namespace ReAtmo
             if (precision==quality) return;
             precision=quality;
             grid=null;
+            ResetVolume();
             accumulator=0;
             iterations=consumed=0;
             lastAngle=999;
             if(image!=null) UnityEngine.Object.Destroy(image);
             image=null;
+        }
+
+        void BuildVolume(Transform axes)
+        {
+            if (volume==null) volume=new FlightFlow(precision,stations.Count);
+            else volume.Clear();
+            volumeAxes=axes;
+            nextShapeCheck=Time.unscaledTime+0.5f;
+            sampledSteps=0;
+            sampledDirection=Vector3.zero;
+            Vector3 origin=root.transform.position, lo=Vector3.zero, hi=Vector3.zero;
+            foreach (var station in stations)
+            {
+                if (station.Shielded) continue;
+                Transform frame=station.Part.transform;
+                Vector3 p=axes.InverseTransformDirection(frame.position-origin);
+                station.VolumeCentre=new Vector3(-p.y,-p.z,p.x);
+                station.Box=new Vector3(station.Extent(frame,axes.up),station.Extent(frame,axes.forward),
+                    station.Extent(frame,axes.right));
+                lo=Vector3.Min(lo,station.VolumeCentre-station.Box*0.5f);
+                hi=Vector3.Max(hi,station.VolumeCentre+station.Box*0.5f);
+            }
+            Vector3 span=Vector3.Max(hi-lo,Vector3.one*0.01f);
+            Vector3 cells=new Vector3(volume.Width-1,volume.Height-1,volume.Depth-1);
+            float scale=Mathf.Min(0.58f*cells.x/span.x,Mathf.Min(0.58f*cells.y/span.y,0.64f*cells.z/span.z));
+            cellMetres=1/scale;
+            Vector3 offset=(cells-(hi+lo)*scale)*0.5f;
+            for (int i=0;i<stations.Count;i++)
+            {
+                var station=stations[i];
+                if (station.Shielded) continue;
+                volume.Obstacle(i,offset+station.VolumeCentre*scale,station.Box*scale);
+            }
+        }
+
+        bool ShapeChanged(Transform axes)
+        {
+            if (axes!=volumeAxes) return true;
+            if (Time.unscaledTime<nextShapeCheck) return false;
+            nextShapeCheck=Time.unscaledTime+0.5f;
+            Vector3 origin=root.transform.position;
+            // Ignore subcell joint flex. Rebuild for hinges, swept wings and
+            // docking changes that move a face by at least half a voxel.
+            float limit=cellMetres*cellMetres;
+            foreach (var station in stations)
+            {
+                if (station.Shielded) continue;
+                Transform frame=station.Part.transform;
+                Vector3 p=axes.InverseTransformDirection(frame.position-origin);
+                if ((station.VolumeCentre-new Vector3(-p.y,-p.z,p.x)).sqrMagnitude>0.25f*limit) return true;
+                Vector3 box=new Vector3(station.Extent(frame,axes.up),station.Extent(frame,axes.forward),
+                    station.Extent(frame,axes.right));
+                if ((box-station.Box).sqrMagnitude>limit) return true;
+            }
+            return false;
+        }
+
+        float AdvanceVolume(Transform axes, Vector3 inlet)
+        {
+            if (volumeFailed) return 0;
+            if (volume==null || (!volume.Busy && ShapeChanged(axes))) BuildVolume(axes);
+            if (axes!=volumeAxes) return 0;
+            Vector3 local=axes.InverseTransformDirection(inlet);
+            Vector3 direction=new Vector3(local.y,local.z,-local.x);
+            // One pending job at most, including during physics time warp.
+            volumeTime=Mathf.Min(2,volumeTime+TimeWarp.fixedDeltaTime*(sampledSteps<48 ? 48 : 18));
+            if (!volume.Busy)
+            {
+                if (volume.Failure!=null)
+                {
+                    Log.Warn("3D airflow unavailable, using grid loads: "+volume.Failure.Message);
+                    volumeFailed=true;
+                    ResetVolume();
+                    return 0;
+                }
+                if (volume.Steps>0 && (volume.Steps!=sampledSteps || sampledDirection!=volume.Direction))
+                {
+                    float blend=sampledSteps==0 || volume.Steps<=sampledSteps ? 1 : 0.32f;
+                    for (int i=0;i<stations.Count;i++)
+                        stations[i].FlightSample=Vector4.Lerp(stations[i].FlightSample,volume.Results[i],blend);
+                    sampledSteps=volume.Steps;
+                    sampledDirection=volume.Direction;
+                }
+                int count=(int)volumeTime;
+                if (count>0)
+                {
+                    volumeTime-=count;
+                    volume.Queue(direction,count);
+                }
+            }
+            float alignment=Mathf.InverseLerp(0.90f,0.995f,Vector3.Dot(direction,sampledDirection));
+            return alignment*Mathf.InverseLerp(4,32,sampledSteps)*Mathf.InverseLerp(1.05f,0.6f,lastMach);
         }
 
         public void FixedStep(Vessel craft,Vector3 air,int mode,int quality,EngineWind jets)
@@ -377,25 +502,19 @@ namespace ReAtmo
             }
             float fluid=0;
             Vector3 inlet=Vector3.zero;
-            if(velocity.sqrMagnitude>0.01f)
+            if(velocity.sqrMagnitude>0.01f) Project(velocity,up);
+            if(mode==2 && lastMach<1.05f && velocity.sqrMagnitude>4)
             {
-                Project(velocity,up);
-                if(mode==2 && lastMach<1.05f && velocity.sqrMagnitude>4)
-                {
-                    // The lattice sees only the longitudinal plane. Leave crossflow
-                    // to the panels and blend by the in-plane share of dynamic pressure.
-                    Vector3 forward=tr.up;
-                    float along=Vector3.Dot(velocity,forward), vertical=Vector3.Dot(velocity,up);
-                    float planarSpeed2=along*along+vertical*vertical;
-                    if(planarSpeed2>4)
-                    {
-                        float pitch=Mathf.Atan2(-vertical,along)*Mathf.Rad2Deg;
-                        float planarSpeed=Mathf.Sqrt(planarSpeed2);
-                        inlet=(forward*along+up*vertical)/planarSpeed;
-                        AdvanceGrid(forward,up,pitch,planarSpeed,TimeWarp.fixedDeltaTime);
-                        fluid=FluidWeight(lastMach);
-                    }
-                }
+                inlet=velocity.normalized;
+                fluid=AdvanceVolume(tr,inlet);
+            }
+            else if (volume!=null)
+            {
+                // Keep the buffers through stalls or crossings of Mach 1.
+                // An idle field is reinitialised before its next use.
+                volumeAxes=null;
+                sampledSteps=0;
+                volumeTime=0;
             }
             lastForce=Vector3.zero;
             replaced=0;
@@ -418,7 +537,7 @@ namespace ReAtmo
                 Vector3 rotation=Vector3.Cross(rb.angularVelocity,position-center);
                 Vector3 local=velocity+rotation;
                 if(jets!=null) local-=jets.Sample(position-origin,part);
-                Vector3 force=Force(s,frame,local,up,rho,sound,fluid,inlet);
+                Vector3 force=Force(s,frame,local,up,rho,sound,fluid,inlet,tr);
                 if(mode==0)
                 {
                     // Stock KSP still supplies the still-air load. Only apply
@@ -455,9 +574,9 @@ namespace ReAtmo
                         if(w!=null && (w.deflectionLiftCoeff!=0 || w.liftForce.sqrMagnitude+w.dragForce.sqrMagnitude>1e-6f))
                             stockSignals++;
                 }
-                return "overrides="+replaced+" solver="+(gpu!=null ? "GPU" : grid==null ? "grid" : "CPU")+
+                return "overrides="+replaced+" solver="+(volume!=null ? "D3Q19" : gpu!=null ? "GPU" : grid==null ? "grid" : "CPU")+
                     " stations="+stations.Count+" mach="+lastMach.ToString("F2")+" forceKN="+lastForce.magnitude.ToString("F2")+
-                    " flowSteps="+iterations+" stockSignals="+stockSignals;
+                    " flowSteps="+(volume!=null ? sampledSteps : iterations)+" stockSignals="+stockSignals;
             }
         }
 

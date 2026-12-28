@@ -13,7 +13,22 @@ namespace ReAtmo.RenderCore
             return Vector3.ClampMagnitude(delta, mass * maxAcceleration);
         }
 
-        // The 2D grid has no information about crosswind. Only correct the
+        // Normalised, three-axis velocity at a flight probe. Preserve local
+        // rotation and jet wash while applying the resolved change in flow.
+        public static float ApplyFlight(ref Vector3 velocity, Vector3 inlet, float speed,
+            float soundSpeed, Vector3 relative, float cp, float blend)
+        {
+            float along=Vector3.Dot(velocity,inlet);
+            if (along<=0 || speed<0.01f) return 0;
+            float share=Mathf.Min(1,along/speed);
+            float weight=Mathf.Min(blend,Mathf.InverseLerp(1.05f,0.6f,speed/soundSpeed))*share*share;
+            float axial=Vector3.Dot(relative,inlet);
+            Vector3 turn=Vector3.ClampMagnitude(relative-inlet*axial,0.23f);
+            velocity+=(inlet*((Mathf.Clamp(axial,0.35f,1.24f)-1)*0.55f)+turn)*(along*weight);
+            return weight*cp*0.16f;
+        }
+
+        // The 2D preview grid has no information about crosswind. Only correct the
         // velocity aligned with its inlet, including local rotation and jet wash.
         public static float ApplyTunnel(ref Vector3 velocity, Vector3 inlet, Vector3 up,
             float speed, float soundSpeed, Vector3 flow, float blend)
