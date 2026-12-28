@@ -1068,6 +1068,7 @@ namespace ReAtmo.RenderCore
                     foreach (var ice in pv.Clouds)
                     {
                         if (!ice.NativeAtlas || !ice.Cirrus || ice.CoverageMap==null) continue;
+                        EarthWeather.BindCycloneCenters(block,ice,pv.Time);
                         block.SetMatrix(ShaderIds.RE_IceFrame,LayerMatrix(pv,ice));
                         block.SetVector(ShaderIds.RC_BankRotation,ice.BankRotation(pv.Time));
                         block.SetTexture(ShaderIds.RE_IceMap,ice.CoverageMap);

@@ -840,6 +840,7 @@ namespace ReAtmo.RenderCore
                         foreach (var ice in pv.Clouds)
                         {
                             if (!ice.NativeAtlas || !ice.Cirrus || ice.CoverageMap==null) continue;
+                            EarthWeather.BindCycloneCenters(block,ice,pv.Time);
                             block.SetMatrix(ShaderIds.RV_UpperFrame,PlanetPasses.LayerMatrix(pv,ice));
                             block.SetVector(ShaderIds.RC_BankRotation,ice.BankRotation(pv.Time));
                             block.SetTexture(ShaderIds.RV_UpperCoverage,ice.CoverageMap);
@@ -849,7 +850,10 @@ namespace ReAtmo.RenderCore
                         }
                     }
                 }
-                block.SetFloat(ShaderIds.RV_LayerSide, splitShells ? (back ? -1f : 1f) : 0f);
+                // Below the nominal deck we skip the second pass. March both
+                // sides in the first pass so descending rays still see scud.
+                bool splitLayer = splitShells && sortAltitude >= layer.BottomKm;
+                block.SetFloat(ShaderIds.RV_LayerSide, splitLayer ? (back ? -1f : 1f) : 0f);
                 cb.DrawProcedural(Matrix4x4.identity, material, 1, MeshTopology.Triangles, 3, 1, block);
             }
 

@@ -35,6 +35,18 @@ Shader "ReAtmo/Atmosphere/Composite"
         float4 _RE_Ice; // radius, longitude offset, opacity, atlas width
         float _RE_IceShadows;
 
+        // Correct the relative green deficit, preserving luminance and the
+        // red/blue ordering. The same limit works for HDR and display output.
+        float3 AirHue(float3 rgb, float limb)
+        {
+            const float3 y = float3(0.2126,0.7152,0.0722);
+            float energy = dot(rgb,y);
+            float delta = rgb.b-rgb.r;
+            float floorG = min(rgb.r,rgb.b)+max(lerp(0.40,0.56,limb)*delta,-lerp(0.26,0.45,limb)*delta);
+            rgb.g = max(rgb.g,floorG);
+            return rgb * (energy/max(1e-20,dot(rgb,y)));
+        }
+
         // The sky probe is much coarser than the ice volume. Filter its
         // column like the upper shadow received by the liquid deck.
         float IceThrough(float3 origin, float3 dir)
@@ -47,7 +59,7 @@ Shader "ReAtmo/Atmosphere/Composite"
                              asin(clamp(p.y,-1,1))/RA_PI+0.5);
             float lod=log2(max(1.4,b*0.009*_RE_Ice.w/(2*RA_PI*_RE_Ice.x)));
             float ice=_RE_IceMap.SampleLevel(re_linear_clamp_sampler,uv,lod).g;
-            float bank=CirrusLayout(p,b*0.009/_RE_Ice.x);
+            float bank=CirrusLayout(p,b*0.009/_RE_Ice.x)*(1-CycloneAreaAt(p));
             return exp(-bank*_RE_Ice.z*(0.029+0.31*ice*ice)/max(0.32,dot(normal,dir)));
         }
 
@@ -382,7 +394,7 @@ Shader "ReAtmo/Atmosphere/Composite"
             if (_RA_BlueSky > 0.5)
             {
                 // Low air grades from a pale amber horizon through neutral
-                // haze into slate blue. Leave the orbital rim to the march.
+                // haze into slate blue. Correct the sun-tinted rim below.
                 float elevation = abs(dot(eyeUp,ray.dir));
                 float horizon = 1-smoothstep(0.0,0.18,elevation);
                 float upper = smoothstep(0.10,0.52,elevation);
@@ -393,12 +405,6 @@ Shader "ReAtmo/Atmosphere/Composite"
                 tint = lerp(tint,float3(1.28,0.97,0.61),warm);
                 lum = lerp(lum,energy*tint,dusk*(0.71-0.38*upper));
 
-                // Ozone can leave a green trough even on the dark side of
-                // the limb. Bound hue after the dusk blend, then restore Y.
-                // A low red-side slope keeps the thin sunset rim orange.
-                float delta = lum.b-lum.r;
-                float floorG = min(lum.r,lum.b)+max(0.38*delta,-0.22*delta);
-                lum.g = max(lum.g,floorG);
                 lum *= energy/max(1e-20,dot(lum,photopic));
             }
             float3 moonIce = 0;
@@ -408,7 +414,17 @@ Shader "ReAtmo/Atmosphere/Composite"
                 float warm = 0.42+0.58*saturate(cosTheta);
                 lum *= lerp(1.0,float3(1.25,0.81,0.65),dusk*warm);
             }
-            inscatter = lum * _RA_Sun.rgb + cloudLum + moonIce;
+            float3 airLight = lum * _RA_Sun.rgb;
+            if (_RA_BlueSky > 0.5)
+            {
+                // Long grazing paths can also transmit a magenta background
+                // through ozone. Treat the two terms separately so terrain,
+                // spacecraft, cloud radiance and stars retain their own hue.
+                float limb = smoothstep(1.15,3.8,span/max(0.001,rt-rg));
+                airLight = AirHue(airLight,limb);
+                trans = lerp(trans,AirHue(trans,limb),limb);
+            }
+            inscatter = airLight + cloudLum + moonIce;
             // A daylight fill for the disc, with a smooth shoulder before
             // display white. Keep highlights, the sky and reflections intact.
             if (orbitalDay>0)

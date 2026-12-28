@@ -478,6 +478,16 @@ namespace ReAtmo.RenderCore
             next.w = (float)(year / periods / radius);
         }
 
+        internal static void BindCycloneCenters(MaterialPropertyBlock block, FlatCloudLayer ice, double time)
+        {
+            if (ice.AnnualWeather)
+            {
+                PrepareCyclones(Phase(ice.ForecastTime(time)));
+                block.SetVectorArray(ShaderIds.RW_Cyclones, centers);
+            }
+            block.SetFloat(ShaderIds.RW_CycloneCount, ice.AnnualWeather ? count : 0);
+        }
+
         public static void Bind(MaterialPropertyBlock block, double time)
         {
             double phase = Phase(time);

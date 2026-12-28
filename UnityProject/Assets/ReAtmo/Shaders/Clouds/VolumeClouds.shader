@@ -134,7 +134,8 @@ Shader "ReAtmo/Clouds/Volume"
                 float span=max(footprint,b*0.009);
                 float lod=log2(max(1.4,span*(-_RV_Upper.w)/(6.283185*_RV_Upper.x)));
                 float ice=tex2Dlod(_RV_UpperCoverage,float4(st,0,lod)).g;
-                float tau=CirrusLayout(chart,span/_RV_Upper.x)*_RV_Upper.z*(0.029+0.31*ice*ice);
+                float bank = CirrusLayout(chart,span/_RV_Upper.x)*(1-CycloneAreaAt(chart));
+                float tau=bank*_RV_Upper.z*(0.029+0.31*ice*ice);
                 return exp(-tau/max(0.32,dot(n,_RA_SunDir.xyz)));
             }
             float2 uv = OctEncode(chart);
@@ -241,7 +242,8 @@ Shader "ReAtmo/Clouds/Volume"
                 if (BehindBody(ray.worldDir)) discard;
 
                 // Neither rejection needs depth. A front half ending at the eye has zero span.
-                float rb = _RV_Shell.x, rt = StormRayTop(ray.origin,ray.dir);
+                float rb;
+                float rt = StormRayBounds(ray.origin,ray.dir,rb);
                 float t0, t1;
                 if (!RaySphere(ray.origin, ray.dir, rt, t0, t1) || t1 <= 0.0) discard;
                 float closest = -dot(ray.origin, ray.dir);
@@ -619,7 +621,8 @@ Shader "ReAtmo/Clouds/Volume"
                     float sourceR=r, terrainLight;
                     float cover=TerrainColumn(relative,sourceP,sourceR,true,terrainLight);
                     UNITY_BRANCH if(cover<=0) { prevDensity=0; continue; }
-                    float density = Density(sourceP, sourceR, max(footprint, 0.44 * filterSpacing), fade, detailed && fade.y > 0.0, max(footprint, filterSpacing * 0.082), dt, dirL);
+                    float tower;
+                    float density = ViewDensity(sourceP, sourceR, max(footprint, 0.44 * filterSpacing), fade, detailed && fade.y > 0.0, max(footprint, filterSpacing * 0.082), dt, dirL,tower);
                     if(wake.x+wake.y>0)
                     {
                         density *= (1-0.985*wake.x)*(1+0.81*wake.y);
@@ -750,7 +753,9 @@ Shader "ReAtmo/Clouds/Volume"
                         float3 farPoint=p+sunL*(along+tail*0.31);
                         float farR=length(farPoint);
                         float tailWeight=TerrainProbe(relative+_RA_SunDir.xyz*(along+tail*.31),farPoint,farR);
-                        float farHeight=saturate((farR-rb)/thickness*(1+_RV_Crown));
+                        // The additional ray headroom belongs to storm towers only.
+                        // Never stretch the background deck over their tops.
+                        float farHeight=saturate((farR-_RV_Shell.x)/(_RV_Shell.y-_RV_Shell.x)*(1+_RV_Crown));
                         float2 field=LayerWeather(farPoint/farR,tail*0.11/r);
                         float coverage=field.x;
                         float ceiling=_RV_Morphology>0 ? 0.28+0.43*smoothstep(0.14,0.87,field.y)+0.28*coverage
@@ -777,7 +782,7 @@ Shader "ReAtmo/Clouds/Volume"
                     float facingGain = clamp(0.94 + relief*facing*(1-0.54*nearTop),0.33,1.86);
                     direct *= facingGain;
 
-                    float h = saturate((r - rb) / thickness);
+                    float h = saturate((r - _RV_Shell.x) / (_RV_Shell.y-_RV_Shell.x));
                     float muSun = horizon;
                     float3 sun = sunlight > 0.0 ? TransmittanceToTop(r, muSun) * sunlight : 0.0;
                     float3 sky = skyTint * smoothstep(-0.2, 0.3, muSun) * CloudTwilight(r, muSun) * (0.35 + 0.65 * h);
@@ -836,6 +841,14 @@ Shader "ReAtmo/Clouds/Volume"
                     UNITY_BRANCH if (solarHalo)
                         source += sun * occlusion * haloPhase * (attenuation.x * _RV_Light.x);
                     source *= _RA_Sun.rgb;
+                    // A lifted ray ceiling must not dim the exposed top. Use
+                    // the actual tower column, never a whole ray or planet.
+                    if (tower > 0)
+                    {
+                        float sunlit = smoothstep(0.06,0.42,muSun)*occlusion;
+                        float exposure = tower*sunlit*(0.42+0.58*exp(-depth*0.52));
+                        source = CycloneWhite(source,exposure);
+                    }
                     // Below a few percent contrast, distant banks are
                     // indistinguishable from the air already integrated in
                     // the composite. They cannot mask a nearer cloud.
@@ -1001,8 +1014,10 @@ Shader "ReAtmo/Clouds/Volume"
                 SolarAxes(right, up);
                 float3 p = _RA_CamPos.xyz + SolarSpan() * ((i.uv.x - 0.5) * right + (i.uv.y - 0.5) * up);
                 float a, entry, exit;
-                if (!RaySphere(p, _RA_SunDir.xyz, _RV_Shell.x, a, entry)) return 1.0;
-                if (!RaySphere(p, _RA_SunDir.xyz, StormRayTop(p,_RA_SunDir.xyz), a, exit)) return 1.0;
+                float rb;
+                float rt = StormRayBounds(p,_RA_SunDir.xyz,rb);
+                if (!RaySphere(p, _RA_SunDir.xyz, rb, a, entry)) return 1.0;
+                if (!RaySphere(p, _RA_SunDir.xyz, rt, a, exit)) return 1.0;
                 float3 start = mul((float3x3)_RV_WorldToLayer, p + entry * _RA_SunDir.xyz);
                 float3 sun = mul((float3x3)_RV_WorldToLayer, _RA_SunDir.xyz);
                 float fullTaps = clamp(ceil((exit - entry) * _RV_Noise.x * 32.0), 16.0, 40.0);
@@ -1053,7 +1068,8 @@ Shader "ReAtmo/Clouds/Volume"
                 float3 dir = normalize(sd + (right * j.x + up * j.y) * _RS_Dir.w);
                 if (_RS_RangeKm <= 0 && BehindBody(dir)) return 0.0;
 
-                float rb = _RV_Shell.x, rt = StormRayTop(o,dir);
+                float rb;
+                float rt = StormRayBounds(o,dir,rb);
                 float t0, t1, b0, b1;
                 if (!RaySphere(o, dir, rt, t0, t1) || t1 <= 0.0) return 1.0;
                 float startA = max(t0, 0.0), endA = t1;
