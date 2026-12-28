@@ -114,7 +114,12 @@ float FlatOpacity(float3 p, float footprint, float2 weather, out float relief)
             lace = PerlinFbm(parcel.yzx * 3.17 + 11.3,pitch*3.8,3);
         }
     }
-    float structure = (0.29*bank + 0.89*cell + 0.59*lace) * visible;
+    // Resolve grouped heads in convective banks. Keep the signed detail
+    // tied to the same filtered field for opacity and sun-facing relief.
+    float towers = (1-ice)*smoothstep(0.34,0.88,weather.y)*smoothstep(0.18,0.68,weather.x);
+    float shoulder = smoothstep(-0.24,0.16,cell);
+    float structure = (0.29*bank + (0.89+0.32*towers)*cell
+                     + (0.59+0.40*towers*(shoulder-0.5))*lace) * visible;
     float amount = weather.x + clamp(structure * 0.39,-0.15,0.15) * strength;
     float a = CloudOpacity(p,footprint,false,amount);
     // Dense cores retain their coverage but still show shaded scallops.

@@ -27,7 +27,7 @@ Shader "ReAtmo/Atmosphere/Composite"
         float4 _RE_East;
         float4x4 _RV_SkyFrame;
         float4 _RV_SkyIce;
-        float _RA_SurfaceLift, _RA_OrbitalDay;
+        float _RA_SurfaceLift, _RA_OrbitalDay, _RA_BlueSky;
         #include "../Include/StormField.hlsl"
         #include "../Include/CirrusLayout.hlsl"
         Texture2D _RE_IceMap;
@@ -375,49 +375,39 @@ Shader "ReAtmo/Atmosphere/Composite"
                 float impact = length(tangentPoint);
                 lum *= lerp(0.32,1.0,smoothstep(0.001,0.046,abs(impact/rg-1.0)));
             }
-            if (_RA_Absorb.g > max(_RA_Absorb.r, _RA_Absorb.b))
+            float3 eyeUp = ray.origin / ray.originRadius;
+            float sunHeight = dot(eyeUp, _RA_SunDir.xyz);
+            float dusk = (1-smoothstep(0.0,0.115,sunHeight))*smoothstep(-0.12,-0.01,sunHeight)
+                       * (1-smoothstep(0.0,0.25,(ray.originRadius-rg)/(rt-rg)));
+            if (_RA_BlueSky > 0.5)
             {
-                // Ozone absorbs green along grazing limb paths, which can turn
-                // the band between blue sky and the warm horizon violet. Keep
-                // green at least a fixed share of the strongest channel; the
-                // floor only triggers where green is actually depleted.
-                float3 limbPoint = tangentPoint + ray.dir * (along + tStart + split * span);
-                float localSun = dot(normalize(limbPoint), _RA_SunDir.xyz);
-                float eyeAltitude = ray.originRadius - rg;
-                float grazing = smoothstep(0.06, 0.23, eyeAltitude / (rt - rg))
-                    * (1.0 - smoothstep(0.10, 0.35, abs(dot(normalize(limbPoint), ray.dir))));
-                float highAir = smoothstep(-0.24, 0.025, localSun)
-                    * max(grazing, smoothstep(0.7, 5.0, hMin));
-                float gFloor = max(0.99 * min(lum.r, lum.b), 0.62 * max(lum.r, lum.b));
-                lum.g = lerp(lum.g, max(lum.g, gFloor), highAir);
-                // A green floor can still leave a lavender band. Preserve
-                // luminance while correcting the hue at a lit, blue limb.
-                float peak = max(1e-5, max(lum.r, lum.b));
-                float blueSide = smoothstep(-0.025, 0.16, (lum.b - lum.r) / peak);
-                float redExcess = smoothstep(0.73, 0.99, lum.r / max(1e-5, lum.g));
-                float correction = grazing * smoothstep(-0.13, 0.16, localSun) * blueSide * redExcess;
-                const float3 photopic = float3(0.2126, 0.7152, 0.0722);
-                const float3 rayleighTint = float3(0.56, 0.78, 1.0);
-                lum = lerp(lum, rayleighTint * (dot(lum, photopic) / dot(rayleighTint, photopic)), correction);
-                // Feather the last magenta fringe on the cold side of the
-                // terminator. Conserve luminance and leave the warm rim alone.
-                float valley = (min(lum.r,lum.b)-lum.g) / peak;
-                float fringe = grazing * smoothstep(-.28,.05,localSun)
-                    * smoothstep(-.12,.10,(lum.b-lum.r)/peak)
-                    * smoothstep(-.16,.025,valley);
-                float surplus = max(0, lum.r - .80*lum.g) * (.46 * fringe);
-                lum.r -= surplus;
-                lum.g += surplus * (photopic.r/photopic.g);
+                // Low air grades from a pale amber horizon through neutral
+                // haze into slate blue. Leave the orbital rim to the march.
+                float elevation = abs(dot(eyeUp,ray.dir));
+                float horizon = 1-smoothstep(0.0,0.18,elevation);
+                float upper = smoothstep(0.10,0.52,elevation);
+                float warm = horizon*(0.34+0.66*saturate(cosTheta));
+                const float3 photopic = float3(0.2126,0.7152,0.0722);
+                float energy = dot(lum,photopic);
+                float3 tint = lerp(float3(1,1,1),float3(0.72,0.99,1.47),upper);
+                tint = lerp(tint,float3(1.28,0.97,0.61),warm);
+                lum = lerp(lum,energy*tint,dusk*(0.71-0.38*upper));
+
+                // Ozone can leave a green trough even on the dark side of
+                // the limb. Bound hue after the dusk blend, then restore Y.
+                // A low red-side slope keeps the thin sunset rim orange.
+                float delta = lum.b-lum.r;
+                float floorG = min(lum.r,lum.b)+max(0.38*delta,-0.22*delta);
+                lum.g = max(lum.g,floorG);
+                lum *= energy/max(1e-20,dot(lum,photopic));
             }
-            // Long oblique light paths preferentially lose short wavelengths.
-            // Keep this correction common to the sky and its reflection.
-            float sunHeight = dot(ray.origin / ray.originRadius,_RA_SunDir.xyz);
             float3 moonIce = 0;
             if (_RA_DropletOptics > 0.5) SkyIce(ray,sunHeight,lum,trans,moonIce);
-            float dusk=(1-smoothstep(0.0,0.115,sunHeight))*smoothstep(-0.12,-0.01,sunHeight)
-                     *(1-smoothstep(0.0,0.25,(ray.originRadius-rg)/(rt-rg)));
-            float warm=0.42+0.58*saturate(cosTheta);
-            lum*=lerp(1.0,float3(1.25,0.81,0.65),dusk*warm);
+            if (_RA_BlueSky < 0.5)
+            {
+                float warm = 0.42+0.58*saturate(cosTheta);
+                lum *= lerp(1.0,float3(1.25,0.81,0.65),dusk*warm);
+            }
             inscatter = lum * _RA_Sun.rgb + cloudLum + moonIce;
             // A daylight fill for the disc, with a smooth shoulder before
             // display white. Keep highlights, the sky and reflections intact.
