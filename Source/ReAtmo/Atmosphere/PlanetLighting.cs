@@ -108,8 +108,8 @@ namespace ReAtmo.Atmosphere
                 // In umbra only a dim, warm approximation of the atmosphere's
                 // refracted light remains. Airless blockers do not cast red light.
                 Vector3 tint = visible < 0.22f && refracts
-                    ? Vector3.Lerp(new Vector3(0.96f,0.29f,0.12f),new Vector3(0.85f,0.91f,1),visible/0.22f)
-                    : new Vector3(0.85f,0.91f,1);
+                    ? Vector3.Lerp(new Vector3(0.96f,0.29f,0.12f),bodies[i].ReflectorTint,visible/0.22f)
+                    : bodies[i].ReflectorTint;
                 float intensity = Mathf.Min(0.12f,0.026f*Mathf.Sqrt((float)(flux/0.00000245))) * darkness * gain;
                 reflected = new Vector4(tint.x*intensity,tint.y*intensity,tint.z*intensity,intensity);
             }

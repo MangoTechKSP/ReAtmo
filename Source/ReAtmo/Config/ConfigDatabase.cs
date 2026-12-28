@@ -77,6 +77,10 @@ namespace ReAtmo.Config
             Changed?.Invoke();
         }
 
+        static ConfigNode reflectorTints;
+        internal static Vector3 ReflectorTint(string body) =>
+            Atmosphere.MediumBuilder.Vec3(reflectorTints?.GetValue(body), new Vector3(0.85f,0.91f,1));
+
         // ---------------------------------------------------------------- loading
 
         /// <param name="fromDisk">
@@ -86,6 +90,7 @@ namespace ReAtmo.Config
         public static void Load(bool fromDisk)
         {
             unchecked { ProfileGeneration++; }
+            reflectorTints=null;
             profiles.Clear();
             byBody.Clear();
             profileOrder.Clear();
@@ -99,6 +104,7 @@ namespace ReAtmo.Config
                 using (var reader = new StreamReader(stream))
                 {
                     var builtIn = ConfigNode.Parse(reader.ReadToEnd());
+                    reflectorTints=builtIn.GetNode("REATMO_REFLECTORS");
                     foreach (var node in builtIn.GetNodes(BodyNodeName))
                         bodyNodes.Add(new KeyValuePair<string, ConfigNode>("ReAtmo.SolarSystem.cfg", node));
                     profileNodes.AddRange(builtIn.GetNodes(ProfileNodeName));

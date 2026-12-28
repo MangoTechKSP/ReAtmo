@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.5.9
+
+- Simulate subsonic flight on a three-dimensional D3Q19 airflow grid. Resolve crosswinds, lateral deflection and wakes around exposed parts on a background CPU worker. The wind tunnel retains its separate 2D preview.
+- Accept decimal cloud resolution divisors from 1 to 4. Keep existing presets and apply depth-aware reconstruction at fractional scales.
+- Skip the volumetric cloud pass when every view ray points away from all decks, including storm tops. Reuse flight buffers through stalls and transonic transitions.
+- Tune limb haze and weather for all 15 built-in atmospheric bodies, add Pluto haze and give stock and Sol/RSS worlds individual reflected-light colours.
+- Extend wet-ground sky and cloud reflections to 900 m while keeping local depth tracing within 300 m.
+
 ## 1.5.8
 
 - Give mature tropical cyclones a round eye with low cloud fragments and a thick eyewall that opens outward with height. Towers reach 10–20 km on full-size Earth, with the highest tops confined to strong updrafts.

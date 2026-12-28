@@ -832,22 +832,32 @@ void ApplyEnvironment(FullscreenVaryings i,inout float3 scene,inout float3 lum,i
                 scene=lerp(scene,float3(0.58,0.66,0.72),wetness*0.10*slope*hold);
                 scene=lerp(scene,float3(0.70,0.76,0.82),beads*0.22*hold*(sun+0.18));
                 scene=lerp(scene,float3(0.64,0.71,0.76),impact*0.48*(sun+0.13));
-                UNITY_BRANCH if(wetness>0.01 && slope>0.94 && ray.surfaceT<0.30)
+                UNITY_BRANCH if(wetness>0.01 && slope>0.94 && ray.surfaceT<0.90)
                 {
                     float2 poolUV=plane*0.14;
                     float level=Noise2(poolUV)*0.63+Noise2(poolUV*3.37)*0.24+
                                 Noise2(poolUV*12.6)*0.10+Noise2(plane*64)*0.03*saturate(1-footprint*12);
                     float edge=0.70-wetness*0.23;
                     float wet=smoothstep(edge,edge+0.076,level)*wetness*smoothstep(0.94,0.992,slope)
-                             *(1-smoothstep(0.15,0.3,ray.surfaceT))*hold;
-                    scene*=1-wetness*0.16*hold;
+                             *(1-smoothstep(0.40,0.90,ray.surfaceT))*hold;
+                    scene*=1-wetness*0.16*hold*(1-smoothstep(0.40,0.90,ray.surfaceT));
                     UNITY_BRANCH if(wet>0.005)
                     {
-                        float2 drift=(float2(Noise2(plane*4+clock),Noise2(plane*5-clock))-0.5)*rain*0.026;
+                        float2 drift=0;
+                        UNITY_BRANCH if(rain>0 && footprint<0.5)
+                            drift=(float2(Noise2(plane*4+clock),Noise2(plane*5-clock))-0.5)*rain*0.026
+                                *(1-smoothstep(0.20,0.50,footprint));
                         drift+=wakeSlope*0.28+impactSlope*0.6;
                         float3 n=normalize(up+east*drift.x+north*drift.y);
                         float3 r=reflect(ray.dir,n);
-                        float3 mirror=PoolReflection(off*1000+0.045*up,r,float4(lerp(ReflectedSky(r,up,east,north),sky,storm),0)).rgb;
+                        // Keep local depth tracing near the viewer. Distant pools
+                        // reflect the shared sky and cloud map without extra rays.
+                        float3 mirror=lerp(ReflectedSky(r,up,east,north),sky,storm);
+                        UNITY_BRANCH if(ray.surfaceT<0.30)
+                        {
+                            float3 hit=PoolReflection(off*1000+0.045*up,r,float4(mirror,0)).rgb;
+                            mirror=lerp(hit,mirror,smoothstep(0.22,0.30,ray.surfaceT));
+                        }
                         scene=lerp(scene,lerp(scene*0.67,mirror,0.32+fresnel*0.68),wet);
                     }
                 }
