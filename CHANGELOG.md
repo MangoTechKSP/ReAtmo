@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.5.12
+
+- Vary eye shape with storm rotation, age and storm-specific asymmetry. Break up the outer rainbands while keeping the circulation and storm track intact.
+- Add broken low clouds over land and sea beneath the eyewall and spiral rainbands. Include them in sunlight, terrain shadows and flare occlusion while leaving openings in the eye.
+- Grow the low cloud deck into bright convective towers instead of layering a second sheet of cirrus on mature cyclones. Fade out the associated ice shadows and reflections. Keep ordinary cloud shadows below the tower tops.
+- Reduce purple fringing along long atmospheric paths on Earth, Kerbin and Laythe. Apply the correction after solar tinting and account for transmitted light.
+
 ## 1.5.11
 
 - Replace broad Martian cloud banks with a thin, patchy ice veil. Reduce blue scattering on Jupiter and Saturn, preserve the cooler methane hues of Uranus and Neptune, and tune cloud decks and haze on Venus, Titan, Triton, Pluto, Duna, Eve and Jool.
