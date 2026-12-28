@@ -496,13 +496,13 @@ void ApplyEnvironment(FullscreenVaryings i,inout float3 scene,inout float3 lum,i
     float2 precipDepth=0;
     bool bowFromMoon=_RE_MoonBow>0.5 && _RA_Reflected.w>0.002 && dot(up,_RA_SunDir.xyz)<-0.082;
     float bowCosine=RainbowCosine(ray.dir,_RW_Parameters.x>0.5 ? 1-_RW_Parameters.z : rain,bowFromMoon);
-    float bowDepth=0,bowDistance=0;
+    float bowDepth=0,bowDistance=0,virga=0;
     if(_RW_Parameters.x>0.5)
     {
         column=SampleStorm(off);
         rain=column.x*(1-_RW_Parameters.z);
         snow=column.x*_RW_Parameters.z;
-        precipDepth=RainDepth(ray,up,surfaceAltitude,bowCosine>0,bowDistance);
+        precipDepth=RainDepth(ray,up,surfaceAltitude,bowCosine>0,bowDistance,virga);
         bowDepth=precipDepth.x;
     }
     else
@@ -961,11 +961,18 @@ void ApplyEnvironment(FullscreenVaryings i,inout float3 scene,inout float3 lum,i
         lum+=trans*fall*((0.012+0.03*smoothstep(-0.05,0.25,dot(hit,_RA_SunDir.xyz)))*veil);
         trans*=1-veil*0.72;
     }
-    if(rain+snow+precipDepth.x+precipDepth.y+_RE_Weather.z>0)
+    if(rain+snow+precipDepth.x+precipDepth.y+_RE_Weather.z+virga>0)
     {
         float dist=min(ray.surfaceT,6);
         float tau=_RW_Parameters.x>0.5 ? precipDepth.x*0.17+precipDepth.y*0.21 :
             dist*(rain*1.1+snow*0.94);
+        // A wind-driven snow squall obscures distant scenery faster
+        // than falling rain. Virga contributes only to the airborne veil.
+        if(_RW_Events.x>0)
+        {
+            float gust=smoothstep(6,17,_RW_Parameters.w);
+            tau+=0.094*virga+gust*(0.065*precipDepth.x+0.39*precipDepth.y);
+        }
         float fog=1-exp(-min(7,tau));
         float twilight=smoothstep(-0.14,0.04,dot(up,_RA_SunDir.xyz));
         float gray=dot(lum,float3(0.23,0.68,0.09));
@@ -980,6 +987,7 @@ void ApplyEnvironment(FullscreenVaryings i,inout float3 scene,inout float3 lum,i
         }
     }
     UNITY_BRANCH if(bowCosine>0) lum+=RainBow(i,ray,bowCosine,bowDepth,bowDistance,bowFromMoon);
+    UNITY_BRANCH if(_RW_Events.x>0) SuspendedWeather(ray,up,surfaceAltitude,sun,lum,trans);
 }
 
 // Cheap camera-lens film. Droplets stay on the rim; the centre of the

@@ -95,8 +95,8 @@ namespace ReAtmo.RenderCore
             Transform frame = surface.transform;
             for (int i=0; i<=Segments; i++)
                 eye[i] = toEye.MultiplyPoint3x4(frame.TransformPoint(local[i]));
-            properties.SetVectorArray("_AA_Eye",eye);
-            properties.SetVector("_AA_Params",new Vector4(core,gain,
+            properties.SetVectorArray(ShaderIds.AA_Eye,eye);
+            properties.SetVector(ShaderIds.AA_Params,new Vector4(core,gain,
                 view.TrailNearClipKm*1000f,view.TrailFarClipKm*1000f));
             cb.DrawProcedural(Matrix4x4.identity,material,1,MeshTopology.Triangles,6*Segments,1,properties);
         }

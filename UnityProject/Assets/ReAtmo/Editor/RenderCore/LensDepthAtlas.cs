@@ -66,7 +66,7 @@ namespace ReAtmo.RenderCore
             var block=PlanetPasses.block;
             block.Clear();
             SunFlarePass.BindDisc(block,source,owner,screen);
-            block.SetVector("_RL_Ray",new Vector4(0,0,0,source.EyeDepth));
+            block.SetVector(ShaderIds.RL_Ray,new Vector4(0,0,0,source.EyeDepth));
             cb.DrawProcedural(Matrix4x4.identity,lens,2,MeshTopology.Triangles,3,1,block);
         }
 

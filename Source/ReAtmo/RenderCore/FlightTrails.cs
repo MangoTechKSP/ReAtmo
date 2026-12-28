@@ -100,18 +100,18 @@ namespace ReAtmo.RenderCore
             var block = PlanetPasses.block;
             Matrix4x4 viewRotation = camera.worldToCameraMatrix;
             viewRotation.m03 = viewRotation.m13 = viewRotation.m23 = 0;
-            block.SetMatrix("_RT_View", viewRotation);
-            block.SetMatrix("_RT_Projection", camera.projectionMatrix);
-            block.SetVectorArray("_RT_Start", segments.Start);
-            block.SetVectorArray("_RT_End", segments.End);
-            block.SetVectorArray("_RT_Look", segments.Look);
-            block.SetVector("_RT_WingNormal", segments.WingNormal);
+            block.SetMatrix(ShaderIds.RT_View, viewRotation);
+            block.SetMatrix(ShaderIds.RT_Projection, camera.projectionMatrix);
+            block.SetVectorArray(ShaderIds.RT_Start, segments.Start);
+            block.SetVectorArray(ShaderIds.RT_End, segments.End);
+            block.SetVectorArray(ShaderIds.RT_Look, segments.Look);
+            block.SetVector(ShaderIds.RT_WingNormal, segments.WingNormal);
             var sun = view.SunDir.normalized;
-            block.SetVector("_RT_Light", sun);
-            block.SetVector("_RT_Params", new Vector4(view.CloudBuffer ? 1 : 0,
+            block.SetVector(ShaderIds.RT_Light, sun);
+            block.SetVector(ShaderIds.RT_Params, new Vector4(view.CloudBuffer ? 1 : 0,
                 view.VolumeWeight, view.UseDepth ? view.UnitsToKm : 0, settings.WorkScale));
-            block.SetVector("_RT_Clip", new Vector4(view.TrailNearClipKm,view.TrailFarClipKm,0,0));
-            block.SetFloat("_RT_Time", (float)(view.Time % 512));
+            block.SetVector(ShaderIds.RT_Clip, new Vector4(view.TrailNearClipKm,view.TrailFarClipKm,0,0));
+            block.SetFloat(ShaderIds.RT_Time, (float)(view.Time % 512));
             commands.DrawProcedural(Matrix4x4.identity, material, 0, MeshTopology.Triangles, segments.Count * 6, 1, block);
         }
     }

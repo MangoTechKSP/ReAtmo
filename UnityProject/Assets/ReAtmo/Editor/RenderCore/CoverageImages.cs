@@ -103,7 +103,7 @@ namespace ReAtmo.RenderCore
                 cb.SetRenderTarget(output);
                 cb.ClearRenderTarget(false, true, Color.black);
                 var props = new MaterialPropertyBlock();
-                props.SetVector("_Channel", Mask(channel));
+                props.SetVector(ShaderIds.Channel, Mask(channel));
                 for (int i = 0; i < parts.Length; i++)
                 {
                     if (!cube)
@@ -112,8 +112,8 @@ namespace ReAtmo.RenderCore
                         int left = x * width / columns, bottom = y * height / rows;
                         cb.SetViewport(new Rect(left, bottom, (x + 1) * width / columns - left, (y + 1) * height / rows - bottom));
                     }
-                    props.SetTexture("_InputMap", parts[i]);
-                    props.SetFloat("_Face", cube ? i : -1);
+                    props.SetTexture(ShaderIds.InputMap, parts[i]);
+                    props.SetFloat(ShaderIds.Face, cube ? i : -1);
                     cb.DrawProcedural(Matrix4x4.identity, material, 0, MeshTopology.Triangles, 3, 1, props);
                 }
                 cb.GenerateMips(output);

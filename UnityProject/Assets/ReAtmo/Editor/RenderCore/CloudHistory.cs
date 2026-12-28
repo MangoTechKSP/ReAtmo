@@ -137,17 +137,17 @@ namespace ReAtmo.RenderCore
             Visit=Reused ? (Visit+1)&63 : 0;
             if (Reused)
             {
-                block.SetMatrix("_RV_Previous", projection * Matrix4x4.Translate(move) * delta);
-                block.SetVector("_RV_CameraDelta", delta.transpose.MultiplyVector(move));
-                block.SetTexture("_RV_LastLight",Light);
-                block.SetTexture("_RV_LastMoments",Moments);
+                block.SetMatrix(ShaderIds.RV_Previous, projection * Matrix4x4.Translate(move) * delta);
+                block.SetVector(ShaderIds.RV_CameraDelta, delta.transpose.MultiplyVector(move));
+                block.SetTexture(ShaderIds.RV_LastLight,Light);
+                block.SetTexture(ShaderIds.RV_LastMoments,Moments);
             }
             // Sparse rays can miss a thin edge when the sequence advances.
             // Keep spatial dithering and depth-tested reprojection, but hold the
             // ray phase fixed on the cheaper paths. Still reject a changing lens.
             float weight=stablePhase ? 0.78f : 0.66f;
             // Native interleave resolves history once, after the packed march.
-            block.SetVector("_RV_Temporal", new Vector4(Reused && cycle==0 ? 1 : 0,
+            block.SetVector(ShaderIds.RV_Temporal, new Vector4(Reused && cycle==0 ? 1 : 0,
                 Reused ? Mathf.Lerp(weight, 0.15f, Mathf.InverseLerp(0.004f, 0.085f, lensChange)) : 0,
                 Reused && !stablePhase ? Mathf.Repeat((index & 63) * 0.61803399f, 1f) : 0f, 0));
             previous=2-previous;

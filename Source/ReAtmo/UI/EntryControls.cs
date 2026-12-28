@@ -87,22 +87,38 @@ namespace ReAtmo
 
         readonly EntryLook[] slots = new EntryLook[5];
         readonly string[] titles = new string[5];
-        Rect window = new Rect(32, 76, 530, 460);
+        Rect window = new Rect(32, 76, 620, 460);
         Vector2 scroll;
         int page;
         bool open, hidden, locked, typing, dirty, failed, recovered;
         float saveAt;
-        // Follow the game by default. Keep manual switching local to F7.
-        static readonly string[] Languages = { null, "en-us", "zh-cn", "zh-tw", "ru", "ja", "de", "fr", "es", "pt-br", "it" };
-        static readonly string[] LanguageNames = { "KSP", "EN", "简中", "繁中", "RU", "JA", "DE", "FR", "ES", "PT", "IT" };
+        // F7 follows the main panel until a local override is chosen.
+        static readonly EntryLook Defaults = new EntryLook();
+        static readonly string[] LanguageNames = { "Auto", "EN", "简中", "繁中", "RU", "JA", "DE", "FR", "ES", "PT", "IT" };
         int language;
-        string Label(string name)
+        int cachedIndex = -1;
+        string cachedLocale;
+        readonly System.Collections.Generic.Dictionary<string, string> captions =
+            new System.Collections.Generic.Dictionary<string, string>();
+
+        string ResetLabel => Caption("reset_one");
+        string Label(string name) => Caption(name);
+        string Caption(string name)
         {
-            string key = "entry_" + name;
-            return language == 0 ? UI.Loc.T(key) : UI.SettingsLabels.Get(key, Languages[language]);
+            string locale = UI.Loc.Languages[language] ?? UI.Loc.Language;
+            if (cachedIndex != language || locale != cachedLocale)
+            {
+                captions.Clear();
+                cachedLocale = locale;
+                cachedIndex = language;
+            }
+            if (captions.TryGetValue(name, out string text)) return text;
+            string key = name == "reset_one" ? name : "entry_" + name;
+            text = language == 0 ? UI.Loc.T(key) : UI.SettingsLabels.Get(key, locale);
+            return captions[name] = text;
         }
 #if DEBUG
-        bool chinese => (Languages[language] ?? KSP.Localization.Localizer.CurrentLanguage ?? "")
+        bool chinese => (UI.Loc.Languages[language] ?? UI.Loc.Language ?? "")
             .StartsWith("zh", StringComparison.OrdinalIgnoreCase);
         string T(string zh, string en) => chinese ? zh : en;
 #endif
@@ -211,9 +227,10 @@ namespace ReAtmo
         void Draw(int id)
         {
             GUILayout.BeginHorizontal();
-            Toggle(ref Current.Enabled, Label("Enable"));
-            if (GUILayout.Button(LanguageNames[language], GUILayout.Width(60)))
-                language = (language + 1) % Languages.Length;
+            Toggle(ref Current.Enabled, Label("Enable"), Defaults.Enabled);
+            if (GUILayout.Button(language == 0 ? Label("Auto") : LanguageNames[language], GUILayout.Width(72)))
+                language = (language + 1) % UI.Loc.Languages.Length;
+            if (ResetButton.Draw(language != 0, ResetLabel)) language = 0;
             if (GUILayout.Button(Label("Hide"), GUILayout.Width(76))) SetOpen(false);
             GUILayout.EndHorizontal();
 #if DEBUG
@@ -261,10 +278,13 @@ namespace ReAtmo
         void PreviewOptions()
         {
             GUILayout.Label(T("预览仅改变画面，不影响飞行或温度。", "Preview changes visuals only. Flight and heating are unaffected."));
+            GUILayout.BeginHorizontal();
             tailFirst = GUILayout.Toolbar(tailFirst ? 1 : 0, chinese ? new[] { "机头朝前", "尾端朝前" } :
                 new[] { "Nose first", "Tail first" }) == 1;
-            angle = Slider(T("迎角 °", "Angle of attack °"), angle, -85, 85);
-            slip = Slider(T("侧滑 °", "Sideslip °"), slip, -90, 90);
+            if (ResetButton.Draw(tailFirst, ResetLabel)) tailFirst = false;
+            GUILayout.EndHorizontal();
+            angle = Slider(T("迎角 °", "Angle of attack °"), angle, -85, 85, 35);
+            slip = Slider(T("侧滑 °", "Sideslip °"), slip, -90, 90, 0);
             GUILayout.BeginHorizontal();
             if (GUILayout.Button("0°")) angle = slip = 0;
             if (GUILayout.Button("35°")) angle = 35;
@@ -319,18 +339,23 @@ namespace ReAtmo
             }
         }
 
-        void Toggle(ref bool value, string text)
+        void Toggle(ref bool value, string text, bool initial)
         {
+            GUILayout.BeginHorizontal();
             bool next = GUILayout.Toggle(value, text);
+            GUILayout.FlexibleSpace();
+            if (ResetButton.Draw(next != initial, ResetLabel)) next = initial;
+            GUILayout.EndHorizontal();
             if (value != next) { value = next; Changed(); }
         }
 
-        static float Slider(string label, float value, float min, float max)
+        float Slider(string label, float value, float min, float max, float initial)
         {
             GUILayout.BeginHorizontal();
             GUILayout.Label(label, GUILayout.Width(188));
             float next = GUILayout.HorizontalSlider(value, min, max);
             GUILayout.Label(next.ToString(max > 10 ? "0" : "0.00", Invariant), GUILayout.Width(56));
+            if (ResetButton.Draw(next != initial, ResetLabel)) next = initial;
             GUILayout.EndHorizontal();
             return next;
         }
@@ -339,17 +364,17 @@ namespace ReAtmo
         void Fields(EntryLook e, ConfigNode read, ConfigNode write)
         {
             bool show = read == null && write == null;
-            void Flag(string key, ref bool field, string title)
+            void Flag(string key, ref bool field, bool initial, string title)
             {
-                if (show) Toggle(ref field, title);
+                if (show) Toggle(ref field, title, initial);
                 else if (write != null) write.AddValue(key, field.ToString());
                 else if (read.HasValue(key)) field = bool.Parse(read.GetValue(key));
             }
-            void Range(string key, ref float field, string title, float min, float max)
+            void Range(string key, ref float field, float initial, string title, float min, float max)
             {
                 if (show)
                 {
-                    float next = Slider(title, field, min, max);
+                    float next = Slider(title, field, min, max, initial);
                     if (next != field) { field = next; Changed(); }
                 }
                 else if (write != null) write.AddValue(key, field.ToString("R", Invariant));
@@ -360,58 +385,61 @@ namespace ReAtmo
                     field = Mathf.Clamp(number, min, max);
                 }
             }
-            void Choices(string key, ref int field, string[] labels)
+            void Choices(string key, ref int field, int initial, string[] labels)
             {
                 if (show)
                 {
+                    GUILayout.BeginHorizontal();
                     int next = GUILayout.Toolbar(field, labels);
+                    if (ResetButton.Draw(next != initial, ResetLabel)) next = initial;
+                    GUILayout.EndHorizontal();
                     if (field != next) { field = next; Changed(); }
                 }
                 else if (write != null) write.AddValue(key, field.ToString(Invariant));
                 else if (read.HasValue(key)) field = Mathf.Clamp(int.Parse(read.GetValue(key), Invariant), 0, labels.Length - 1);
             }
-            if (!show) Flag("Enabled", ref e.Enabled, "");
-            if (!show || page == 0) Flag("KeepStock",ref e.KeepStock,Label("Stock"));
+            if (!show) Flag("Enabled", ref e.Enabled, Defaults.Enabled, "");
+            if (!show || page == 0) Flag("KeepStock",ref e.KeepStock, Defaults.KeepStock, Label("Stock"));
             if (!show || page == 0)
             {
 #if DEBUG
-                Range("Heat", ref e.Heat, T("预览热度", "Preview heat"), 0, 1);
+                Range("Heat", ref e.Heat, Defaults.Heat, T("预览热度", "Preview heat"), 0, 1);
 #endif
-                Range("Threshold", ref e.Threshold, Label("Onset"), 400, 2000);
-                Choices("Quality", ref e.Quality, new[] { Label("Low"), Label("Mid"), Label("High") });
+                Range("Threshold", ref e.Threshold, Defaults.Threshold, Label("Onset"), 400, 2000);
+                Choices("Quality", ref e.Quality, Defaults.Quality, new[] { Label("Low"), Label("Mid"), Label("High") });
             }
             if (!show || page == 1)
             {
-                Choices("Palette", ref e.Palette, new[] { Label("Thermal"), Label("Violet"), Label("Ice") });
-                Flag("Glow", ref e.Glow, Label("Glow"));
-                Flag("Bow", ref e.Bow, Label("Bow"));
-                Flag("Fill", ref e.Fill, Label("Fill"));
-                Range("Intensity", ref e.Intensity, Label("Intensity"), 0, 3);
-                Range("Bulb", ref e.Bulb, Label("Envelope"), 1, 6);
-                Range("Rim", ref e.Rim, Label("Rim"), 0, 3);
-                Range("FillLight", ref e.FillLight, Label("FillLevel"), 0, 2);
-                Range("Wrap", ref e.Wrap, Label("Wrap"), 0, 2);
-                Range("FarGlow", ref e.FarGlow, Label("FarGlow"), 0, 4);
+                Choices("Palette", ref e.Palette, Defaults.Palette, new[] { Label("Thermal"), Label("Violet"), Label("Ice") });
+                Flag("Glow", ref e.Glow, Defaults.Glow, Label("Glow"));
+                Flag("Bow", ref e.Bow, Defaults.Bow, Label("Bow"));
+                Flag("Fill", ref e.Fill, Defaults.Fill, Label("Fill"));
+                Range("Intensity", ref e.Intensity, Defaults.Intensity, Label("Intensity"), 0, 3);
+                Range("Bulb", ref e.Bulb, Defaults.Bulb, Label("Envelope"), 1, 6);
+                Range("Rim", ref e.Rim, Defaults.Rim, Label("Rim"), 0, 3);
+                Range("FillLight", ref e.FillLight, Defaults.FillLight, Label("FillLevel"), 0, 2);
+                Range("Wrap", ref e.Wrap, Defaults.Wrap, Label("Wrap"), 0, 2);
+                Range("FarGlow", ref e.FarGlow, Defaults.FarGlow, Label("FarGlow"), 0, 4);
             }
             if (!show || page == 2)
             {
-                Flag("LongTrail",ref e.LongTrail,Label("Extend"));
-                Flag("Plasma", ref e.Plasma, Label("Plasma"));
-                Flag("Geometry", ref e.Geometry, Label("Hull"));
-                Flag("Wings", ref e.Wings, Label("Wings"));
-                Range("Trail", ref e.Trail, Label("Length"), 0.5f, 360);
-                Range("Near", ref e.Near, Label("Near"), 0.4f, 3);
-                Range("Taper", ref e.Taper, Label("Hold"), 0, 2);
-                Range("Width", ref e.Width, Label("Width"), 0.5f, 3);
-                Range("Spread", ref e.Spread, Label("Spread"), 0, 2);
-                Range("Speed", ref e.Speed, Label("Flow"), 0.25f, 3);
-                Range("Breakup", ref e.Breakup, Label("Breakup"), 0, 1);
-                Range("Drift", ref e.Drift, Label("Drift"), 0, 2);
+                Flag("LongTrail",ref e.LongTrail, Defaults.LongTrail, Label("Extend"));
+                Flag("Plasma", ref e.Plasma, Defaults.Plasma, Label("Plasma"));
+                Flag("Geometry", ref e.Geometry, Defaults.Geometry, Label("Hull"));
+                Flag("Wings", ref e.Wings, Defaults.Wings, Label("Wings"));
+                Range("Trail", ref e.Trail, Defaults.Trail, Label("Length"), 0.5f, 360);
+                Range("Near", ref e.Near, Defaults.Near, Label("Near"), 0.4f, 3);
+                Range("Taper", ref e.Taper, Defaults.Taper, Label("Hold"), 0, 2);
+                Range("Width", ref e.Width, Defaults.Width, Label("Width"), 0.5f, 3);
+                Range("Spread", ref e.Spread, Defaults.Spread, Label("Spread"), 0, 2);
+                Range("Speed", ref e.Speed, Defaults.Speed, Label("Flow"), 0.25f, 3);
+                Range("Breakup", ref e.Breakup, Defaults.Breakup, Label("Breakup"), 0, 1);
+                Range("Drift", ref e.Drift, Defaults.Drift, Label("Drift"), 0, 2);
             }
             if (!show || page == 3)
             {
-                Flag("Sparks", ref e.Sparks, Label("Sparks"));
-                Range("SparkThresholdK", ref e.SparkThresholdK, Label("SparkOnset"), 600, 2500);
+                Flag("Sparks", ref e.Sparks, Defaults.Sparks, Label("Sparks"));
+                Range("SparkThresholdK", ref e.SparkThresholdK, Defaults.SparkThresholdK, Label("SparkOnset"), 600, 2500);
                 if (show && EntryWake.Fresh && EntryWake.SkinK>0)
                 {
                     string label = Label("Skin") + " ";
@@ -420,10 +448,10 @@ namespace ReAtmo
 #endif
                     GUILayout.Label(label + EntryWake.SkinK.ToString("0",Invariant) + " K");
                 }
-                Range("SparkRate", ref e.SparkRate, Label("Rate"), 0, 3);
-                Range("SparkSpeed", ref e.SparkSpeed, Label("Speed"), 0.25f, 3);
-                Range("Gap", ref e.Gap, Label("Gap"), 0.15f, 3);
-                Range("Curve", ref e.Curve, Label("Curve"), 0, 2);
+                Range("SparkRate", ref e.SparkRate, Defaults.SparkRate, Label("Rate"), 0, 3);
+                Range("SparkSpeed", ref e.SparkSpeed, Defaults.SparkSpeed, Label("Speed"), 0.25f, 3);
+                Range("Gap", ref e.Gap, Defaults.Gap, Label("Gap"), 0.15f, 3);
+                Range("Curve", ref e.Curve, Defaults.Curve, Label("Curve"), 0, 2);
             }
         }
 

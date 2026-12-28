@@ -100,20 +100,20 @@ namespace ReAtmo.RenderCore
             block.Clear();
             if(pv.Terrain!=null)
             {
-                block.SetTexture("_RV_Terrain",pv.Terrain);
-                block.SetVector("_RV_East",pv.TerrainEast);
-                block.SetVector("_RV_North",pv.TerrainNorth);
-                block.SetVector("_RV_Relief",pv.TerrainRelief);
-                block.SetFloat("_RV_TerrainShadows",pv.TerrainShadows?1:0);
+                block.SetTexture(ShaderIds.RV_Terrain,pv.Terrain);
+                block.SetVector(ShaderIds.RV_East,pv.TerrainEast);
+                block.SetVector(ShaderIds.RV_North,pv.TerrainNorth);
+                block.SetVector(ShaderIds.RV_Relief,pv.TerrainRelief);
+                block.SetFloat(ShaderIds.RV_TerrainShadows,pv.TerrainShadows?1:0);
             }
 
-            AtmosphereMedium medium = pv.Medium ?? AtmosphereMedium.Vacuum(pv.RadiusKm);
+            AtmosphereMedium medium = pv.RenderMedium;
             medium.Apply(block, pv.UnitsToKm);
             if (pv.HasAtmosphere) pv.Luts.Apply(block);
             else AtmosphereLuts.ApplyVacuum(block);
 
             block.SetInt(ShaderIds.MaskCount,pv.ForegroundCount);
-            if (pv.ForegroundCount>0) block.SetVectorArray("_RA_Masks",pv.Foreground);
+            if (pv.ForegroundCount>0) block.SetVectorArray(ShaderIds.RA_Masks,pv.Foreground);
             block.SetMatrix(ShaderIds.AtmosphereFrame, pv.AtmosphereFrame);
             // Per-body solar geometry must not depend on the optional cloud corona.
             float discSin = pv.SunDiscRadius > 0 ? pv.SunDiscRadius : pv.GloryFallbackDiscRadius;
@@ -142,10 +142,10 @@ namespace ReAtmo.RenderCore
                 pv.RestoreMenuDaylight ? 1f : 0f, discSin > 0 ? discSin : 0.00465f));
             Vector3 eye = pv.AtmosphereFrame.MultiplyVector(pv.CameraPosKm);
             block.SetVector(ShaderIds.CamPos, eye);
-            block.SetFloat("_RA_OrbitalDay", orbit);
+            block.SetFloat(ShaderIds.RA_OrbitalDay, orbit);
             bool blueSky = pv.Name == "Earth" || pv.Name == "Kerbin" || pv.Name == "Laythe";
-            block.SetFloat("_RA_BlueSky", blueSky ? 1f : 0f);
-            block.SetFloat("_RA_SurfaceLift", pv.MapView || pv.RestoreMenuDaylight || !s.ExactComposite
+            block.SetFloat(ShaderIds.RA_BlueSky, blueSky ? 1f : 0f);
+            block.SetFloat(ShaderIds.RA_SurfaceLift, pv.MapView || pv.RestoreMenuDaylight || !s.ExactComposite
                 ? 0f : medium.SurfaceLift(eye.magnitude));
             Vector4 sunDir = pv.AtmosphereFrame.MultiplyVector(pv.SunDir).normalized;
             // The extra component carries the source radius only for cloud diffraction.
@@ -158,8 +158,8 @@ namespace ReAtmo.RenderCore
             if (pv.ReflectedLight.w > 0)
             {
                 Vector3 reflector = pv.AtmosphereFrame.MultiplyVector(pv.ReflectorDirection).normalized;
-                block.SetVector("_RA_Reflector", new Vector4(reflector.x, reflector.y, reflector.z, pv.ReflectorDirection.w));
-                block.SetVector("_RA_Reflected", pv.ReflectedLight);
+                block.SetVector(ShaderIds.RA_Reflector, new Vector4(reflector.x, reflector.y, reflector.z, pv.ReflectorDirection.w));
+                block.SetVector(ShaderIds.RA_Reflected, pv.ReflectedLight);
             }
             block.SetVector(ShaderIds.Flags, new Vector4(
                 pv.UseScaledTerrainDepth ? 2f : pv.UseDepth ? 1f : 0f,
@@ -337,7 +337,7 @@ namespace ReAtmo.RenderCore
             FillCommon(pv,cam,s,flightLight:true);
             pv.Cities.Bind(block,pv.WorldToBody);
             FillLayer(pv,pv.ForegroundIce,s);
-            block.SetFloat("_RC_Foreground",1);
+            block.SetFloat(ShaderIds.RC_Foreground,1);
             cb.DrawProcedural(Matrix4x4.identity,pv.ForegroundCloudMaterial,
                 ShellPass(pv,pv.ForegroundIce,pv.ForegroundCloudMaterial),MeshTopology.Triangles,3,1,block);
             pv.ForegroundIce=null;
@@ -364,7 +364,7 @@ namespace ReAtmo.RenderCore
             {
                 if (prepared) return;
                 FillCommon(pv, cam, s);
-                block.SetFloat("_RS_RangeKm", rangeKm);
+                block.SetFloat(ShaderIds.RS_RangeKm, rangeKm);
                 block.SetVector(ShaderIds.StarDir, new Vector4(starDirection.x, starDirection.y, starDirection.z, starAngularRadius));
                 prepared = true;
             }
@@ -399,6 +399,7 @@ namespace ReAtmo.RenderCore
         {
             // Annual weather is advected by the geographic wind map. A second
             // global rotation here would drag the storm tracks across land.
+            if (layer.RequiresScaledMap) return layer.ScaledMapFrame * pv.WorldToBody;
             if (layer.AnnualWeather) return pv.WorldToBody;
             if (layer.NativeAtlas) return layer.Drift(pv.Time) * pv.WorldToBody;
             float shell = pv.RadiusKm + layer.AltitudeKm;
@@ -420,10 +421,10 @@ namespace ReAtmo.RenderCore
                 surface ? layer.SurfaceColor.width : 0, layer.AnnualWeather ? 1 : 0));
             if (surface)
             {
-                target.SetVector("_RC_SurfaceUV", layer.SurfaceUV);
-                target.SetMatrix("_RC_ToBody", layer.Drift(time).transpose);
+                target.SetVector(ShaderIds.RC_SurfaceUV, layer.SurfaceUV);
+                target.SetMatrix(ShaderIds.RC_ToBody, layer.Drift(time).transpose);
                 // Stock surface climate and Earth's wind never run together.
-                if (layer.NativeAtlas) target.SetTexture("_RW_Wind", layer.SurfaceColor);
+                if (layer.NativeAtlas) target.SetTexture(ShaderIds.RW_Wind, layer.SurfaceColor);
             }
             if (layer.AnnualWeather)
             {
@@ -432,19 +433,19 @@ namespace ReAtmo.RenderCore
                 {
                     EarthWeather.AirMasses(layer.YearPhase(time), layer.YearSeconds,
                         layer.ShellRadiusM - layer.AltitudeKm * 1000.0, out Vector4 a, out Vector4 b);
-                    target.SetVector("_RW_AirA", a);
-                    target.SetVector("_RW_AirB", b);
+                    target.SetVector(ShaderIds.RW_AirA, a);
+                    target.SetVector(ShaderIds.RW_AirB, b);
                 }
             }
             if (layer.NativeAtlas && layer.Cirrus)
             {
                 bool ready = CloudNoise.Ice != null && CloudNoise.Ice.IsCreated();
-                if (ready) target.SetTexture("_RC_IceCells", CloudNoise.Ice);
+                if (ready) target.SetTexture(ShaderIds.RC_IceCells, CloudNoise.Ice);
                 // Split UT before casting to float. Both staggered wind samples
                 // must meet exactly at the end of the planet's year.
-                target.SetVector("_RC_BankRotation",layer.BankRotation(time));
+                target.SetVector(ShaderIds.RC_BankRotation,layer.BankRotation(time));
                 double turns = layer.YearPhase(time) * 43830.0;
-                target.SetVector("_RC_IceClock", new Vector4((float)(turns-System.Math.Floor(turns)),
+                target.SetVector(ShaderIds.RC_IceClock, new Vector4((float)(turns-System.Math.Floor(turns)),
                     ready ? 1 : 0, 0, 0));
             }
             target.SetVector(ShaderIds.CloudMap, new Vector4(layer.NativeAtlas ? 2f : hasMap ? 1f : 0f,
@@ -472,9 +473,9 @@ namespace ReAtmo.RenderCore
                     Vector3 local=frame.MultiplyVector(pv.WorldToBody.transpose.MultiplyVector(stroke)).normalized;
                     stroke=new Vector4(local.x,local.y,local.z,stroke.w);
                 }
-                target.SetVector("_RL_Stroke",stroke);
+                target.SetVector(ShaderIds.RL_Stroke,stroke);
             }
-            target.SetVector("_RL_Cells",cells);
+            target.SetVector(ShaderIds.RL_Cells,cells);
         }
 
         private static void FillLayer(PlanetView pv, FlatCloudLayer layer, PassSettings s)
@@ -489,7 +490,7 @@ namespace ReAtmo.RenderCore
             // has its own gate, which must also switch off after a cached layer.
             bool cached = weather != null && weather.IsCreated() && System.Math.Abs(layer.BakedWeatherTime - pv.Time) < 120.0;
             block.SetFloat(ShaderIds.CloudWeatherSize, cached ? weather.width : 0);
-            if (cached) block.SetTexture("_RC_WeatherCache", weather);
+            if (cached) block.SetTexture(ShaderIds.RC_WeatherCache, weather);
             float weight = pv.FadeVolumeProxies && layer.VolumeProxy ? 1f - pv.VolumeWeight : 1f;
             block.SetFloat(ShaderIds.CloudWeight, weight);
             block.SetVector(ShaderIds.CloudShell, new Vector4(shell, Mathf.Max(layer.ThicknessKm, 0.01f), Mathf.Clamp01(layer.Coverage), Mathf.Clamp01(layer.Opacity)));
@@ -608,22 +609,22 @@ namespace ReAtmo.RenderCore
             FillCommon(view, camera, settings);
             Matrix4x4 rotation = camera.worldToCameraMatrix;
             rotation.m03 = rotation.m13 = rotation.m23 = 0;
-            block.SetMatrix("_RB_View", rotation);
-            block.SetMatrix("_RB_Projection", camera.projectionMatrix);
-            block.SetVector("_RB_Clip", new Vector4(view.TrailNearClipKm, view.TrailFarClipKm,
+            block.SetMatrix(ShaderIds.RB_View, rotation);
+            block.SetMatrix(ShaderIds.RB_Projection, camera.projectionMatrix);
+            block.SetVector(ShaderIds.RB_Clip, new Vector4(view.TrailNearClipKm, view.TrailFarClipKm,
                 view.CloudBuffer ? 1 : 0, view.VolumeWeight));
-            block.SetFloat("_RB_Work", settings.WorkScale);
+            block.SetFloat(ShaderIds.RB_Work, settings.WorkScale);
             bool noise = CloudNoise.IsValid;
-            block.SetFloat("_RB_HasNoise", noise ? 1 : 0);
-            if (noise) block.SetTexture("_RB_Noise", CloudNoise.Detail);
+            block.SetFloat(ShaderIds.RB_HasNoise, noise ? 1 : 0);
+            if (noise) block.SetTexture(ShaderIds.RB_Noise, CloudNoise.Detail);
             for (int i = 0; i < view.BlastCount; i++)
             {
                 BlastView blast = view.Blasts[i];
-                block.SetVector("_RB_Center", blast.Center);
-                block.SetVector("_RB_Axis", blast.Axis);
-                block.SetVector("_RB_Up", blast.Up);
-                block.SetVector("_RB_Params", blast.Parameters);
-                block.SetVector("_RB_Motion", blast.Motion);
+                block.SetVector(ShaderIds.RB_Center, blast.Center);
+                block.SetVector(ShaderIds.RB_Axis, blast.Axis);
+                block.SetVector(ShaderIds.RB_Up, blast.Up);
+                block.SetVector(ShaderIds.RB_Params, blast.Parameters);
+                block.SetVector(ShaderIds.RB_Motion, blast.Motion);
                 cb.DrawProcedural(Matrix4x4.identity, material, 0, MeshTopology.Triangles, 6, 1, block);
             }
         }
@@ -708,9 +709,9 @@ namespace ReAtmo.RenderCore
                 model.m23 -= center.z;
                 if (drawn++ == 0)
                 {
-                    block.SetVector("_RP_Span",span);
-                    block.SetVector("_RP_Lift",lift);
-                    block.SetVector("_RP_Grid",new Vector4(w,h,pitch,z));
+                    block.SetVector(ShaderIds.RP_Span,span);
+                    block.SetVector(ShaderIds.RP_Lift,lift);
+                    block.SetVector(ShaderIds.RP_Grid,new Vector4(w,h,pitch,z));
                     var format = SystemInfo.SupportsBlendingOnRenderTextureFormat(RenderTextureFormat.RHalf)
                         ? RenderTextureFormat.RHalf : RenderTextureFormat.ARGB32;
                     cb.GetTemporaryRT(WindDepth,w,h,0,FilterMode.Point,format,RenderTextureReadWrite.Linear);
@@ -727,7 +728,7 @@ namespace ReAtmo.RenderCore
         static readonly Vector4[] rimPoints = new Vector4[16];
         static void BindRim(PlanetView view, Vector3 local, Vector3 half, bool sampled)
         {
-            if (sampled) block.SetVectorArray("_RP_Outline",view.PlasmaProfile);
+            if (sampled) block.SetVectorArray(ShaderIds.RP_Outline,view.PlasmaProfile);
             else
             {
                 Vector3 flow=new Vector3(local.x/half.x,local.y/half.y,local.z/half.z).normalized;
@@ -740,7 +741,7 @@ namespace ReAtmo.RenderCore
                     Vector3 ring=x*Mathf.Cos(angle)+y*Mathf.Sin(angle);
                     rimPoints[j]=turn.MultiplyVector(Vector3.Scale(ring,half));
                 }
-                block.SetVectorArray("_RP_Outline",rimPoints);
+                block.SetVectorArray(ShaderIds.RP_Outline,rimPoints);
             }
         }
 
@@ -788,32 +789,32 @@ namespace ReAtmo.RenderCore
             bool bounded=clip && PlasmaRect(camera,head,tail,radius,out region);
             if(bounded && region.width<=0) return;
             FillCommon(view, camera, settings);
-            block.SetVector("_RP_Centre", view.PlasmaCenter);
-            block.SetVector("_RP_Wind", view.PlasmaWind);
-            block.SetVector("_RP_Radii", view.PlasmaBounds);
-            block.SetMatrix("_RP_Frame", view.PlasmaFrame);
-            block.SetVector("_RP_Flow",new Vector4(flow.x,flow.y,flow.z,length*invChord));
+            block.SetVector(ShaderIds.RP_Centre, view.PlasmaCenter);
+            block.SetVector(ShaderIds.RP_Wind, view.PlasmaWind);
+            block.SetVector(ShaderIds.RP_Radii, view.PlasmaBounds);
+            block.SetMatrix(ShaderIds.RP_Frame, view.PlasmaFrame);
+            block.SetVector(ShaderIds.RP_Flow,new Vector4(flow.x,flow.y,flow.z,length*invChord));
             int quality=Mathf.Clamp(look.Quality,0,2);
             float clock=(float)(view.Time%1024.0);
-            block.SetVector("_RP_Time", new Vector4(clock,(0.38f+0.31f*quality)*settings.WorkScale,
+            block.SetVector(ShaderIds.RP_Time, new Vector4(clock,(0.38f+0.31f*quality)*settings.WorkScale,
                 view.TrailNearClipKm,view.TrailFarClipKm));
-            block.SetVector("_RP_Shape",new Vector4(look.Gap,look.Curve,look.Rim,look.Drift));
-            block.SetVector("_RP_Envelope",new Vector4(look.Bulb,look.Taper,look.Width,look.Spread));
-            block.SetVector("_RP_Motion",new Vector4(look.Speed,look.Breakup,look.Near,look.FarGlow));
-            block.SetVector("_RP_Layers",new Vector4(look.Glow ? look.Wrap : 0,look.Plasma ? 1 : 0,
+            block.SetVector(ShaderIds.RP_Shape,new Vector4(look.Gap,look.Curve,look.Rim,look.Drift));
+            block.SetVector(ShaderIds.RP_Envelope,new Vector4(look.Bulb,look.Taper,look.Width,look.Spread));
+            block.SetVector(ShaderIds.RP_Motion,new Vector4(look.Speed,look.Breakup,look.Near,look.FarGlow));
+            block.SetVector(ShaderIds.RP_Layers,new Vector4(look.Glow ? look.Wrap : 0,look.Plasma ? 1 : 0,
                 look.Fill ? look.FillLight : 0,look.Intensity));
-            block.SetVector("_RP_Air",new Vector4(scale,blunt,incidence,sampled ? 1 : 0));
+            block.SetVector(ShaderIds.RP_Air,new Vector4(scale,blunt,incidence,sampled ? 1 : 0));
             // Keep absolute skin temperature independent of the onset slider.
             // Gas excitation already accounts for Mach, density and heat flux.
             float skin=view.PlasmaSkinK;
             if (!(skin>0) || float.IsInfinity(skin)) skin=0;
-            block.SetVector("_RP_Thermal",new Vector4(Mathf.Min(5000,skin),
+            block.SetVector(ShaderIds.RP_Thermal,new Vector4(Mathf.Min(5000,skin),
                 Mathf.InverseLerp(850,3100,skin),Mathf.Clamp01(view.PlasmaCenter.w),look.Palette==0 ? 1 : 0));
-            block.SetVector("_RP_Tone",look.Palette==0 ? new Vector4(1,0.26f,0.052f,0) :
+            block.SetVector(ShaderIds.RP_Tone,look.Palette==0 ? new Vector4(1,0.26f,0.052f,0) :
                 look.Palette==2 ? new Vector4(0.12f,0.56f,1,0) : new Vector4(0.55f,0.17f,1,0));
             int samples = look.Geometry && (look.Glow || look.Bow || look.Plasma)
                 ? CaptureFront(cb,material,view,camera,half,wind,quality,look.Wings) : 0;
-            block.SetFloat("_RP_Fitted",samples>0 ? 1 : 0);
+            block.SetFloat(ShaderIds.RP_Fitted,samples>0 ? 1 : 0);
             if(bounded) cb.EnableScissorRect(region);
             if ((look.Glow && samples==0) || look.Plasma)
                 cb.DrawProcedural(Matrix4x4.identity,material,0,MeshTopology.Triangles,3,1,block);
@@ -825,9 +826,9 @@ namespace ReAtmo.RenderCore
             if ((look.Bow && look.Rim>0) || sparks>0 || look.Plasma || look.Glow)
             {
                 BindRim(view,local,half,sampled);
-                block.SetVector("_RP_Edge",new Vector4(look.Bow ? look.Rim : 0,look.SparkSpeed,
+                block.SetVector(ShaderIds.RP_Edge,new Vector4(look.Bow ? look.Rim : 0,look.SparkSpeed,
                     support,Mathf.Min(length,0.45f)));
-                block.SetFloat("_RP_Unit",Mathf.Max(view.UnitsToKm,1e-7f));
+                block.SetFloat(ShaderIds.RP_Unit,Mathf.Max(view.UnitsToKm,1e-7f));
                 // 16 windward ribs, 16 perimeter arcs, 16 curved shoulder streaks of 8 segments,
                 // plus a bounded number of short-lived ballistic fragments.
                 if (samples>0 && (look.Glow || look.Bow))
@@ -855,10 +856,10 @@ namespace ReAtmo.RenderCore
             if (Vector3.Dot(center, camera.transform.forward) < distance * Mathf.Cos(diagonal + extent)) return;
 
             FillCommon(view, camera, settings);
-            block.SetVector("_RE_Tornado", view.TornadoOrigin);
-            block.SetVector("_RE_TornadoMotion", view.TornadoMotion);
+            block.SetVector(ShaderIds.RE_Tornado, view.TornadoOrigin);
+            block.SetVector(ShaderIds.RE_TornadoMotion, view.TornadoMotion);
             float hemisphere = view.WorldToBody.MultiplyVector(view.CameraPosKm + foot).y < 0 ? -1f : 1f;
-            block.SetVector("_RE_TornadoTime", new Vector4((float)(view.Time % 512.0), hemisphere, 0, 0));
+            block.SetVector(ShaderIds.RE_TornadoTime, new Vector4((float)(view.Time % 512.0), hemisphere, 0, 0));
             cb.DrawProcedural(Matrix4x4.identity, material, 0, MeshTopology.Triangles, 3, 1, block);
         }
 
@@ -973,59 +974,65 @@ namespace ReAtmo.RenderCore
             if (s.ExactComposite)
             {
                 pv.Storm?.Bake(cb,material,pv);
-                block.SetVector("_RW_Parameters",pv.RainMap!=null
+                block.SetVector(ShaderIds.RW_Parameters,pv.RainMap!=null
                     ? new Vector4(1,pv.PrecipitationCeilingKm,pv.FreezeFraction,pv.Moisture) : Vector4.zero);
                 if(pv.RainMap!=null)
                 {
-                    block.SetTexture("_RW_Map",pv.RainMap);
-                    block.SetVector("_RW_East",pv.RainEast);
-                    block.SetVector("_RW_North",pv.RainNorth);
+                    block.SetTexture(ShaderIds.RW_Map,pv.RainMap);
+                    block.SetVector(ShaderIds.RW_East,pv.RainEast);
+                    block.SetVector(ShaderIds.RW_North,pv.RainNorth);
                 }
                 if(pv.FogTerrain!=null)
                 {
-                    block.SetTexture("_RV_Terrain",pv.FogTerrain);
-                    block.SetFloat("_RV_TerrainLift",0);
+                    block.SetTexture(ShaderIds.RV_Terrain,pv.FogTerrain);
+                    block.SetFloat(ShaderIds.RV_TerrainLift,0);
                 }
-                block.SetVector("_RE_Air",pv.AirOptics);
-                block.SetFloat("_RE_RadiationFog",pv.RadiationFog);
-                block.SetFloat("_RE_FogBow",pv.FogBow);
-                block.SetFloat("_RE_MoonBow",pv.MoonBow ? 1f : 0f);
-                block.SetVector("_RE_Snow",pv.SnowSurface);
-                block.SetVector("_RE_SnowExclusion",pv.SnowExclusion);
+                block.SetVector(ShaderIds.RE_Air,pv.AirOptics);
+                block.SetFloat(ShaderIds.RE_RadiationFog,pv.RadiationFog);
+                block.SetFloat(ShaderIds.RE_FogBow,pv.FogBow);
+                block.SetFloat(ShaderIds.RE_MoonBow,pv.MoonBow ? 1f : 0f);
+                block.SetVector(ShaderIds.RE_Snow,pv.SnowSurface);
+                block.SetVector(ShaderIds.RE_SnowExclusion,pv.SnowExclusion);
                 if (pv.JetHeatCount > 0)
                 {
-                    block.SetInt("_RE_HeatCount",pv.JetHeatCount);
-                    block.SetVector("_RE_HeatBounds",pv.JetHeatBounds);
-                    block.SetVectorArray("_RE_HeatPoint",pv.JetHeatPoint);
-                    block.SetVectorArray("_RE_HeatState",pv.JetHeatState);
+                    block.SetInt(ShaderIds.RE_HeatCount,pv.JetHeatCount);
+                    block.SetVector(ShaderIds.RE_HeatBounds,pv.JetHeatBounds);
+                    block.SetVectorArray(ShaderIds.RE_HeatPoint,pv.JetHeatPoint);
+                    block.SetVectorArray(ShaderIds.RE_HeatState,pv.JetHeatState);
                 }
-                block.SetVector("_RE_Climate",pv.AirOpticsClimate);
-                block.SetVector("_RE_Weather",pv.Weather);
+                block.SetVector(ShaderIds.RE_Climate,pv.AirOpticsClimate);
+                block.SetVector(ShaderIds.RE_Weather,pv.Weather);
+                if (pv.WeatherEvents.x > 0)
+                {
+                    block.SetVector(ShaderIds.RW_Events,pv.WeatherEvents);
+                    block.SetVector(ShaderIds.RW_Suspension,pv.Suspension);
+                    block.SetVector(ShaderIds.RW_Advection,pv.WeatherAdvection);
+                }
                 Vector4 season=pv.Season;
                 var snowMap=pv.SnowSurface.x>0 && season.y>0 && pv.StormLayer!=null && pv.StormLayer.CoverageReady
                     ? pv.Storm?.SnowMap : null;
                 season.w=snowMap!=null ? snowMap.width : 0;
-                if(snowMap!=null) block.SetTexture("_RE_SnowMap",snowMap);
-                block.SetVector("_RE_Season",season);
+                if(snowMap!=null) block.SetTexture(ShaderIds.RE_SnowMap,snowMap);
+                block.SetVector(ShaderIds.RE_Season,season);
                 bool frost=pv.InlandMask!=null && pv.InlandState.w>0 && pv.Surface.x>0;
-                block.SetVector("_RE_InlandState",frost ? pv.InlandState : Vector4.zero);
+                block.SetVector(ShaderIds.RE_InlandState,frost ? pv.InlandState : Vector4.zero);
                 if(frost)
                 {
-                    block.SetTexture("_RE_InlandMask",pv.InlandMask);
-                    block.SetVector("_RE_InlandEast",pv.InlandEast);
-                    block.SetVector("_RE_InlandNorth",pv.InlandNorth);
+                    block.SetTexture(ShaderIds.RE_InlandMask,pv.InlandMask);
+                    block.SetVector(ShaderIds.RE_InlandEast,pv.InlandEast);
+                    block.SetVector(ShaderIds.RE_InlandNorth,pv.InlandNorth);
                 }
-                block.SetVector("_RE_Surface",pv.Surface);
-                block.SetVector("_RE_CamMotion",pv.CamMotion);
-                block.SetVector("_RE_SurfaceFlow",pv.SurfaceFlow);
-                block.SetVector("_RE_Lens",pv.Lens);
-                block.SetVector("_RE_Anchor",pv.SurfaceAnchor);
-                block.SetVector("_RE_TrailOrigin",pv.WaterTrail!=null ? pv.TrailOrigin : Vector4.zero);
+                block.SetVector(ShaderIds.RE_Surface,pv.Surface);
+                block.SetVector(ShaderIds.RE_CamMotion,pv.CamMotion);
+                block.SetVector(ShaderIds.RE_SurfaceFlow,pv.SurfaceFlow);
+                block.SetVector(ShaderIds.RE_Lens,pv.Lens);
+                block.SetVector(ShaderIds.RE_Anchor,pv.SurfaceAnchor);
+                block.SetVector(ShaderIds.RE_TrailOrigin,pv.WaterTrail!=null ? pv.TrailOrigin : Vector4.zero);
                 if(pv.WaterTrail!=null)
                 {
-                    block.SetTexture("_RE_WaterTrail",pv.WaterTrail);
-                    block.SetVector("_RE_TrailEast",pv.TrailEast);
-                    block.SetVector("_RE_TrailNorth",pv.TrailNorth);
+                    block.SetTexture(ShaderIds.RE_WaterTrail,pv.WaterTrail);
+                    block.SetVector(ShaderIds.RE_TrailEast,pv.TrailEast);
+                    block.SetVector(ShaderIds.RE_TrailNorth,pv.TrailNorth);
                 }
                 if (pv.Surface != Vector4.zero || pv.Weather != Vector4.zero || pv.WashCount>0 ||
                     pv.RainMap!=null || pv.AirOptics!=Vector4.zero || pv.Season.y>0 ||
@@ -1033,45 +1040,45 @@ namespace ReAtmo.RenderCore
                 {
                     Matrix4x4 rot=cam.worldToCameraMatrix;
                     rot.m03=rot.m13=rot.m23=0;
-                    block.SetMatrix("_RE_Clip",cam.projectionMatrix*rot);
-                    block.SetMatrix("_RE_Body",pv.WorldToBody);
-                    block.SetVector("_RE_Anchor",pv.SurfaceAnchor);
-                    block.SetVector("_RE_CamMotion",pv.CamMotion);
-                    block.SetVector("_RE_Origin",pv.OceanOrigin);
-                    block.SetFloat("_RE_WaterClearance",pv.WaterClearance);
-                    block.SetFloat("_RE_OceanDaylight",pv.Medium != null ? pv.Medium.OceanDaylight : 0);
-                    block.SetVector("_RE_Strike",pv.Strike);
-                    block.SetVector("_RE_East",pv.WaterEast);
-                    block.SetVector("_RE_Wind",pv.WaterAxis);
-                    block.SetVector("_RE_Patch",pv.WaterOrigin);
+                    block.SetMatrix(ShaderIds.RE_Clip,cam.projectionMatrix*rot);
+                    block.SetMatrix(ShaderIds.RE_Body,pv.WorldToBody);
+                    block.SetVector(ShaderIds.RE_Anchor,pv.SurfaceAnchor);
+                    block.SetVector(ShaderIds.RE_CamMotion,pv.CamMotion);
+                    block.SetVector(ShaderIds.RE_Origin,pv.OceanOrigin);
+                    block.SetFloat(ShaderIds.RE_WaterClearance,pv.WaterClearance);
+                    block.SetFloat(ShaderIds.RE_OceanDaylight,pv.Medium != null ? pv.Medium.OceanDaylight : 0);
+                    block.SetVector(ShaderIds.RE_Strike,pv.Strike);
+                    block.SetVector(ShaderIds.RE_East,pv.WaterEast);
+                    block.SetVector(ShaderIds.RE_Wind,pv.WaterAxis);
+                    block.SetVector(ShaderIds.RE_Patch,pv.WaterOrigin);
                     if (pv.Ripples!=null)
                     {
-                        block.SetVector("_RE_East",pv.WaterEast);
-                        block.SetTexture("_RE_Ripples",pv.Ripples);
+                        block.SetVector(ShaderIds.RE_East,pv.WaterEast);
+                        block.SetTexture(ShaderIds.RE_Ripples,pv.Ripples);
                     }
                 }
                 run.Capture(cb, s.HdrTarget, eligible, clip);
                 bool reflect=pv.Surface.x>0 || (pv.UseDepth && (pv.Surface.y>0.01f || pv.RainMap!=null));
                 // Bind only the separate native ice layer. The reflected sky
                 // already receives liquid clouds from the view buffer.
-                block.SetVector("_RE_Ice",Vector4.zero);
-                block.SetFloat("_RE_IceShadows",0);
+                block.SetVector(ShaderIds.RE_Ice,Vector4.zero);
+                block.SetFloat(ShaderIds.RE_IceShadows,0);
                 if (reflect)
                 {
                     foreach (var ice in pv.Clouds)
                     {
                         if (!ice.NativeAtlas || !ice.Cirrus || ice.CoverageMap==null) continue;
-                        block.SetMatrix("_RE_IceFrame",LayerMatrix(pv,ice));
-                        block.SetVector("_RC_BankRotation",ice.BankRotation(pv.Time));
-                        block.SetTexture("_RE_IceMap",ice.CoverageMap);
-                        block.SetVector("_RE_Ice",new Vector4(pv.RadiusKm+ice.AltitudeKm,
+                        block.SetMatrix(ShaderIds.RE_IceFrame,LayerMatrix(pv,ice));
+                        block.SetVector(ShaderIds.RC_BankRotation,ice.BankRotation(pv.Time));
+                        block.SetTexture(ShaderIds.RE_IceMap,ice.CoverageMap);
+                        block.SetVector(ShaderIds.RE_Ice,new Vector4(pv.RadiusKm+ice.AltitudeKm,
                             ice.MapLongitudeOffset,ice.Opacity,ice.CoverageMap.width));
-                        if (pv.FlatShadows && ice.ShadowStrength>0) block.SetFloat("_RE_IceShadows",1);
+                        if (pv.FlatShadows && ice.ShadowStrength>0) block.SetFloat(ShaderIds.RE_IceShadows,1);
                         break;
                     }
                 }
                 bool nearWater=!s.DisableSeaReflections && !pv.BelowWater && pv.Surface.x>0 && pv.OceanOrigin.z<205;
-                block.SetFloat("_RE_SceneReflection", nearWater ? 1 : 0);
+                block.SetFloat(ShaderIds.RE_SceneReflection, nearWater ? 1 : 0);
                 float workScale = s.WorkScale;
                 if (reflect)
                 {
@@ -1086,18 +1093,18 @@ namespace ReAtmo.RenderCore
                             cb.SetRenderTarget(waveMap);
                             cb.DrawProcedural(Matrix4x4.identity,material,4,MeshTopology.Triangles,3,1,block);
                         }
-                        block.SetTexture("_RE_Waves",waveMap);
+                        block.SetTexture(ShaderIds.RE_Waves,waveMap);
                         // The FFT contributes resolved detail close to the water. The fixed
                         // slope table and gravity swell remain in use from high altitude.
                         if (s.DisableOceanSpectrum) oceanSpectrum.Release();
                         RenderTexture spectrum = !s.DisableOceanSpectrum && pv.OceanOrigin.z < 1200f
                             ? oceanSpectrum.Update(cb, pv.SeaState, pv.Time, pv.SeaGravity, workScale)
                             : null;
-                        block.SetFloat("_RE_SpectralOcean", spectrum != null ? 1f : 0f);
-                        if (spectrum != null) block.SetTexture("_RE_OceanSpectrum", spectrum);
-                        block.SetVector("_RE_Sea",pv.SeaState);
-                        block.SetVector("_RE_Drift",pv.WaveOffset);
-                        block.SetVectorArray("_RE_Swell",pv.Swell);
+                        block.SetFloat(ShaderIds.RE_SpectralOcean, spectrum != null ? 1f : 0f);
+                        if (spectrum != null) block.SetTexture(ShaderIds.RE_OceanSpectrum, spectrum);
+                        block.SetVector(ShaderIds.RE_Sea,pv.SeaState);
+                        block.SetVector(ShaderIds.RE_Drift,pv.WaveOffset);
+                        block.SetVectorArray(ShaderIds.RE_Swell,pv.Swell);
                         if(nearWater)
                         {
                             float scale = 0.5f * Mathf.Sqrt(workScale);
@@ -1108,7 +1115,7 @@ namespace ReAtmo.RenderCore
                             cb.DrawProcedural(Matrix4x4.identity,material,5,MeshTopology.Triangles,3,1,block);
                             cb.SetGlobalTexture(mirrorMap,mirrorMap);
                         }
-                        else block.SetTexture("_RE_Mirror",Texture2D.blackTexture);
+                        else block.SetTexture(ShaderIds.RE_Mirror,Texture2D.blackTexture);
                     }
                     cb.GetTemporaryRT(skyMap,Mathf.RoundToInt(384*Mathf.Sqrt(workScale)),
                         Mathf.RoundToInt(96*Mathf.Sqrt(workScale)),0,FilterMode.Bilinear,
@@ -1131,9 +1138,9 @@ namespace ReAtmo.RenderCore
                 }
                 if(pv.WashCount>0 && pv.UseDepth && pv.ApplyBackground)
                 {
-                    block.SetVectorArray("_RE_Wash",pv.WashCenter);
-                    block.SetVectorArray("_RE_SprayVelocity",pv.SprayVelocity);
-                    block.SetFloat("_RE_WashTime",(float)(pv.Time%4096));
+                    block.SetVectorArray(ShaderIds.RE_Wash,pv.WashCenter);
+                    block.SetVectorArray(ShaderIds.RE_SprayVelocity,pv.SprayVelocity);
+                    block.SetFloat(ShaderIds.RE_WashTime,(float)(pv.Time%4096));
                     // Each emitter has 48 mist billboards and 48 small ballistic drops.
                     cb.DrawProcedural(Matrix4x4.identity,material,6,MeshTopology.Triangles,pv.WashCount*96*6,1,block);
                 }
@@ -1144,11 +1151,11 @@ namespace ReAtmo.RenderCore
                 if(eyeAlt<5.5f && pv.UseDepth && pv.ApplyBackground && (precipitation>0.015f || pv.RainMap!=null &&
                     (pv.Storm==null || pv.Storm.DropDrawRequired(pv.WorldToBody.MultiplyVector(pv.CameraPosKm)))))
                 {
-                    block.SetInt("_RE_JetCount",pv.JetCount);
+                    block.SetInt(ShaderIds.RE_JetCount,pv.JetCount);
                     if(pv.JetCount>0)
                     {
-                        block.SetVectorArray("_RE_JetStart",pv.JetStart);
-                        block.SetVectorArray("_RE_JetVector",pv.JetVector);
+                        block.SetVectorArray(ShaderIds.RE_JetStart,pv.JetStart);
+                        block.SetVectorArray(ShaderIds.RE_JetVector,pv.JetVector);
                     }
                     int drops=pv.RainMap!=null ? 12400 : Mathf.CeilToInt(13500*precipitation);
                     drops+=Mathf.RoundToInt(6400*Mathf.Clamp01(pv.RainMap!=null ? pv.FreezeFraction : pv.Weather.y));

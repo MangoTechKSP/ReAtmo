@@ -412,13 +412,20 @@ namespace ReAtmo.Config
                 cloud.AddValue("name", "GeneratedClouds");
                 cloud.AddValue("type", giant ? "Flat" : "Volumetric");
                 cloud.AddValue("altitude", giant ? "0.017H" : "0.025H");
-                cloud.AddValue("thickness", giant ? "0.064H" : "0.071H");
-                if (body.ocean) cloud.AddValue("morphology", "weather");
-                var field = cloud.AddNode("PROCEDURAL");
-                field.AddValue("coverage", giant ? "0.66" : "0.43");
-                field.AddValue("featureSize", "0.19R");
-                field.AddValue("detailSize", "0.14H");
-                if (giant) field.AddValue("jets", "0.75");
+                cloud.AddValue("thickness", giant ? "0.021H" : "0.071H");
+                if (giant)
+                {
+                    cloud.AddValue("climate", "scaled");
+                    cloud.AddValue("opacity", "0.13");
+                }
+                else
+                {
+                    cloud.AddValue("morphology", "weather");
+                    var field = cloud.AddNode("PROCEDURAL");
+                    field.AddValue("coverage", "0.43");
+                    field.AddValue("featureSize", "0.19R");
+                    field.AddValue("detailSize", "0.14H");
+                }
                 cloud.AddNode("MOTION").AddValue("wind", giant ? "55" : "11");
             }
 

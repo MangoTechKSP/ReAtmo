@@ -19,7 +19,7 @@ namespace ReAtmo.Clouds
     ///       thickness = 0.02H       only used for shading (relief, shadows)
     ///       color = 1, 1, 1
     ///       opacity = 1
-    ///       PROCEDURAL              generated coverage; without it the layer needs a COVERAGE map
+    ///       PROCEDURAL              generated coverage, omitted for COVERAGE or climate = scaled
     ///       {
     ///           coverage = 0.5      fraction of the sky with cloud
     ///           featureSize = 0.3R  size of weather systems
@@ -44,7 +44,7 @@ namespace ReAtmo.Clouds
     {
         private static readonly HashSet<string> reported = new HashSet<string>();
 
-        /// <returns>Null when the layer has nothing to draw from (no PROCEDURAL node and no usable coverage map).</returns>
+        /// <returns>Null when the layer has nothing to draw from (no procedural field, mapped climate or coverage map).</returns>
         public static FlatCloudLayer Build(CloudLayerConfig cfg, string owner, double radiusM, double atmosphereHeightM)
             => Build(cfg, owner, radiusM, atmosphereHeightM, out _);
 
@@ -54,7 +54,8 @@ namespace ReAtmo.Clouds
             ConfigNode node = cfg.Node;
             ConfigNode procedural = node.GetNode("PROCEDURAL");
             Texture map = ResolveMap(cfg, owner);
-            if (procedural == null && map == null) return null;
+            bool scaled = !cfg.Volumetric && node.GetValue("climate") == "scaled" && cfg.Coverage?.IsValid != true;
+            if (procedural == null && map == null && !scaled) return null;
 
             // With no atmosphere depth to relate to, fall back to fractions of the radius.
             double h = atmosphereHeightM > 0.0 ? atmosphereHeightM : radiusM * 0.1;
@@ -112,7 +113,16 @@ namespace ReAtmo.Clouds
             layer.Cirrus = morphology == "cirrus";
             layer.WeatherTypes = layer.Cirrus || morphology == "weather" || layer.AnnualWeather && morphology == null;
             layer.SurfaceClimate = climate == "surface" && map == null;
-            if (map == null)
+            if (scaled)
+            {
+                // A gas giant's visible surface already consists of clouds.
+                // Use luminance for coverage, excluding specular/alpha data.
+                layer.RequiresScaledMap = true;
+                layer.MapChannel = new Vector4(0.2126f, 0.7152f, 0.0722f, 0);
+                layer.Coverage = Mathf.Clamp01(MediumBuilder.Float(node.GetValue("coverage"), 0.45f));
+                layer.Erosion = 0;
+            }
+            else if (map == null)
             {
                 layer.Coverage = Mathf.Clamp01(MediumBuilder.Float(procedural.GetValue("coverage"), 0.5f));
                 layer.Warp = MediumBuilder.Float(procedural.GetValue("warp"), 0.7f);
@@ -220,6 +230,50 @@ namespace ReAtmo.Clouds
                 return tex;
             }
             throw new FileNotFoundException("missing coverage " + url);
+        }
+
+        // Look up installed maps once per asset lifetime. The game's material
+        // remains live and can replace this fallback when streaming finishes.
+        internal static Texture FindScaledMap(string body, string prefix)
+        {
+            var db = GameDatabase.Instance;
+            if (db != null)
+                foreach (var node in db.GetConfigNodes("EVE_CLOUDS"))
+                    foreach (var obj in node.GetNodes("OBJECT"))
+                    {
+                        if (obj.GetValue("body") != body) continue;
+                        var settings = obj.GetNode("settings");
+                        var path = settings?.GetNode("_MainTex")?.GetValue("value") ?? settings?.GetValue("_MainTex");
+                        Texture map = OptionalChart(path);
+                        if (map != null) return map;
+                    }
+            if (string.IsNullOrEmpty(prefix)) return null;
+            Texture clouds = OptionalChart(prefix + "_Clouds");
+            return clouds != null ? clouds : OptionalChart(prefix + "_Color");
+        }
+
+        private static Texture OptionalChart(string path)
+        {
+            if (string.IsNullOrWhiteSpace(path) || path.EndsWith(".rav", System.StringComparison.OrdinalIgnoreCase)
+                || path.IndexOf("blank_color", System.StringComparison.OrdinalIgnoreCase) >= 0
+                || path.IndexOf("transparent", System.StringComparison.OrdinalIgnoreCase) >= 0)
+                return null;
+            var temporary = new List<Texture2D>();
+            try
+            {
+                var map = Source(path, temporary);
+                if (map == null || map.width < 64 || map.width != 2 * map.height) return null;
+                if (temporary.Count > 0) { owned.Add(map); temporary.Clear(); }
+                Log.Info("scaled cloud coverage from " + path);
+                return map;
+            }
+            catch (FileNotFoundException) { return null; }
+            catch (System.Exception e)
+            {
+                if (reported.Add(path)) Log.Warn("Skipping optional cloud chart " + path + ": " + e.Message);
+                return null;
+            }
+            finally { foreach (var tex in temporary) Object.Destroy(tex); }
         }
 
         private static Texture ResolveMap(CloudLayerConfig cfg, string owner)

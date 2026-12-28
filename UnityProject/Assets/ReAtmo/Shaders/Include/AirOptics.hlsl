@@ -13,9 +13,10 @@ bool RainPath(PlanetRay ray,float ceiling,float range,out float start,out float 
     return hit && end>start;
 }
 
-float2 RainDepth(PlanetRay ray,float3 up,float altitude,bool locateRain,out float rainDistance)
+float2 RainDepth(PlanetRay ray,float3 up,float altitude,bool locateRain,out float rainDistance,out float virga)
 {
     rainDistance=0;
+    virga=0;
     float start,end;
     if(!RainPath(ray,_RW_Parameters.y,52,start,end)) return 0;
     // Sample fixed view intervals. Moving the ground or the cloud bottom
@@ -33,12 +34,22 @@ float2 RainDepth(PlanetRay ray,float3 up,float altitude,bool locateRain,out floa
         float h=max(0,altitude+t*(vertical+t*curve));
         float level=saturate(h/ceiling);
         float3 p=ray.dir*t-drift*(1-level);
-        float sampleRain=SampleStorm(p).r;
+        float4 chart=SampleStorm(p);
+        float sampleRain=chart.r;
         // A shaft fans out below its parent cloud and evaporates as it falls.
         float dissolve=smoothstep(0.0,0.38,level);
         float profile=(0.71+0.29*dissolve)*(1-smoothstep(0.56,1.0,level));
         float visibility=1-smoothstep(19,50,t);
         float depth=sampleRain*profile*visibility*(hi-lo);
+        // Dry fallstreaks are visible just below marginal cloud columns.
+        // No rain reaches the ground, lens, snowpack or rainbow integral.
+        if(_RW_Events.w>0 && chart.r<0.08)
+        {
+            float above=saturate((h-_RW_Events.z)/max(0.12,ceiling-_RW_Events.z));
+            float fringe=smoothstep(0.035,0.17,chart.a)*(1-smoothstep(0,0.08,chart.r));
+            float trail=smoothstep(0.23,0.68,above)*(1-smoothstep(0.84,1.0,above));
+            virga+=fringe*trail*visibility*(hi-lo)*_RW_Events.w;
+        }
         water+=depth;
         UNITY_BRANCH if(locateRain) rainDistance+=depth*t;
         lo=hi;
@@ -46,6 +57,42 @@ float2 RainDepth(PlanetRay ray,float3 up,float altitude,bool locateRain,out floa
     }
     UNITY_BRANCH if(locateRain) rainDistance/=max(water,1e-5);
     return water*float2(1-_RW_Parameters.z,_RW_Parameters.z);
+}
+
+// Integrate a shallow, wind-aligned layer in kilometres. Clip the path
+// against opaque geometry before evaluating any wind or lighting terms.
+void SuspendedWeather(PlanetRay ray,float3 up,float altitude,float sun,inout float3 lum,inout float3 trans)
+{
+    float4 w=_RW_Suspension;
+    float amount=dot(w,float4(1,1,1,1));
+    UNITY_BRANCH if(amount<0.002) return;
+    float top=dot(w,float4(0.024,0.33,0.052,0.014))/amount;
+    float eye=max(0,altitude-_RW_Events.z);
+    float vertical=dot(up,ray.dir);
+    float lengthKm=min(ray.surfaceT,lerp(1.4,6.0,saturate(w.y)));
+    float enter=vertical<0 ? max(0,(eye-top)/max(-vertical,0.0001)) : 0;
+    float exit=vertical>0 ? min(lengthKm,(top-eye)/max(vertical,0.0001)) : lengthKm;
+    if(exit<=enter) return;
+    float mid=(enter+exit)*0.5;
+    float level=saturate((eye+mid*vertical)/top);
+    // Whole cycles across the 4096 m floating-origin wrap. Advect the
+    // filaments with continuous offsets supplied by the local weather clock.
+    float3 p=_RE_Anchor.xyz+mul((float3x3)_RE_Body,ray.dir)*(mid*1000)-_RW_Advection.xyz;
+    p*=6.283185/4096;
+    float3 billow=sin(p.yzx*float3(13,9,11)+p.zxy*float3(7,8,5)+level*2.7);
+    float3 streak=sin(p*float3(43,71,57)+billow*1.7);
+    float wave=dot(billow,float3(0.41,0.32,0.27));
+    float roll=dot(streak,float3(0.36,0.38,0.26));
+    float plume=0.62+0.34*wave+0.28*roll*(1-0.72*w.y);
+    float weight=(exit-enter)*(1-level)*(1-level)*plume;
+    float tau=weight*dot(w,float4(9,1.6,5.4,13));
+    float3 tint=lerp(float3(0.78,0.87,0.94),float3(0.86,0.63,0.40),w.y/amount);
+    float glow=smoothstep(-0.13,0.04,dot(up,_RA_SunDir.xyz));
+    float forward=saturate(dot(ray.dir,_RA_SunDir.xyz));
+    float3 veil=tint*(0.0001+0.008*glow+sun*(0.022+0.016*forward*forward));
+    float extinction=1-exp(-min(6,tau));
+    lum=lerp(lum,veil,extinction);
+    trans*=1-extinction;
 }
 
 float RainImpact(float3 hit,float3 normal,float3 up,float time,float rain,float pixelSize,out float2 slope)

@@ -16,21 +16,21 @@ namespace ReAtmo.RenderCore
 
         public bool SetMirage(Material mat)
         {
-            if (mat == null || !mat.HasProperty("_HasEmissiveVT") ||
-                !mat.HasProperty("_EmissiveLightMode") || !mat.HasProperty("_EmissiveColor") ||
-                !mat.HasProperty("_VTPageTable") || !mat.HasProperty("_EmissiveTileAtlas") ||
-                mat.GetFloat("_HasEmissiveVT") < 0.5f || mat.GetFloat("_EmissiveLightMode") >= 0) return false;
-            var pages = mat.GetTexture("_VTPageTable") as Texture2D;
-            var atlas = mat.GetTexture("_EmissiveTileAtlas");
+            if (mat == null || !mat.HasProperty(ShaderIds.HasEmissiveVT) ||
+                !mat.HasProperty(ShaderIds.EmissiveLightMode) || !mat.HasProperty(ShaderIds.EmissiveColor) ||
+                !mat.HasProperty(ShaderIds.VTPageTable) || !mat.HasProperty(ShaderIds.EmissiveTileAtlas) ||
+                mat.GetFloat(ShaderIds.HasEmissiveVT) < 0.5f || mat.GetFloat(ShaderIds.EmissiveLightMode) >= 0) return false;
+            var pages = mat.GetTexture(ShaderIds.VTPageTable) as Texture2D;
+            var atlas = mat.GetTexture(ShaderIds.EmissiveTileAtlas);
             if (pages == null || atlas == null || pages.format != TextureFormat.RGBA32 ||
                 atlas.width != atlas.height || atlas.width < 64) return false;
             int side = pages.width / 6;
             if (side < 1 || side > 128 || (side & (side-1)) != 0 ||
                 pages.width != 6*side || pages.height != 2*side-1) return false;
-            float tile = mat.GetFloat("_VTTileSize"), border = mat.GetFloat("_VTTileBorder");
+            float tile = mat.GetFloat(ShaderIds.VTTileSize), border = mat.GetFloat(ShaderIds.VTTileBorder);
             if (!(tile >= 16 && border >= 0 && tile + 2 * border <= atlas.width)) return false;
-            float level = Mathf.Clamp(mat.GetFloat("_EmissiveMaxLevel"),0,Mathf.Round(Mathf.Log(side,2)));
-            Color color = mat.GetColor("_EmissiveColor");
+            float level = Mathf.Clamp(mat.GetFloat(ShaderIds.EmissiveMaxLevel),0,Mathf.Round(Mathf.Log(side,2)));
+            Color color = mat.GetColor(ShaderIds.EmissiveColor);
             if (color.maxColorComponent <= 0) return false;
             Pages = pages;
             Atlas = atlas;
@@ -44,20 +44,20 @@ namespace ReAtmo.RenderCore
             bool vt = Pages != null && Atlas != null;
             float gain = Districts != null ? DistrictGain : 0;
             if (!vt && gain <= 0) return; // FillCommon clears the property block.
-            block.SetMatrix("_CityBody",worldToBody);
-            block.SetVector("_CityMode",new Vector4(vt ? 1 : 0,gain,1/WidthKm,Pixels/WidthKm));
+            block.SetMatrix(ShaderIds.CityBody,worldToBody);
+            block.SetVector(ShaderIds.CityMode,new Vector4(vt ? 1 : 0,gain,1/WidthKm,Pixels/WidthKm));
             if (vt)
             {
-                block.SetTexture("_CityPages",Pages);
-                block.SetTexture("_CityAtlas",Atlas);
-                block.SetVector("_CityGrid",Grid);
-                block.SetVector("_CityColor",Tint);
+                block.SetTexture(ShaderIds.CityPages,Pages);
+                block.SetTexture(ShaderIds.CityAtlas,Atlas);
+                block.SetVector(ShaderIds.CityGrid,Grid);
+                block.SetVector(ShaderIds.CityColor,Tint);
             }
             if (gain > 0)
             {
-                block.SetTexture("_CityDistricts",Districts);
-                block.SetVector("_CityEast",East);
-                block.SetVector("_CityNorth",North);
+                block.SetTexture(ShaderIds.CityDistricts,Districts);
+                block.SetVector(ShaderIds.CityEast,East);
+                block.SetVector(ShaderIds.CityNorth,North);
             }
         }
 
@@ -165,6 +165,11 @@ namespace ReAtmo.RenderCore
 
         /// <summary>Optional coverage map (equirectangular). Null means the coverage is generated.</summary>
         public Texture CoverageMap;
+        // Borrowed from the scaled renderer. A missing or unloaded map must
+        // exclude this layer from both the colour and shadow lists.
+        public bool RequiresScaledMap;
+        public bool HasCoverage => !RequiresScaledMap || CoverageMap != null;
+        public Matrix4x4 ScaledMapFrame = Matrix4x4.identity;
         internal RenderTexture BakedWeather;
         internal double BakedWeatherTime;
         public Vector4 MapChannel = new Vector4(1f, 0f, 0f, 0f);
@@ -351,6 +356,17 @@ namespace ReAtmo.RenderCore
         public double Time;
 
         public AtmosphereMedium Medium;
+        private AtmosphereMedium vacuum;
+        internal AtmosphereMedium RenderMedium
+        {
+            get
+            {
+                if (Medium != null) return Medium;
+                if (vacuum == null || vacuum.GroundRadius != RadiusKm)
+                    vacuum = AtmosphereMedium.Vacuum(RadiusKm);
+                return vacuum;
+            }
+        }
         public AtmosphereLuts Luts;
         public Aurora Aurora;
         /// <summary>Layers drawn as thin shells this frame.</summary>
@@ -450,6 +466,7 @@ namespace ReAtmo.RenderCore
         public Texture RainMap;
         public Vector4 RainEast, RainNorth, AirOptics, AirOpticsClimate;
         public float FreezeFraction, Moisture, RadiationFog, GroundKelvin, FogBow;
+        public Vector4 WeatherEvents, Suspension, WeatherAdvection;
         public bool MoonBow;
         // x = sine of the subsolar latitude, y = 1 when snowfall follows the season.
         public Vector4 Season;

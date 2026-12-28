@@ -4,6 +4,11 @@ Texture2D _RW_Map;
 SamplerState re_linear_clamp_sampler;
 float4 _RW_East, _RW_North, _RW_Parameters; // enabled, cloud base km, snow fraction, wind shear
 
+// Enabled, surface temperature (K), terrain height (km), dry subcloud fraction.
+float4 _RW_Events;
+// Blowing snow, lofted dust, sea smoke and spindrift.
+float4 _RW_Suspension, _RW_Advection;
+
 float4 SampleStorm(float3 offsetKm)
 {
     if (_RW_Parameters.x < 0.5) return 0;

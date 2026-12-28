@@ -58,11 +58,11 @@ namespace ReAtmo.RenderCore
             Activity(view.Time,out float oval,out float intensity);
             float brightness=intensity*s.AuroraGain;
             var block=PlanetPasses.block;
-            block.SetMatrix("_AU_Frame",frame);
-            block.SetVector("_AU_Shell",new Vector4(radius+Bottom,radius+Top,oval,width*Mathf.Deg2Rad));
-            block.SetVector("_AU_Control",new Vector4(brightness,hydrogen?1:0,view.CloudBuffer?1:0,
+            block.SetMatrix(ShaderIds.AU_Frame,frame);
+            block.SetVector(ShaderIds.AU_Shell,new Vector4(radius+Bottom,radius+Top,oval,width*Mathf.Deg2Rad));
+            block.SetVector(ShaderIds.AU_Control,new Vector4(brightness,hydrogen?1:0,view.CloudBuffer?1:0,
                 distance>radius*1.45f ? 12 : Mathf.Clamp(s.Steps,14,28)));
-            block.SetVector("_AU_Phase",Phases(view.Time));
+            block.SetVector(ShaderIds.AU_Phase,Phases(view.Time));
             cb.DrawProcedural(Matrix4x4.identity,material,8,MeshTopology.Triangles,3,1,block);
         }
 
