@@ -77,8 +77,7 @@ namespace ReAtmo.Atmosphere
                     {
                         var m = materials[i];
                         // A replacement depth shader cannot evaluate alpha masks.
-                        if (m == null || m.renderQueue >= 2450 || m.IsKeywordEnabled("_ALPHATEST_ON") ||
-                            m.GetTag("RenderType", false, "") == "TransparentCutout") continue;
+                        if (!VesselSurface.IsSolid(m)) continue;
                         surfaces.Add(new Surface { Renderer = renderer, Slot = i });
                     }
                 }
@@ -148,7 +147,9 @@ namespace ReAtmo.Atmosphere
             if (QualitySettings.activeColorSpace == ColorSpace.Linear) gain = 1 - (1 - gain) * (1 - gain);
             gain *= visibility * Mathf.Min(daylight, Mathf.Clamp01(light.intensity));
 
-            var cb = rc.DrawBuffer(InjectionPoint.AfterOpaque);
+            // A separate command buffer lets Unity restore the precise colour,
+            // depth and viewport of this camera, including intermediate targets.
+            var cb = rc.DrawBuffer(InjectionPoint.VesselDepth);
             cb.GetTemporaryRT(Depth, size, size, 24, FilterMode.Point, RenderTextureFormat.RFloat, RenderTextureReadWrite.Linear);
             cb.SetRenderTarget(Depth);
             cb.ClearRenderTarget(true, true, Color.white);
@@ -157,7 +158,9 @@ namespace ReAtmo.Atmosphere
             cb.SetGlobalVector(Right, new Vector4(right.x, right.y, right.z, 1f / size));
             cb.SetGlobalVector(Up, up);
             foreach (var s in active) cb.DrawRenderer(s.Renderer, shader, s.Slot, 0);
-            cb.SetRenderTarget(BuiltinRenderTextureType.CameraTarget);
+            // Inherit the original camera attachments. Never select a new
+            // scene target, clear scene depth or draw over composited weather.
+            cb = rc.DrawBuffer(InjectionPoint.VesselLighting);
             foreach (var s in active) cb.DrawRenderer(s.Renderer, shader, s.Slot, 1);
             cb.ReleaseTemporaryRT(Depth);
         }

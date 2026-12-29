@@ -10,6 +10,7 @@
   <ItemGroup>
     <Compile Include="..\..\Source\ReAtmo\Environment\WeatherEvents.cs" Link="WeatherEvents.cs" />
     <Compile Include="..\..\Source\ReAtmo\Environment\FlightFlow.cs" Link="FlightFlow.cs" />
+    <Compile Include="..\..\Source\ReAtmo\Rendering\VesselSurface.cs" Link="VesselSurface.cs" />
     <Compile Include="..\..\Source\ReAtmo\Core\FlightViewState.cs" Link="FlightViewState.cs" />
     <ProjectReference Include="..\..\Source\ReAtmo\ReAtmo.csproj" />
     <Compile Include="..\..\Source\ReAtmo\Environment\InlandIce.cs" Link="InlandIce.cs" />

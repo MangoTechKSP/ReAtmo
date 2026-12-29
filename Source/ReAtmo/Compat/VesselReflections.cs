@@ -89,8 +89,9 @@ namespace ReAtmo.Compat
                                 replacement.SetInt("_DstBlend", (int)BlendMode.OneMinusSrcAlpha);
                                 replacement.SetInt("_ZWrite", 0);
                                 replacement.EnableKeyword("_ALPHAPREMULTIPLY_ON");
-                                replacement.renderQueue = material.renderQueue;
                             }
+                            // Keep ordering relative to decals, lenses and fairings.
+                            replacement.renderQueue = material.renderQueue;
                             replacement.SetColor("_SpecColor", glass ? new Color(.12f, .12f, .12f) : new Color(.17f, .17f, .17f));
                             replacement.SetFloat("_Glossiness", glass ? 0.91f : 0.76f);
                             variants.Add(key, replacement);
@@ -124,7 +125,9 @@ namespace ReAtmo.Compat
             string shaderName = material.shader.name;
             if (material.renderQueue > (int)RenderQueue.GeometryLast)
                 return glass && material.renderQueue >= (int)RenderQueue.Transparent &&
+                    (!material.HasProperty("_ZWrite") || material.GetFloat("_ZWrite") == 0) &&
                     (shaderName == "KSP/Specular (Transparent)" || shaderName == "KSP/Alpha/Translucent");
+            if (!VesselSurface.IsSolid(material)) return false;
             switch (shaderName)
             {
                 case "KSP/Diffuse":
