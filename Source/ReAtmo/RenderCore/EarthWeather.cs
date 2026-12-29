@@ -161,12 +161,91 @@ namespace ReAtmo.RenderCore
             return delta;
         }
 
+        // Coast crossings are compiled offline from Natural Earth 1:50m land.
+        // Coordinates are quarter degrees east and thousandths of storm life.
+        // Integrate the same intervals on any seek, without per-frame terrain queries.
+        readonly struct Coast
+        {
+            public readonly float Offset;
+            readonly ushort[] crossings;
+
+            public Coast(int shift, params ushort[] edges)
+            {
+                Offset = shift * .25f;
+                crossings = edges;
+            }
+
+            public float Retention(float age, float days)
+            {
+                if (crossings == null || crossings.Length == 0 || age * 1000 <= crossings[0]) return 1;
+                float deficit = 0;
+                float cursor = 0;
+                float hours = days * .024f;
+                float now = age * 1000;
+                for (int i = 0; i < crossings.Length && crossings[i] < now; i += 2)
+                {
+                    float entry = crossings[i];
+                    float exit = Mathf.Min(now, crossings[i + 1]);
+                    // Gradual recovery over water, faster decay inland.
+                    deficit *= Mathf.Exp(-(entry - cursor) * hours / 30);
+                    deficit = 1 - (1 - deficit) * Mathf.Exp(-(exit - entry) * hours / 13);
+                    cursor = exit;
+                }
+                return 1 - .86f * deficit * Mathf.Exp(-(now - cursor) * hours / 30);
+            }
+        }
+
+        // Regenerate with build/storm-coasts.py after changing the track formula or calendar.
+        static Coast Coastline(int basin, int day)
+        {
+            switch (basin * 1000 + day)
+            {
+                // Begin generated coastlines
+                case 12: return new Coast(1, 813, 841);
+                case 184: return new Coast(3, 510, 669, 701, 707);
+                case 195: return new Coast(1);
+                case 202: return new Coast(0, 653, 658, 830, 837);
+                case 225: return new Coast(0, 846, 851, 859, 973);
+                case 234: return new Coast(0, 991, 1000);
+                case 242: return new Coast(0, 941, 1000);
+                case 263: return new Coast(0, 955, 973);
+                case 278: return new Coast(24, 543, 691, 886, 935);
+                case 287: return new Coast(0, 871, 878, 897, 998);
+                case 311: return new Coast(8, 533, 550);
+                case 325: return new Coast(12, 956, 987, 995, 1000);
+                case 2179: return new Coast(1, 584, 598, 643, 661);
+                case 2193: return new Coast(-13, 619, 670, 874, 880);
+                case 2205: return new Coast(-1);
+                case 2246: return new Coast(0, 938, 1000);
+                case 2252: return new Coast(0, 913, 920, 927, 943, 945, 951, 952, 964, 966, 974, 977, 988, 989, 1000);
+                case 2259: return new Coast(-7, 516, 576, 631, 744, 931, 938);
+                case 2266: return new Coast(1, 762, 768, 776, 781, 782, 788, 852, 967);
+                case 2284: return new Coast(5, 921, 987, 989, 1000);
+                case 2312: return new Coast(10, 758, 821);
+                case 2324: return new Coast(25);
+                case 3112: return new Coast(0, 611, 1000);
+                case 3129: return new Coast(0, 802, 1000);
+                case 3139: return new Coast(0, 626, 1000);
+                case 3334: return new Coast(0, 789, 803, 805, 1000);
+                case 4069: return new Coast(0, 879, 1000);
+                case 4152: return new Coast(0, 885, 935);
+                case 4301: return new Coast(0, 944, 1000);
+                case 5067: return new Coast(0, 690, 696);
+                case 7004: return new Coast(1);
+                case 7072: return new Coast(0, 546, 561);
+                // End generated coastlines
+                default: return default;
+            }
+        }
+
         // Cache raw draws only. Storing the scaled expressions here would
         // introduce additional rounding on Mono.
         struct Storm
         {
             public readonly Basin Basin;
             public readonly int Peak;
+            public readonly Coast Coast;
+            public readonly float Size, Steering;
             public readonly float Duration, Seed, Drift, Curve, Latitude, Travel, Speed, Radius;
 
             public Storm(int b, int peak)
@@ -182,6 +261,10 @@ namespace ReAtmo.RenderCore
                 Travel = Random01(ref state);
                 Speed = Random01(ref state);
                 Radius = Random01(ref state);
+                // Neither the outer cloud extent nor the wind radius is a longitude.
+                Size = Random01(ref state);
+                Steering = Random01(ref state);
+                Coast = Coastline(b, peak);
             }
         }
 
@@ -241,7 +324,8 @@ namespace ReAtmo.RenderCore
                 Storm storm = storms[entries[i]];
                 double delta = PeakOffset(day, storm.Peak);
                 if (Math.Abs(delta) >= 5.5) continue;
-                float age = 0.5f + (float)delta / (7 + 4 * storm.Duration);
+                float days = 7 + 4 * storm.Duration;
+                float age = 0.5f + (float)delta / days;
                 if (age <= 0 || age >= 1) continue;
 
                 Basin basin = storm.Basin;
@@ -253,6 +337,13 @@ namespace ReAtmo.RenderCore
                           + basin.Turn * bend * bend * (0.25f + storm.Curve);
                 float lat = basin.Lat + sign * (5 * storm.Latitude - 2
                           + basin.Pole * age * (0.45f + age * 0.55f) * (0.7f + 0.6f * storm.Travel));
+                // Vary steering smoothly within the basin. South Pacific
+                // systems can also track southeast across the date line.
+                float wave = Mathf.Sin(Mathf.PI * age);
+                float phase = 2 * Mathf.PI * (age + storm.Steering);
+                lon += storm.Coast.Offset + 1.65f * wave * Mathf.Sin(phase);
+                lat += sign * .85f * wave * Mathf.Cos(phase);
+                if (basin == basins[7]) lon += 33 * age * Mathf.Max(0, 2 * storm.Curve - 1);
                 lon *= Mathf.Deg2Rad;
                 lat *= Mathf.Deg2Rad;
                 float life = Mathf.SmoothStep(0, 1, 1 - Mathf.Abs(2 * age - 1));
@@ -262,11 +353,14 @@ namespace ReAtmo.RenderCore
                 if (pacific) pacificCount++;
                 float peakWind = 23 + 43 * storm.Speed;
                 if (pacific) peakWind = Mathf.Max(peakWind, 39 + 4 * storm.Speed);
-                float speed = life * peakWind;
-                float radius = (31 + 37 * storm.Radius + 24 * (1 - life)) / 6371f;
+                float speed = life * peakWind * storm.Coast.Retention(age, days);
+                // The eyewall contracts towards maturity. Broad rainbands
+                // can surround a compact eye and vice versa. All consumers
+                // share this physical radius, including the flight wind field.
+                float radius = (22 + 56 * storm.Radius + 20 * (1 - life)) / 6371f;
                 float cosLat = Mathf.Cos(lat);
                 centers[count] = new Vector4(Mathf.Cos(lon) * cosLat, Mathf.Sin(lat), Mathf.Sin(lon) * cosLat, speed);
-                details[count] = new Vector4(radius, age, seed, sign);
+                details[count] = new Vector4(radius, age, storm.Size, sign);
                 if (++count == MaxCyclones) return;
             }
             Array.Clear(centers, count, MaxCyclones - count);

@@ -9,6 +9,57 @@ internal static class CloudAltitudeTest
 {
     static int failures;
 
+    static void CycloneCalendar()
+    {
+        int peaks = 0, north = 0, south = 0;
+        float smallest = 100, largest = 0, minSize = 1, maxSize = 0;
+        for (int day = 0; day < 366; ++day)
+        {
+            double time = day * 86400.0;
+            int count = EarthWeather.CycloneCount(time);
+            for (int i = 0; i < count; ++i)
+            {
+                var c = EarthWeather.Cyclone(time, i, out var data);
+                if (Math.Abs(data.y - .5f) > 1e-5f) continue;
+                ++peaks;
+                if (c.y > 0) ++north;
+                else ++south;
+                float km = 6371 * data.x;
+                smallest = Math.Min(smallest, km);
+                largest = Math.Max(largest, km);
+                minSize = Math.Min(minSize, data.z);
+                maxSize = Math.Max(maxSize, data.z);
+                if (data.w != Math.Sign(c.y) || Math.Abs(c.y) < .087 || km < 22 || km > 78)
+                    throw new Exception("Invalid cyclone latitude, spin or radius");
+                var repeat = EarthWeather.Cyclone(time - EarthWeather.Year, i, out var previous);
+                if ((repeat - c).sqrMagnitude > 1e-6f || (previous - data).sqrMagnitude > 1e-8f)
+                    throw new Exception("Storm changed after time reversal");
+
+                // Sample actual near-surface winds around the eyewall. Average
+                // opposing sides to cancel the steering flow and trade winds.
+                UnityEngine.Vector3 axis = c;
+                var east = new UnityEngine.Vector3(-c.z, 0, c.x).normalized;
+                var pole = UnityEngine.Vector3.Cross(east, axis);
+                double circulation = 0, inflow = 0;
+                for (int j = 0; j < 12; j++)
+                {
+                    double t = j * Math.PI / 6;
+                    var offset = east * (float)Math.Cos(t) + pole * (float)Math.Sin(t);
+                    var p = (axis + data.x * offset).normalized;
+                    var wind = EarthWeather.Sample(p, time);
+                    circulation += UnityEngine.Vector3.Dot(wind, UnityEngine.Vector3.Cross(offset, axis));
+                    inflow -= UnityEngine.Vector3.Dot(wind, offset);
+                }
+                if (circulation * data.w <= 0 || inflow <= 0)
+                    throw new Exception("Reversed circulation or outflow on day " + day);
+            }
+        }
+        if (peaks != 97 || north != 62 || south != 35 || largest - smallest < 48 || maxSize - minSize < .90f)
+            throw new Exception("Cyclone count or size distribution");
+        Console.WriteLine("PASS {0} cyclone peaks, both hemispheres, inflow, replay and wind radii {1:F1}-{2:F1} km",
+            peaks, smallest, largest);
+    }
+
     static void WeatherContinuity()
     {
         if (default(WeatherInterval).Mix(42) != 0) throw new Exception("Single chart channel");
@@ -555,6 +606,7 @@ internal static class CloudAltitudeTest
         Console.WriteLine("PASS screenshot overrides are local to a single frame");
         SettingsWeatherTest.Run();
         WeatherContinuity();
+        CycloneCalendar();
         InlandWater();
         Seasons();
         foreach (bool builtIn in new[]{false,true})
