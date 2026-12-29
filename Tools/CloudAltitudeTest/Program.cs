@@ -507,6 +507,7 @@ internal static class CloudAltitudeTest
 
     static int Main()
     {
+        FlightViewTest.Run();
         FlightVolume();
         BodyProfiles();
         CloudLimits();

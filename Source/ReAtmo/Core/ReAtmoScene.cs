@@ -31,6 +31,20 @@ namespace ReAtmo
         private readonly List<CameraHook> hooks = new List<CameraHook>();
         private Camera[] scannedCameras = System.Array.Empty<Camera>();
         private float nextScan;
+        internal static readonly FlightViewState View = new FlightViewState();
+
+        internal static bool IsWorldCamera(Camera camera, CameraKind kind)
+        {
+            if (!HighLogic.LoadedSceneIsFlight) return true;
+            if (kind == CameraKind.Scaled)
+            {
+                var scaled = ScaledCamera.Instance;
+                return scaled == null || scaled.cam == null || scaled.cam == camera;
+            }
+            if (kind != CameraKind.Local && kind != CameraKind.LocalFar) return false;
+            var rig = FlightCamera.fetch;
+            return rig == null || FlightViewState.OwnsLocal(camera, rig.mainCamera, rig.cameras);
+        }
         private bool running;
 
         private static bool IsSupported(GameScenes scene)
@@ -123,6 +137,9 @@ namespace ReAtmo
         private void LateUpdate()
         {
             if (!running) return;
+            // CameraManager can switch seats after our Update. Settle the
+            // stack before the scaled and local cameras start drawing.
+            if (HighLogic.LoadedSceneIsFlight) RefreshView(true);
             StockSuppressor.UpdateSun();
             var air = FeatureRegistry.Get<AtmosphereFeature>();
             if (air != null) air.Lighting.UpdateLocal(Active && LocalPassActive && air.CanReplaceSky,
@@ -137,19 +154,7 @@ namespace ReAtmo
             Active &= !ForceOff;
 #endif
 
-            if (Time.unscaledTime >= nextScan)
-            {
-                nextScan = Time.unscaledTime + 0.5f;
-                ScanCameras();
-            }
-
-            bool map = HighLogic.LoadedScene == GameScenes.TRACKSTATION
-                || (MapView.fetch != null && MapView.MapIsEnabled);
-            MapActive = map;
-            LocalCamera=map ? null : RenderingCamera(CameraKind.Local);
-            LocalPassActive = LocalCamera!=null;
-            FarCamera = map ? null : RenderingCamera(CameraKind.LocalFar);
-            FarCameraActive = FarCamera != null;
+            RefreshView();
 
             FeatureRegistry.Get<Clouds.VolumeCloudFeature>()?.Trim();
             var flare = FeatureRegistry.Get<SunFlareFeature>();
@@ -169,12 +174,39 @@ namespace ReAtmo
             StockSuppressor.Sync(Active && atmosphere?.CanReplaceSky == true, Active && flare?.CanReplaceFlare == true);
         }
 
+        private void RefreshView(bool late = false)
+        {
+            bool flight = HighLogic.LoadedSceneIsFlight;
+            var manager = flight ? CameraManager.Instance : null;
+            bool map = HighLogic.LoadedScene == GameScenes.TRACKSTATION
+                || (MapView.fetch != null && MapView.MapIsEnabled);
+            var mode = map ? CameraManager.CameraMode.Map :
+                manager != null ? manager.currentCameraMode : CameraManager.CameraMode.Flight;
+            bool cabin = FlightViewState.IsCabin(mode);
+            var interior = cabin ? InternalCamera.Instance : null;
+            bool changed = View.Update(mode, flight ? FlightGlobals.ActiveVessel : null,
+                cabin ? manager.IVACameraActiveKerbal : null,
+                interior != null ? interior.transform.parent : null);
+            if (late && !changed && map == MapActive) return;
+            if (changed || Time.unscaledTime >= nextScan)
+            {
+                nextScan = Time.unscaledTime + 0.5f;
+                ScanCameras();
+            }
+
+            MapActive = map;
+            LocalCamera=map ? null : RenderingCamera(CameraKind.Local);
+            LocalPassActive = LocalCamera!=null;
+            FarCamera = map ? null : RenderingCamera(CameraKind.LocalFar);
+            FarCameraActive = FarCamera != null;
+        }
+
         private Camera RenderingCamera(CameraKind kind)
         {
             for (int i = 0; i < hooks.Count; i++)
             {
                 CameraHook h = hooks[i];
-                if (h != null && h.Kind == kind && h.Cam != null && h.Cam.isActiveAndEnabled) return h.Cam;
+                if (h != null && h.Kind == kind && h.Cam != null && h.Cam.isActiveAndEnabled && IsWorldCamera(h.Cam, kind)) return h.Cam;
             }
             return null;
         }
@@ -209,7 +241,7 @@ namespace ReAtmo
                 if (cam == null) continue;
                 CameraKind kind = Classify(cam);
                 if (kind != CameraKind.Scaled && kind != CameraKind.Local && kind != CameraKind.LocalFar) continue;
-                if (cam.GetComponent<CameraHook>() != null) continue;
+                if (!IsWorldCamera(cam, kind) || cam.GetComponent<CameraHook>() != null) continue;
                 hooks.Add(CameraHook.Attach(cam, kind));
                 Log.Info("hooked camera '" + cam.name + "' as " + kind);
             }
@@ -247,6 +279,7 @@ namespace ReAtmo
             FarCamera=null;
             LocalPassActive = false;
             MapActive = false;
+            View.Update(CameraManager.CameraMode.Flight, null, null, null);
             FarCameraActive = false;
 #if DEBUG
             ForceOff = false;

@@ -73,7 +73,7 @@ namespace ReAtmo.Flares
         private Material lens, flatClouds, volumetricClouds;
         private readonly SunFlareView emitter = new SunFlareView();
         internal bool CanReplaceFlare => IsRunning && lens != null;
-        internal bool NeedsEngineSnapshot => CanReplaceFlare && exhaustFlare.Value && ReAtmoScene.LocalPassActive;
+        internal bool NeedsEngineSnapshot => CanReplaceFlare && exhaustFlare.Value && ReAtmoScene.LocalPassActive && !ReAtmoScene.View.InCabin;
         private readonly PlumeFlares plumes = new PlumeFlares();
         private readonly SunFlareStyle nozzleLens = SunFlareStyle.CreatePlume();
 
@@ -160,6 +160,8 @@ namespace ReAtmo.Flares
                 ResolveDisc = discDetail.Value, Rays = fineRings.Value, Halo = irisHalo.Value, Streak = sensorBloom.Value,
                 DepthTaps = Mathf.Max(1, Mathf.RoundToInt(taps.Value * settings.WorkScale)), HdrGain = 1
             };
+            bool cabin = local && ReAtmoScene.View.InCabin;
+            if (cabin) ReAtmoScene.View.FilterLens(ref controls);
             CommandBuffer buffer = null;
             bool OnScreen(out Vector2 screen, out float edge)
             {
@@ -271,6 +273,13 @@ namespace ReAtmo.Flares
             }
 
             if (!local) return;
+            if (cabin)
+            {
+                // Finish the paired solar depth capture even without local
+                // lamp and engine emitters. The near pass still consumes it.
+                if (far) farDepth.End(buffer);
+                return;
+            }
             PlanetView sea = planets.Count > 0 && planets[0].OceanOrigin.w > 0 ? planets[0] : null;
             emitter.VerticalScale = 1;
             emitter.ApparentUp = Vector3.zero;

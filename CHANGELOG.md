@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.5.13
+
+- Keep the sky, clouds and stellar disc in the flight view through cockpit windows. Exclude instrument camera copies from the flight rendering stack.
+- Refresh cloud history on seat, window, vessel and view changes without reallocating the cloud buffers. Reset precipitation motion on cuts.
+- In IVA and internal views, fade precipitation in from 1.5 to 2.6 metres ahead of the eye. Suppress exterior lens deposits, diffraction, ghosts and sensor streaks while preserving world weather and stellar occlusion.
+- Reject invisible rain and snow quads before streak projection. Skip exterior flare work inside the cabin.
+
 ## 1.5.12
 
 - Vary eye shape with storm rotation, age and storm-specific asymmetry. Break up the outer rainbands while keeping the circulation and storm track intact.

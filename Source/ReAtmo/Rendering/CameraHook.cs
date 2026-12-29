@@ -125,7 +125,12 @@ namespace ReAtmo.Rendering
             if (Cam == null) return;
 
             foreach (CommandBuffer cb in buffers.Values) cb.Clear();
-            if (!ReAtmoScene.Active || failed) { ReleaseScaledDepth(); return; }
+            // A cloned component must never draw the world into an IVA monitor.
+            if (!ReAtmoScene.Active || failed || !ReAtmoScene.IsWorldCamera(Cam, Kind))
+            {
+                ReleaseScaledDepth();
+                return;
+            }
             depthRequested = false;
             ReAtmo.Atmosphere.StockSuppressor.BeforeCamera();
 
