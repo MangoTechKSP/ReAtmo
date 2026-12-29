@@ -9,6 +9,32 @@ internal static class CloudAltitudeTest
 {
     static int failures;
 
+    static void WeatherContinuity()
+    {
+        if (default(WeatherInterval).Mix(42) != 0) throw new Exception("Single chart channel");
+        foreach (double radius in new[] { 6371000.0, 1592750.0, 600000.0, 12000.0 })
+        {
+            double step = new WeatherInterval(0, radius).Step;
+            foreach (int n in new[] { -3, -2, -1, 0, 1, 20000000 })
+            {
+                var a = new WeatherInterval((n + .25) * step, radius);
+                var b = new WeatherInterval((n + 1.25) * step, radius);
+                var skip = new WeatherInterval((n + 3.25) * step, radius);
+                if (!b.Continues(a) || a.Continues(b) || skip.Continues(a) ||
+                    Math.Abs(a.Mix(b.Start) - b.Mix(b.Start)) > 1e-5 ||
+                    a.Mix(a.Start - step) != a.Mix(a.Start) || a.Mix(b.Start + step) != b.Mix(b.Start))
+                    throw new Exception("Weather interval rollover or seek");
+                for (int i = 0; i <= 120; i++)
+                {
+                    float mix = a.Mix(a.Start + step * i / 120);
+                    if (Math.Abs((a.Reversed ? 1 - mix : mix) - i / 120.0) > 1e-5)
+                        throw new Exception("Uneven weather motion");
+                }
+            }
+        }
+        Console.WriteLine("PASS weather interpolation, rollover, seeks and planet rescaling");
+    }
+
     static void InlandWater()
     {
         const int n=InlandIce.Side, middle=n/2, centre=middle*(n+1);
@@ -528,6 +554,7 @@ internal static class CloudAltitudeTest
         if (still.Steps!=850) throw new Exception("Capture reduced custom sampling");
         Console.WriteLine("PASS screenshot overrides are local to a single frame");
         SettingsWeatherTest.Run();
+        WeatherContinuity();
         InlandWater();
         Seasons();
         foreach (bool builtIn in new[]{false,true})

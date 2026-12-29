@@ -1,6 +1,7 @@
 #ifndef REATMO_CLOUD_COVERAGE_INCLUDED
 #define REATMO_CLOUD_COVERAGE_INCLUDED
 #include "CirrusLayout.hlsl"
+#include "WeatherCache.hlsl"
 #include "CycloneFlow.hlsl"
 
 // Where a cloud layer has cloud: the large-scale field shared by the 2D layers (evaluated per pixel) and the
@@ -118,6 +119,16 @@ float2 EarthChart(float3 p, float lod)
 {
     float2 uv = GlobeAngles(p) + float2(0.5 + _RC_Map.z, 0.5);
     float2 field = tex2Dlod(_RC_CoverageMap, float4(uv, 0, lod)).rg;
+    // Restore mid-frequency contrast at the source, before either the
+    // atlas or its high-resolution page is filtered again. Limit overshoot
+    // on both sides of a contour and fade out before it becomes subpixel.
+    UNITY_BRANCH if (_RC_Map.x > 1.5 && _RC_Climate.y < 0.5 && lod < 1.8)
+    {
+        float low = tex2Dlod(_RC_CoverageMap,float4(uv,0,lod+1.65)).r;
+        float gain = 0.35*(1-smoothstep(0.15,1.8,lod));
+        float detail = clamp((field.x-low)*gain,-0.075,0.075);
+        field.x += clamp(detail,-0.65*field.x,0.65*(1-field.x));
+    }
     // On the ice deck only, R is free. Use it for neighbourhood coverage
     // sampled along the very same backtrace as the fine G signal. A single
     // bright tuft cannot fill the much larger footprint of the coarse mip.
@@ -353,7 +364,7 @@ float2 CloudWeather(float3 p, float footprint, bool resolveIce = false)
             second = p + cross(_RW_AirB.xyz,p) + travel*(1.0-age);
             blend = age*age*(3.0-2.0*age);
         }
-        lod = max(lod,0.67807);
+        if (!moving) lod = max(lod,0.67807);
         atlas = lerp(EarthChart(normalize(first),lod), EarthChart(normalize(second),lod), blend);
         if (moving)
         {

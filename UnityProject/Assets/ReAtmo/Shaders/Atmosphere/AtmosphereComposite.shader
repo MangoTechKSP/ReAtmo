@@ -76,7 +76,7 @@ Shader "ReAtmo/Atmosphere/Composite"
                 {
                     float3 normal = (ray.origin+ray.dir*t)/_RV_SkyIce.z;
                     float3 q = mul((float3x3)_RV_SkyFrame,normal);
-                    float2 air = tex2Dlod(_RV_CoverageMap,float4(OctEncode(q),0,2.5)).rg;
+                    float2 air = ReadWeather(tex2Dlod(_RV_CoverageMap,float4(OctEncode(q),0,2.5)));
                     float cover = smoothstep(0.60,0.92,air.x);
                     if (cover>0)
                     {

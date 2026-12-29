@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.5.14
+
+- Restore fine contrast in native liquid clouds with a bounded filter during map generation. Keep thin edges, distant mips and imported maps free of extra sharpening.
+- Blend adjacent Earth weather samples continuously across frames. At a normal forecast change only the next sample needs drawing and the renderer retains its frame history. The paired cache adds about 53 MiB with a 4096 global map and a 2048 local page on RG16-capable hardware.
+- Move the high-detail region with the observer, align overlapping pages through five mip levels and soften the exit to orbital coverage. The 64K setting describes local sample spacing over a 16K source atlas.
+- Balance the two ends of each native atlas row before generating mips, preserving total cloud coverage. Match both sides of octahedral map folds and all four polar corners in volume, shell and shadow sampling.
+
 ## 1.5.13
 
 - Keep the sky, clouds and stellar disc in the flight view through cockpit windows. Exclude instrument camera copies from the flight rendering stack.

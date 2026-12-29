@@ -83,6 +83,19 @@ namespace ReAtmo.RenderCore
                     }
                 }
                 if (input.BaseStream.ReadByte() != -1) throw new InvalidDataException("Trailing vector data");
+                // Vector contours are simplified separately at the two ends
+                // of a row. Share a quarter of their difference before mip
+                // generation so the wrap has no preferred contour direction.
+                // Preserve the exact row sum in both liquid and ice channels.
+                for (int row = 0; row < pixels.Length; row += width * 2)
+                    for (int c = row; c < row + 2; ++c)
+                    {
+                        int last = c + (width - 1) * 2;
+                        int transfer = (pixels[last] - pixels[c]) / 4;
+                        pixels[c] = (byte)(pixels[c] + transfer);
+                        pixels[last] = (byte)(pixels[last] - transfer);
+                    }
+
                 var map = new Texture2D(width, height, TextureFormat.RG16, true, true)
                 {
                     name = name, wrapModeU = TextureWrapMode.Repeat, wrapModeV = TextureWrapMode.Clamp,
