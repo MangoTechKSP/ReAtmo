@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.5.15
+
+- Add vessel self-shadows in external flight views. Wings, stabilizers and other solid parts cast onto the same vessel as its orientation changes, including surfaces within a single mesh.
+- Fit a temporary sun-facing depth map to the active craft. Filter its edges and fade the effect on distant craft, grazing surfaces and at sunset. Retain ambient fill and reduce extra shading when stock shadows are enabled.
+- Skip interiors, map view, EVA, transparent effects and off-screen craft. This pass leaves global shadow quality, terrain lighting and part materials alone.
+- Add the default-on Vessel self-shadows switch under Atmosphere in all ten supported languages.
+
 ## 1.5.14
 
 - Restore fine contrast in native liquid clouds with a bounded filter during map generation. Keep thin edges, distant mips and imported maps free of extra sharpening.
