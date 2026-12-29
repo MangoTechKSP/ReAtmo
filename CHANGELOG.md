@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.5.17
+
+- Resolve vessel self-shadows on the original opaque flight camera surface before cloud and atmosphere compositing. Isolate the light-space map in a separate command buffer so it cannot replace the scene depth target.
+- Keep transparent, cutout, blended and non-depth-writing slots out of the solid shadow pass. Preserve the source render queue when adding reflection support to windows and panels.
+- Clear queued draws when a camera hook is disabled. Keep the vessel passes off cockpit, far, map and instrument views.
+
 ## 1.5.16
 
 - Give each Earth cyclone an independent outer cloud size and a radius of maximum wind between 22 and 78 km at maturity. The eyewall contracts as the storm develops. Reloads and time warp preserve the same system.

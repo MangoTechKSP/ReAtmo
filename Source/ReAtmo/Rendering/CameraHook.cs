@@ -43,6 +43,8 @@ namespace ReAtmo.Rendering
                 case InjectionPoint.AfterDepth: return CameraEvent.AfterDepthTexture;
                 // Just before transparent objects rather than right after opaque ones: this point exists in both the
                 // forward and the deferred path, and comes after everything opaque including the ocean.
+                case InjectionPoint.VesselDepth:
+                case InjectionPoint.VesselLighting:
                 case InjectionPoint.AfterOpaque: return CameraEvent.BeforeForwardAlpha;
                 case InjectionPoint.AfterTransparent: return CameraEvent.AfterForwardAlpha;
                 default: return CameraEvent.BeforeImageEffects;
@@ -60,6 +62,11 @@ namespace ReAtmo.Rendering
             CommandBuffer cb;
             if (buffers.TryGetValue(point, out cb)) return cb;
 
+            // Unity executes buffers at a common event in attachment order.
+            // Register the vessel pair before weather even when a cloud feature
+            // asks first or shadows become visible halfway through a flight.
+            var prerequisite = VesselSurface.Predecessor(Kind, point);
+            if (prerequisite.HasValue) GetDrawBuffer(prerequisite.Value);
             cb = new CommandBuffer { name = "ReAtmo " + point };
             CameraEvent evt = MapEvent(point);
             Cam.AddCommandBuffer(evt, cb);
@@ -107,7 +114,13 @@ namespace ReAtmo.Rendering
             restoreFog=false;
         }
         private void OnPostRender() { RestoreOcean(); }
-        private void OnDisable() { RestoreOcean(); ReleaseScaledDepth(); }
+        private void OnDisable()
+        {
+            RestoreOcean();
+            ReleaseScaledDepth();
+            // A disabled hook can still have buffers attached to a live camera.
+            foreach (CommandBuffer cb in buffers.Values) cb.Clear();
+        }
 
         // A map zoom or returning to local flight can remove the only
         // consumer of scaled depth. Leave pre-existing depth flags intact.

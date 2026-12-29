@@ -1,6 +1,8 @@
 using System;
 using ReAtmo;
 using ReAtmo.RenderCore;
+using ReAtmo.Rendering;
+using UnityEngine.Rendering;
 using Mode = CameraManager.CameraMode;
 
 internal static class FlightViewTest
@@ -12,6 +14,24 @@ internal static class FlightViewTest
 
     public static void Run()
     {
+        Check(VesselSurface.Predecessor(CameraKind.Local, InjectionPoint.AfterOpaque) == InjectionPoint.VesselLighting &&
+            VesselSurface.Predecessor(CameraKind.Local, InjectionPoint.VesselLighting) == InjectionPoint.VesselDepth &&
+            !VesselSurface.Predecessor(CameraKind.Local, InjectionPoint.VesselDepth).HasValue, "Vessel pass order");
+        foreach (CameraKind kind in Enum.GetValues(typeof(CameraKind)))
+            if (kind != CameraKind.Local)
+                Check(!VesselSurface.Predecessor(kind, InjectionPoint.AfterOpaque).HasValue, "Shadow leaked to " + kind);
+        const int le = (int)CompareFunction.LessEqual;
+        Check(VesselSurface.IsSolid(2000, "Opaque", true, le, false, false), "Solid fuselage rejected");
+        Check(!VesselSurface.IsSolid(2000, "Transparent", true, le, false, false) &&
+            !VesselSurface.IsSolid(2000, "TransparentCutout", true, le, false, false) &&
+            !VesselSurface.IsSolid(3000, "", true, le, false, false) &&
+            !VesselSurface.IsSolid(2000, "", true, le, true, false) &&
+            !VesselSurface.IsSolid(2000, "", false, le, false, false) &&
+            !VesselSurface.IsSolid(2000, "", true, le, false, true) &&
+            !VesselSurface.IsSolid(2000, "", true, (int)CompareFunction.Always, false, false),
+            "Window, decal or overlay treated as solid");
+        Console.WriteLine("PASS vessel shadow ordering, camera isolation and material depth rules");
+
         object near = new object(), far = new object(), monitor = new object();
         var stack = new[] { near, far };
         Check(FlightViewState.OwnsLocal(near, near, null), "Single flight camera");
