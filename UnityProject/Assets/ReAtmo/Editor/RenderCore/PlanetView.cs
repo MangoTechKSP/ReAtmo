@@ -172,6 +172,7 @@ namespace ReAtmo.RenderCore
         public Matrix4x4 ScaledMapFrame = Matrix4x4.identity;
         internal RenderTexture BakedWeather;
         internal double BakedWeatherTime;
+        internal WeatherInterval Forecast;
         public Vector4 MapChannel = new Vector4(1f, 0f, 0f, 0f);
         public float MapLongitudeOffset;
         public float MapGain = 1f;

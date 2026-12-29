@@ -4,6 +4,35 @@ using UnityEngine.Rendering;
 
 namespace ReAtmo.RenderCore
 {
+    /// <summary>Two adjacent weather samples, with the shared endpoint kept in place.</summary>
+    public readonly struct WeatherInterval
+    {
+        public readonly double Start, Step;
+        public readonly bool Reversed;
+
+        public WeatherInterval(double time, double radiusM)
+        {
+            // Limit angular travel between samples on rescaled worlds.
+            Step = System.Math.Min(90.0, System.Math.Max(4.0, 90.0 * radiusM / 6371000.0));
+            double index = System.Math.Floor(time / Step);
+            Start = index * Step;
+            Reversed = index - 2 * System.Math.Floor(index * 0.5) >= 1;
+        }
+
+        public float Mix(double now)
+        {
+            if (Step <= 0) return 0;
+            float t = (float)System.Math.Max(0, System.Math.Min(1, (now - Start) / Step));
+            return Reversed ? 1 - t : t;
+        }
+
+        public bool Continues(WeatherInterval previous)
+        {
+            return Step > 0 && Step == previous.Step && Reversed != previous.Reversed &&
+                System.Math.Abs(Start - previous.Start - Step) < 1e-5;
+        }
+    }
+
     /// <summary>A volumetric cloud layer: everything between two altitudes, filled with generated cloud.</summary>
     public sealed class VolumeCloudLayer
     {
@@ -85,14 +114,15 @@ namespace ReAtmo.RenderCore
         internal Matrix4x4 TileFrame;
         internal Vector4 WeatherPage;
         internal Vector3 PageCenter;
-        internal double TilePhase=double.NaN;
+        internal double TilePhase=double.NaN, TileTime=double.NaN;
         internal void DropTile()
         {
             CloudNoise.DestroyTexture(LocalTile);
-            LocalTile=null; TilePhase=double.NaN;
+            LocalTile=null; TilePhase=TileTime=double.NaN;
         }
         internal double BakedPhase = double.NaN;
         internal double BakedTime;
+        internal int CoverageRevision;
         internal bool BakedWind;
         internal float BakedAt = -1000f;
 
@@ -317,10 +347,43 @@ namespace ReAtmo.RenderCore
             return (time * layer.Evolution * 2e-5) % 4096.0;
         }
 
+        static bool AnimateChart(FlatCloudLayer flat)
+        {
+            return flat.NativeAtlas && flat.AnnualWeather && flat.WeatherTypes && !flat.Cirrus;
+        }
+
         static RenderTextureFormat WeatherFormat(FlatCloudLayer layer)
         {
+            if (AnimateChart(layer)) return RenderTextureFormat.ARGB32;
             var format = layer.WeatherTypes ? RenderTextureFormat.RG16 : RenderTextureFormat.R8;
             return SystemInfo.SupportsRenderTextureFormat(format) ? format : RenderTextureFormat.ARGB32;
+        }
+
+        /// <summary>
+        /// Roll the two channel pairs in place. A seek or a new projection needs both samples.
+        /// </summary>
+        static void BakeCharts(CommandBuffer cb, Material material, VolumeCloudLayer layer,
+            WeatherInterval interval, double time, double phase, int size, bool tile, bool advance)
+        {
+            var target = tile ? layer.LocalTile : layer.Coverage;
+            cb.SetRenderTarget(target, advance ? RenderBufferLoadAction.Load : RenderBufferLoadAction.DontCare,
+                RenderBufferStoreAction.Store);
+            int last = interval.Step > 0 ? 1 : 0;
+            for (int i = advance ? 1 : 0; i <= last; ++i)
+            {
+                double stamp = time + i * interval.Step;
+                bakeBlock.Clear();
+                PlanetPasses.FillField(bakeBlock, layer.Flat, i == 0 ? phase : Phase(layer.Flat, stamp), stamp);
+                if (tile)
+                {
+                    bakeBlock.SetMatrix(ShaderIds.RV_TileFrame, layer.TileFrame);
+                    bakeBlock.SetVector(ShaderIds.RV_Page, layer.WeatherPage);
+                }
+                bakeBlock.SetVector(ShaderIds.VolCovSize, new Vector4(size, 4, 0, tile ? 1 : 0));
+                bool writeBA = i == 0 ? interval.Reversed : !interval.Reversed;
+                int pass = writeBA ? 6 : 0;
+                cb.DrawProcedural(Matrix4x4.identity, material, pass, MeshTopology.Triangles, 3, 1, bakeBlock);
+            }
         }
 
         /// <summary>
@@ -331,18 +394,24 @@ namespace ReAtmo.RenderCore
         {
             if (material == null || layer.Flat == null) return;
             size = Mathf.Clamp(Mathf.ClosestPowerOfTwo(size), 256, Mathf.Min(8192, SystemInfo.maxTextureSize));
+            bool pair = AnimateChart(layer.Flat) && material.passCount > 6;
+            var interval = pair ? new WeatherInterval(time, layer.Flat.ShellRadiusM - layer.Flat.AltitudeKm * 1000.0)
+                : default(WeatherInterval);
+            double stamp = pair ? interval.Start : time;
             double phase = layer.Flat.CoverageMap != null && !layer.Flat.AnnualWeather && !layer.Flat.NativeAtlas
-                ? 0.0 : Phase(layer.Flat, time);
+                ? 0.0 : Phase(layer.Flat, stamp);
 
             bool exists = layer.Coverage != null && layer.Coverage.IsCreated() && layer.Coverage.width == size;
             if (exists && !double.IsNaN(layer.BakedPhase))
             {
                 bool geographic = layer.Flat.AnnualWeather || layer.Flat.SurfaceClimate;
-                bool fresh = layer.Flat.AnnualWeather ? System.Math.Abs(time - layer.BakedTime) < 120 :
+                bool fresh = pair ? stamp == layer.BakedTime && interval.Step == layer.Flat.Forecast.Step :
+                    layer.Flat.AnnualWeather ? System.Math.Abs(time - layer.BakedTime) < 120 :
                     System.Math.Abs(phase - layer.BakedPhase) < PhaseTolerance &&
                     (!geographic || System.Math.Abs(time - layer.BakedTime) < 150);
                 if (fresh && (!geographic || layer.BakedWind == WindField.Enabled)) return;
-                if (Application.isPlaying && Time.realtimeSinceStartup - layer.BakedAt < MinBakeInterval) return;
+                if (Application.isPlaying && Time.realtimeSinceStartup - layer.BakedAt < MinBakeInterval &&
+                    (!pair || (layer.BakedWind == WindField.Enabled && time >= layer.BakedTime))) return;
             }
 
             if (!exists)
@@ -362,14 +431,12 @@ namespace ReAtmo.RenderCore
             }
 
             RenderTexture previous = RenderTexture.active;
+            bool advance = exists && !double.IsNaN(layer.BakedPhase) && layer.BakedWind == WindField.Enabled &&
+                interval.Continues(layer.Flat.Forecast);
             var cb = new CommandBuffer { name = "ReAtmo cloud coverage" };
             try
             {
-                bakeBlock.Clear();
-                PlanetPasses.FillField(bakeBlock, layer.Flat, phase, time);
-                bakeBlock.SetVector(ShaderIds.VolCovSize, new Vector4(size, 4f, 0f, 0f));
-                cb.SetRenderTarget(layer.Coverage);
-                cb.DrawProcedural(Matrix4x4.identity, material, 0, MeshTopology.Triangles, 3, 1, bakeBlock);
+                BakeCharts(cb, material, layer, interval, stamp, phase, size, false, advance);
                 Graphics.ExecuteCommandBuffer(cb);
             }
             finally
@@ -378,9 +445,17 @@ namespace ReAtmo.RenderCore
                 RenderTexture.active = previous;
             }
             layer.BakedPhase = phase;
-            layer.BakedTime = time;
+            layer.BakedTime = stamp;
             layer.Flat.BakedWeather = layer.Coverage;
-            layer.Flat.BakedWeatherTime = time;
+            layer.Flat.BakedWeatherTime = stamp;
+            layer.Flat.Forecast = interval;
+            // A shared endpoint is continuous. Only a discontinuity requires
+            // a fresh full-resolution frame and a completely new local page.
+            if (!advance)
+            {
+                ++layer.CoverageRevision;
+                layer.TileTime = double.NaN;
+            }
             layer.BakedWind = WindField.Enabled;
             layer.TilePhase = double.NaN;
             layer.BakedAt = Time.realtimeSinceStartup;
@@ -400,41 +475,45 @@ namespace ReAtmo.RenderCore
             const int n=2048;
             bool weather = layer.Flat.WeatherTypes;
             float pages = weather ? requested / (float)n : 0;
-            if(layer.LocalTile!=null && layer.LocalTile.IsCreated() && layer.TilePhase==layer.BakedPhase &&
-                layer.WeatherPage.z == pages && Vector3.Dot(layer.PageCenter,center) > (weather ? 0.99972f : 0.9994f)) return;
+            float travel = weather ? Mathf.Min(.023f, .35f / pages) : .034f;
+            bool stable = layer.LocalTile != null && layer.LocalTile.IsCreated() && layer.WeatherPage.z == pages &&
+                Vector3.Dot(layer.PageCenter, center) > 1 - .5f * travel * travel;
+            if (stable && layer.TilePhase == layer.BakedPhase && layer.TileTime == layer.BakedTime) return;
             if(layer.LocalTile==null)
                 layer.LocalTile=new RenderTexture(n,n,0,WeatherFormat(layer.Flat),RenderTextureReadWrite.Linear)
                 {name="ReAtmo local coverage page",useMipMap=true,autoGenerateMips=true,
                  wrapMode=TextureWrapMode.Clamp,filterMode=FilterMode.Trilinear,hideFlags=HideFlags.HideAndDontSave};
             if(!layer.LocalTile.IsCreated() && !layer.LocalTile.Create()) { layer.DropTile();return; }
-            layer.PageCenter = center;
-            if (weather)
+            if (!stable)
             {
-                // Rotate the chart near a pole. The weather itself remains in
-                // body space. A page may overlap two sectors or the dateline.
-                layer.TileFrame = Mathf.Abs(center.y) > 0.76f ?
-                    Matrix4x4.Rotate(Quaternion.AngleAxis(90, Vector3.forward)) : Matrix4x4.identity;
-                Vector3 q = layer.TileFrame.MultiplyVector(center);
-                float pitch = requested / (2 * Mathf.PI);
-                float longitude = Mathf.Repeat(Mathf.Atan2(q.z,q.x) * pitch + requested * 0.5f, requested);
-                float column = Mathf.Round(longitude);
-                float row = Mathf.Round(Mathf.Asin(Mathf.Clamp(q.y,-1,1)) * pitch);
-                layer.WeatherPage = new Vector4(column / requested, row / requested, pages, pitch);
+                layer.PageCenter = center;
+                if (weather)
+                {
+                    // Rotate the chart near a pole. The weather itself remains in
+                    // body space. A page may overlap two sectors or the dateline.
+                    layer.TileFrame = Mathf.Abs(center.y) > 0.76f ?
+                        Matrix4x4.Rotate(Quaternion.AngleAxis(90, Vector3.forward)) : Matrix4x4.identity;
+                    Vector3 q = layer.TileFrame.MultiplyVector(center);
+                    float pitch = requested / (2 * Mathf.PI);
+                    float longitude = Mathf.Repeat(Mathf.Atan2(q.z,q.x) * pitch + requested * 0.5f, requested);
+                    // Align the first five mip levels across page replacements.
+                    float column = 16 * Mathf.Round(longitude / 16);
+                    float row = 16 * Mathf.Round(Mathf.Asin(Mathf.Clamp(q.y,-1,1)) * pitch / 16);
+                    layer.WeatherPage = new Vector4(column / requested, row / requested, pages, pitch);
+                }
+                else
+                {
+                    Vector3 right=Vector3.Cross(Mathf.Abs(center.y)<0.98f?Vector3.up:Vector3.right,center).normalized;
+                    layer.TileFrame=Matrix4x4.identity;
+                    layer.TileFrame.SetRow(0,right); layer.TileFrame.SetRow(1,Vector3.Cross(center,right)); layer.TileFrame.SetRow(2,center);
+                }
             }
-            else
-            {
-                Vector3 right=Vector3.Cross(Mathf.Abs(center.y)<0.98f?Vector3.up:Vector3.right,center).normalized;
-                layer.TileFrame=Matrix4x4.identity;
-                layer.TileFrame.SetRow(0,right); layer.TileFrame.SetRow(1,Vector3.Cross(center,right)); layer.TileFrame.SetRow(2,center);
-            }
-            layer.TilePhase=layer.BakedPhase;
-            bakeBlock.Clear();
-            PlanetPasses.FillField(bakeBlock,layer.Flat,layer.BakedPhase,layer.BakedTime);
-            bakeBlock.SetMatrix(ShaderIds.RV_TileFrame,layer.TileFrame);
-            bakeBlock.SetVector(ShaderIds.RV_Page,layer.WeatherPage);
-            bakeBlock.SetVector(ShaderIds.VolCovSize,new Vector4(requested,4,0,1));
-            cb.SetRenderTarget(layer.LocalTile);
-            cb.DrawProcedural(Matrix4x4.identity,mat,0,MeshTopology.Triangles,3,1,bakeBlock);
+            var interval = layer.Flat.Forecast;
+            bool advance = stable && interval.Step > 0 &&
+                System.Math.Abs(layer.BakedTime - layer.TileTime - interval.Step) < 1e-5;
+            BakeCharts(cb, mat, layer, interval, layer.BakedTime, layer.BakedPhase, requested, true, advance);
+            layer.TilePhase = layer.BakedPhase;
+            layer.TileTime = layer.BakedTime;
         }
 
         // In the local survey G stores a directional shadow and R stores
@@ -596,7 +675,18 @@ namespace ReAtmo.RenderCore
 
             block.SetFloat(ShaderIds.RV_MountainClouds,pv.CloudClearance && pv.MountainClouds ? 1 : 0);
             block.SetFloat(ShaderIds.RV_TerrainLift,pv.TerrainLift && pv.TerrainRelief.x>.25f && !flat.Cirrus && flat.Jets<.5f ? 1 : 0);
-            block.SetFloat(ShaderIds.RV_TileActive,layer.LocalTile!=null?1:0);
+            block.SetFloat(ShaderIds.RW_ChartMix, flat.Forecast.Mix(pv.Time));
+            float tileWeight = 0;
+            if (layer.LocalTile != null && layer.TileTime == layer.BakedTime)
+            {
+                Vector3 eye = frame.MultiplyVector(pv.CameraPosKm.normalized);
+                float cosine = Mathf.Sqrt(Mathf.Max(.38f, 1 - eye.y * eye.y));
+                float inverseRadius = layer.WeatherPage.z / (2 * Mathf.PI * .38f * cosine);
+                block.SetVector(ShaderIds.RV_PageEye, new Vector4(eye.x, eye.y, eye.z, inverseRadius));
+                float fade = Mathf.InverseLerp(1.32f, 1.50f, pv.CameraPosKm.magnitude / pv.RadiusKm);
+                tileWeight = 1 - Mathf.SmoothStep(0, 1, fade);
+            }
+            block.SetFloat(ShaderIds.RV_TileActive, tileWeight);
             block.SetFloat(ShaderIds.RV_Morphology, flat.Cirrus ? 2 : flat.WeatherTypes ? 1 : 0);
             block.SetFloat(ShaderIds.RV_NativeDeck, flat.NativeAtlas && !flat.Cirrus ? 1 : 0);
             // Keep imported and synthetic decks on the same wind field as
@@ -831,6 +921,7 @@ namespace ReAtmo.RenderCore
                     if (upper != null)
                     {
                         block.SetMatrix(ShaderIds.RV_UpperFrame, PlanetPasses.LayerMatrix(pv, upper.Flat));
+                        block.SetFloat(ShaderIds.RV_UpperMix, upper.Flat.Forecast.Mix(pv.Time));
                         block.SetTexture(ShaderIds.RV_UpperCoverage, upper.Coverage);
                     }
                     else if (pv.FlatShadows && layer.Flat.NativeAtlas)
@@ -965,6 +1056,7 @@ namespace ReAtmo.RenderCore
                 {
                     block.SetTexture(ShaderIds.VolShapeTex, CloudNoise.Shape);
                     block.SetTexture(ShaderIds.VolDetailTex, CloudNoise.Detail);
+                    block.SetFloat(ShaderIds.RW_ChartMix, main.Flat.Forecast.Mix(pv.Time));
                     block.SetTexture(ShaderIds.VolCoverageMap, main.Coverage);
                 }
             }

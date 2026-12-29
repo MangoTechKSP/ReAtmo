@@ -57,25 +57,20 @@ Shader "ReAtmo/Clouds/Flat"
                 return true;
             }
 
-            float2 ShellWeather(float3 n, float footprint)
+            float2 FlatWeather(float3 n, float footprint, bool resolveIce = false)
             {
-                UNITY_BRANCH if (_RC_WeatherSize > 0)
-                {
-                    n /= abs(n.x) + abs(n.y) + abs(n.z);
-                    float2 uv = n.xz;
-                    if (n.y < 0)
-                        uv = (1.0 - abs(uv.yx)) * float2(uv.x >= 0 ? 1.0 : -1.0, uv.y >= 0 ? 1.0 : -1.0);
-                    float inset = 0.5 / _RC_WeatherSize;
-                    uv = clamp(uv * 0.5 + 0.5, inset, 1.0-inset);
-                    float lod = log2(max(1.0, footprint * _RC_WeatherSize / 2.2));
-                    return tex2Dlod(_RC_WeatherCache, float4(uv, 0, lod)).rg;
-                }
-                return CloudWeather(n, footprint);
+                UNITY_BRANCH if (_RC_WeatherSize <= 0) return CloudWeather(n,footprint,resolveIce);
+                n /= abs(n.x) + abs(n.y) + abs(n.z);
+                float2 uv = n.xz;
+                if (n.y < 0)
+                    uv = (1.0 - abs(uv.yx)) * float2(uv.x >= 0 ? 1.0 : -1.0, uv.y >= 0 ? 1.0 : -1.0);
+                float lod = log2(max(1.0, footprint * _RC_WeatherSize / 2.2));
+                return OctWeather(_RC_WeatherCache,uv*0.5+0.5,lod,_RC_WeatherSize);
             }
 
             float ShellField(float3 n, float footprint, bool detail)
             {
-                return CloudOpacity(n, footprint, detail, ShellWeather(n, footprint).x);
+                return CloudOpacity(n, footprint, detail, FlatWeather(n, footprint).x);
             }
 
             // Opacity of cloud amount a when the view crosses the shell at a slant: a slanted view
@@ -98,7 +93,7 @@ Shader "ReAtmo/Clouds/Flat"
                 float a,b;
                 if (!RaySphere(s,sun,radius,a,b) || b<=0) return 0;
                 float3 dir = mul((float3x3)_RC_WorldToLayer,(s+sun*b)/radius);
-                float2 weather = ShellWeather(dir,footprint);
+                float2 weather = FlatWeather(dir,footprint);
                 float depth = smoothstep(0.83-_RC_Shell.z,1.43-_RC_Shell.z,weather.x);
                 return depth*smoothstep(h-0.14,h+0.14,CloudTop(weather));
             }

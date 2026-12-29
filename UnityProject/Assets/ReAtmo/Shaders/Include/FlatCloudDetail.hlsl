@@ -1,32 +1,6 @@
 #ifndef REATMO_FLAT_DETAIL_INCLUDED
 #define REATMO_FLAT_DETAIL_INCLUDED
 
-// The octahedral weather bake uses clamp addressing. Across a south-face
-// edge its neighbour is the mirror along that edge. Include the fourth
-// corner near the pole. Most fragments still need just one cache lookup.
-float2 FlatWeather(float3 p, float footprint, bool resolveIce = false)
-{
-    UNITY_BRANCH if (_RC_WeatherSize <= 0) return CloudWeather(p, footprint, resolveIce);
-    float2 uv = p.xz / (abs(p.x) + abs(p.y) + abs(p.z));
-    if (p.y < 0)
-        uv = (1 - abs(uv.yx)) * float2(uv.x >= 0 ? 1 : -1, uv.y >= 0 ? 1 : -1);
-    float span = max(1.0 / _RC_WeatherSize, footprint / 2.2);
-    float lod = log2(span * _RC_WeatherSize);
-    float2 blend = 0.5 * saturate(1 - (1 - abs(uv.yx)) / span);
-    uv = uv * 0.5 + 0.5;
-    float2 raw = tex2Dlod(_RC_WeatherCache, float4(uv, 0, lod)).rg;
-    UNITY_BRANCH if (blend.x > 0)
-        raw = lerp(raw, tex2Dlod(_RC_WeatherCache, float4(1-uv.x,uv.y,0,lod)).rg, blend.x);
-    UNITY_BRANCH if (blend.y > 0)
-    {
-        float2 other = tex2Dlod(_RC_WeatherCache, float4(uv.x,1-uv.y,0,lod)).rg;
-        if (blend.x > 0)
-            other = lerp(other, tex2Dlod(_RC_WeatherCache, float4(1-uv,0,lod)).rg, blend.x);
-        raw = lerp(raw, other, blend.y);
-    }
-    return raw;
-}
-
 // The three components share each of the eight PCG hashes. Interpolate
 // in layer-space Cartesian coordinates, with no longitude or polar charts.
 float3 FlatVectorNoise(float3 q)

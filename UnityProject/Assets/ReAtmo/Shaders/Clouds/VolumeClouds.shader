@@ -89,6 +89,7 @@ Shader "ReAtmo/Clouds/Volume"
         sampler2D _RV_LastLight, _RV_LastMoments;
         float4 _RV_Upper;
         sampler2D _RV_UpperCoverage;
+        float _RV_UpperMix;
         float4x4 _RV_UpperFrame;
 
         float4 _RV_AircraftBounds, _RV_AircraftA[5], _RV_AircraftB[5];
@@ -139,7 +140,8 @@ Shader "ReAtmo/Clouds/Volume"
                 return exp(-tau/max(0.32,dot(n,_RA_SunDir.xyz)));
             }
             float2 uv = OctEncode(chart);
-            float cover = tex2Dlod(_RV_UpperCoverage, float4(uv,0,0)).r + _RV_Upper.y - 1.0;
+            float4 upper = tex2Dlod(_RV_UpperCoverage,float4(uv,0,0));
+            float cover = lerp(upper.r,upper.b,_RV_UpperMix) + _RV_Upper.y - 1.0;
             float tau = _RV_Upper.w * smoothstep(-0.04, 0.51, cover) / max(dot(n, _RA_SunDir.xyz), 0.2);
             return lerp(1.0, exp(-tau), _RV_Upper.z);
         }
@@ -161,43 +163,44 @@ Shader "ReAtmo/Clouds/Volume"
         {
             return lerp(HenyeyGreenstein(cosTheta, 0.8 * spread), HenyeyGreenstein(cosTheta, -0.3 * spread), 0.3);
         }
+        float4 BakeCoverage(FullscreenVaryings i) : SV_Target
+        {
+            float3 dir;
+            float pitch = 2.2 / _RV_CovSize.x;
+            if (_RV_CovSize.w < 0.5) dir = OctDecode(i.uv);
+            else if (_RV_Page.z > 0)
+            {
+                // Wrap across all 16K sectors before evaluating the field.
+                // Identical sphere coordinates on both sides avoid seams.
+                float2 uv = _RV_Page.xy + (i.uv - 0.5) / _RV_Page.z;
+                float2 angle = float2(frac(uv.x) - 0.5, uv.y) * (2 * RA_PI);
+                float2 sn, cs;
+                sincos(angle, sn, cs);
+                dir = mul(float3(cs.x * cs.y, sn.y, sn.x * cs.y), (float3x3)_RV_TileFrame);
+                pitch = rcp(_RV_Page.w);
+            }
+            else dir = normalize(mul(float3((i.uv-0.5)*0.275,1),(float3x3)_RV_TileFrame));
+            float2 weather = saturate(CloudWeather(dir, pitch));
+            if (_RV_CovSize.w > 0.5 && _RV_Page.z > 0)
+            {
+                // Perturb an existing contour with zero mean. A one-sided
+                // erosion here erases thin decks as the page comes into view.
+                float edge = smoothstep(0.38,0.65,weather.x) * (1 - smoothstep(0.7,0.95,weather.x));
+                float3 stream = dir * float3(570, 1450, 820) + _RC_Shape.z;
+                weather.x += edge * 0.055 * PerlinFbm(stream, pitch * 1450, 3);
+            }
+            return float4(weather, weather);
+        }
         ENDCG
 
         Pass
         {
             Name "Coverage"
+            ColorMask RG
             CGPROGRAM
             #pragma vertex FullscreenVert
-            #pragma fragment Frag
+            #pragma fragment BakeCoverage
 
-            float4 Frag(FullscreenVaryings i) : SV_Target
-            {
-                float3 dir;
-                float pitch = 2.2 / _RV_CovSize.x;
-                if (_RV_CovSize.w < 0.5) dir = OctDecode(i.uv);
-                else if (_RV_Page.z > 0)
-                {
-                    // Wrap across all 16K sectors before evaluating the field.
-                    // Identical sphere coordinates on both sides avoid seams.
-                    float2 uv = _RV_Page.xy + (i.uv - 0.5) / _RV_Page.z;
-                    float2 angle = float2(frac(uv.x) - 0.5, uv.y) * (2 * RA_PI);
-                    float2 sn, cs;
-                    sincos(angle, sn, cs);
-                    dir = mul(float3(cs.x * cs.y, sn.y, sn.x * cs.y), (float3x3)_RV_TileFrame);
-                    pitch = rcp(_RV_Page.w);
-                }
-                else dir = normalize(mul(float3((i.uv-0.5)*0.275,1),(float3x3)_RV_TileFrame));
-                float2 weather = saturate(CloudWeather(dir, pitch));
-                if (_RV_CovSize.w > 0.5 && _RV_Page.z > 0)
-                {
-                    // Perturb an existing contour with zero mean. A one-sided
-                    // erosion here erases thin decks as the page comes into view.
-                    float edge = smoothstep(0.38,0.65,weather.x) * (1 - smoothstep(0.7,0.95,weather.x));
-                    float3 stream = dir * float3(570, 1450, 820) + _RC_Shape.z;
-                    weather.x += edge * 0.055 * PerlinFbm(stream, pitch * 1450, 3);
-                }
-                return float4(weather, 0, 1);
-            }
             ENDCG
         }
 
@@ -1186,6 +1189,18 @@ Shader "ReAtmo/Clouds/Volume"
                 o.moments=lerp(float2(distance*m.y,m.y),o.moments,fresh);
                 return o;
             }
+            ENDCG
+        }
+
+        // Alternate the write mask. The other forecast remains resident,
+        // including during the normal single-draw forecast rollover.
+        Pass
+        {
+            Name "Forecast"
+            ColorMask BA
+            CGPROGRAM
+            #pragma vertex FullscreenVert
+            #pragma fragment BakeCoverage
             ENDCG
         }
     }

@@ -122,6 +122,9 @@ namespace ReAtmo.RenderCore
         internal static readonly int CloudJets = Shader.PropertyToID("_RC_Jets");
         internal static readonly int CloudEarthLayerHeight = Shader.PropertyToID("_RC_EarthLayerHeight");
         internal static readonly int CloudClimate = Shader.PropertyToID("_RC_Climate");
+        internal static readonly int RW_ChartMix = Shader.PropertyToID("_RW_ChartMix");
+        internal static readonly int RV_UpperMix = Shader.PropertyToID("_RV_UpperMix");
+        internal static readonly int RV_PageEye = Shader.PropertyToID("_RV_PageEye");
         internal static readonly int CloudWeatherSize = Shader.PropertyToID("_RC_WeatherSize");
         internal static readonly int CloudWeight = Shader.PropertyToID("_RC_Weight");
 

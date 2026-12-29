@@ -21,7 +21,7 @@ namespace ReAtmo.RenderCore
         Quaternion rotation;
         double time;
         Matrix4x4 previousLens;
-        double coveragePhase;
+        int coverageRevision;
         CloudHistoryOptics previousOptics;
         public int Bytes { get; private set; }
         public bool Reused { get; private set; }
@@ -117,7 +117,7 @@ namespace ReAtmo.RenderCore
             InMotion = turn>0.04f || move.sqrMagnitude>0.000004f || lensChange>0.0005f;
             Reused = !fullCapture && cycle==lastCycle && previousOptics==optics && camera==cam && layer==current && index==lastFrame+1
                 && System.Math.Abs(time-pv.Time)<0.5 && turn<8
-                && lensChange<0.32f && coveragePhase==current.BakedPhase && move.sqrMagnitude<0.25f && Vector3.Dot(sun,pv.SunDir)>0.999f
+                && lensChange<0.32f && coverageRevision==current.CoverageRevision && move.sqrMagnitude<0.25f && Vector3.Dot(sun,pv.SunDir)>0.999f
                 && SimilarLight(sunlight,incomingSunlight) && SimilarLight(reflectedLight,pv.ReflectedLight)
                 && (pv.ReflectedLight.w<=0 || Vector3.Dot(reflector,incomingReflector)>0.999f);
             // A toggled provider cannot leave a ghost on the next 64 frames.
@@ -154,7 +154,7 @@ namespace ReAtmo.RenderCore
             var view=cam.worldToCameraMatrix;
             view.m03=view.m13=view.m23=0;
             projection=lens*view;
-            previousLens=lens; coveragePhase=current.BakedPhase; previousOptics=optics;
+            previousLens=lens; coverageRevision=current.CoverageRevision; previousOptics=optics;
             camera=cam; layer=current; worldToLayer=frame; cameraPos=pv.CameraPosKm;
             lastFrame=index; time=pv.Time; rotation=cam.transform.rotation; sun=pv.SunDir;
             sunlight=incomingSunlight; reflectedLight=pv.ReflectedLight; reflector=incomingReflector;

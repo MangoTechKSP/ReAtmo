@@ -1,6 +1,7 @@
 #ifndef REATMO_VOLUME_CLOUD_COMMON_INCLUDED
 #define REATMO_VOLUME_CLOUD_COMMON_INCLUDED
 #include "Noise.hlsl"
+#include "WeatherCache.hlsl"
 #include "CycloneFlow.hlsl"
 
 // Values describing one volumetric cloud layer, and the lookup of its coverage map. Shared by the cloud
@@ -19,6 +20,7 @@ sampler2D _RV_CoverageMap, _RV_Tile;
 float4x4 _RV_TileFrame;
 float4 _RV_Page; // longitude & latitude in turns, atlas/page width, pixels/radian
 float _RV_TileActive;
+float4 _RV_PageEye; // observer direction in layer space, inverse angular radius
 float _RV_Morphology; // 0 legacy, 1 lower troposphere, 2 high ice
 float _RV_NativeDeck;
 float4 _RV_Regime; // development, lift, moisture, optional authored profile weight
@@ -72,11 +74,19 @@ float2 LayerWeather(float3 dirLayer, float footprint, float filterWidth = 0)
         float edge=max(abs(tc.x),abs(tc.y));
         if((_RV_Page.z>0 || q.z>0.97) && edge<0.5)
         {
-            blend=(1-smoothstep(0.31,0.49,edge))*(1-smoothstep(0.00055,0.0011,footprint));
+            // Move the detail envelope with the observer, not the discrete
+            // page origin. Recentring now replaces only an invisible margin.
+            float radial = length(dirLayer-_RV_PageEye.xyz)*_RV_PageEye.w;
+            float page = _RV_Page.z>0 ? (1-smoothstep(0.64,1.0,radial)) *
+                (1-smoothstep(0.46,0.495,edge)) : 1-smoothstep(0.31,0.49,edge);
+            blend = page*_RV_TileActive*(1-smoothstep(0.00055,0.0011,footprint));
             UNITY_BRANCH if (blend > 0)
             {
                 float pitch = _RV_Page.z>0 ? _RV_Page.w : 7447.27;
-                amount=tex2Dlod(_RV_Tile,float4(tc+0.5,0,log2(max(sampleWidth*pitch,1.0)))).rg;
+                // A physical billow filter must not erase a resolved chart.
+                // Retain the true screen footprint for distant and grazing rays.
+                float width = _RV_NativeDeck > 0 ? max(footprint,min(filterWidth,1.18/pitch)) : sampleWidth;
+                amount = ReadWeather(tex2Dlod(_RV_Tile,float4(tc+0.5,0,log2(max(width*pitch,1.0)))));
             }
         }
     }
@@ -86,9 +96,7 @@ float2 LayerWeather(float3 dirLayer, float footprint, float filterWidth = 0)
     {
         float texel = 2.2 / _RV_CovSize.x;
         float lod = clamp(log2(max(sampleWidth / texel, 1.0)), 0.0, _RV_CovSize.y);
-        // Stay half a texel inside the square: the map does not wrap like an ordinary texture.
-        float2 uv = clamp(OctEncode(dirLayer), 0.5 / _RV_CovSize.x, 1.0 - 0.5 / _RV_CovSize.x);
-        float2 coarse = tex2Dlod(_RV_CoverageMap, float4(uv, 0.0, lod)).rg;
+        float2 coarse = OctWeather(_RV_CoverageMap,OctEncode(dirLayer),lod,_RV_CovSize.x);
         amount = lerp(coarse, amount, blend);
     }
     float threshold = 1.0 - _RV_Shell.z;

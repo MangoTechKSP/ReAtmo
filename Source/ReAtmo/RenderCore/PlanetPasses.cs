@@ -489,6 +489,7 @@ namespace ReAtmo.RenderCore
             // Climate.zw gate the optional surface and annual inputs. ShellWeather
             // has its own gate, which must also switch off after a cached layer.
             bool cached = weather != null && weather.IsCreated() && System.Math.Abs(layer.BakedWeatherTime - pv.Time) < 120.0;
+            block.SetFloat(ShaderIds.RW_ChartMix, cached ? layer.Forecast.Mix(pv.Time) : 0);
             block.SetFloat(ShaderIds.CloudWeatherSize, cached ? weather.width : 0);
             if (cached) block.SetTexture(ShaderIds.RC_WeatherCache, weather);
             float weight = pv.FadeVolumeProxies && layer.VolumeProxy ? 1f - pv.VolumeWeight : 1f;
