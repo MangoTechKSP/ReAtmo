@@ -419,6 +419,8 @@ namespace ReAtmo.UI
                 "Renderbudget (%)", "Budget de rendu (%)", "Presupuesto gráfico (%)", "Orçamento gráfico (%)", "Budget di rendering (%)"),
             ["set_atmosphere_moonlight"] = Text("Reflected celestial light", "天体反射光", "天體反射光", "Отражённый свет небесных тел", "天体からの反射光",
                 "Reflektiertes Licht von Himmelskörpern", "Lumière réfléchie par les astres", "Luz reflejada por cuerpos celestes", "Luz refletida por corpos celestes", "Luce riflessa dai corpi celesti"),
+            ["set_atmosphere_vesselShadows"] = Text("Vessel self-shadows", "机体自阴影", "機體自陰影", "Собственные тени аппарата", "機体のセルフシャドウ",
+                "Eigenschattierung des Fluggeräts", "Ombres propres du véhicule", "Sombras propias de la nave", "Sombras próprias da nave", "Ombre proprie del veicolo"),
             ["set_atmosphere_moonShadows"] = Text("Moonlight shadows", "月光阴影", "月光陰影", "Тени в лунном свете", "月明かりによる影",
                 "Schatten im Mondlicht", "Ombres au clair de lune", "Sombras a la luz lunar", "Sombras ao luar", "Ombre al chiaro di luna"),
             ["set_atmosphere_oceanReflections"] = Text("Ocean scene reflections", "海面场景反射", "海面場景反射", "Отражение сцены в океане", "海面へのシーンの映り込み",

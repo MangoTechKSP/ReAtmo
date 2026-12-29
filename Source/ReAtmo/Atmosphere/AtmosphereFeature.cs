@@ -17,7 +17,8 @@ namespace ReAtmo.Atmosphere
         public override int Order { get { return 200; } }
 
         private IntSetting steps, gpuBudget;
-        private BoolSetting screenshotQuality;
+        private BoolSetting screenshotQuality, vesselShadows;
+        private readonly VesselShadow vesselShadow = new VesselShadow();
         private int checkedFrame = -1, captureFrame = -1;
 
         // Stock ScreenShot.Update requests a capture on this key-down. Read the
@@ -72,6 +73,7 @@ namespace ReAtmo.Atmosphere
             reflectedLight = settings.Float("reflectedLight", 1f, 0f, 2f);
             moonlight = settings.Bool("moonlight", true);
             moonShadows = settings.Bool("moonShadows", false);
+            vesselShadows = settings.Bool("vesselShadows", true);
             eclipseLighting = settings.Bool("eclipseLighting", true);
             oceanSpectrum = settings.Bool("oceanSpectrum", true);
             oceanReflections = settings.Bool("oceanReflections", true);
@@ -134,10 +136,12 @@ namespace ReAtmo.Atmosphere
             blastMaterial = ShaderLibrary.CreateMaterial(PlanetPasses.BlastShader);
             trailMaterial = ShaderLibrary.CreateMaterial(FlightTrailPass.ShaderName);
             PlanetPasses.SetOceanSpectrum(ShaderLibrary.FindCompute("OceanSpectrum"));
+            vesselShadow.Create();
         }
 
         private void DestroyMaterials()
         {
+            vesselShadow.Release();
             discharge.Clear();
             if (lutMaterial != null) Object.Destroy(lutMaterial);
             if (material != null) Object.Destroy(material);
@@ -195,6 +199,8 @@ namespace ReAtmo.Atmosphere
         public override void FrameUpdate()
         {
             // Tables are built here, outside camera rendering, the frame after a body is first needed.
+            if (!vesselShadows.Value || !HighLogic.LoadedSceneIsFlight || ReAtmoScene.MapActive ||
+                ReAtmoScene.View.InCabin) vesselShadow.Clear();
             if (!CanReplaceSky) return;
             foreach (PlanetAssets a in PlanetAssetCache.All)
             {
@@ -213,6 +219,7 @@ namespace ReAtmo.Atmosphere
         public override void Render(RenderContext rc)
         {
             if (material == null) return;
+            if (vesselShadows.Value) vesselShadow.Draw(rc, WorkBudget);
             List<PlanetView> views = PlanetCollector.For(rc);
             if (rc.Kind == CameraKind.Local || rc.Kind == CameraKind.LocalFar)
             {
