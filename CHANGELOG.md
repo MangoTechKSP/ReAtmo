@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.5.16
+
+- Give each Earth cyclone an independent outer cloud size and a radius of maximum wind between 22 and 78 km at maturity. The eyewall contracts as the storm develops. Reloads and time warp preserve the same system.
+- Vary steering along each track, including southeastward tracks across the South Pacific. Keep genesis and peak centres over water in the synthetic 97-storm year using Natural Earth 1:50m coastlines.
+- Weaken surface winds over land and allow slower recovery over water. Precomputed crossings avoid terrain reads in flight.
+- Check counterclockwise northern circulation, clockwise southern circulation and inward surface winds at every peak. These are synthetic tracks, not live forecasts.
+
 ## 1.5.15
 
 - Add vessel self-shadows in external flight views. Wings, stabilizers and other solid parts cast onto the same vessel as its orientation changes, including surfaces within a single mesh.
