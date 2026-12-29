@@ -27,6 +27,10 @@ ReAtmo targets KSP 1.12.x and is a ground-up visual system spanning rendering th
 - **Precipitation and surface response**: rain, snow, surface wetness and snow accumulation, droplets and snow buildup on the lens, plus melting and re-evaporation.
 - **Tunable look**: atmosphere and cloud parameter presets can be adjusted in game and saved to `settings.cfg`.
 
+## Cockpit views
+
+In IVA and internal views, the flight cameras draw the scene outside the windows. KSP draws the interior and instruments separately. Rain and snow fade in between 1.5 and 2.6 metres ahead of the eye. This fixed clearance approximates the cabin and does not depend on a particular pod model. The stellar disc, cloud shadows and atmospheric glow remain visible. Exterior lens effects resume with your saved settings when you leave the cockpit. The external cutaway overlay keeps the external view.
+
 ## Compatibility
 
 - Targets **KSP 1.12.x**. Windows bundles include Direct3D 11, OpenGL Core and Vulkan. Linux includes OpenGL Core and Vulkan. macOS includes Metal and OpenGL Core.
@@ -34,7 +38,7 @@ ReAtmo targets KSP 1.12.x and is a ground-up visual system spanning rendering th
 - **Parallax Continued** is recommended. Choose terrain and texture packs that match your planetary system.
 - ReAtmo scans loaded plugins once on each game launch. Check **Overview** for detected mods, affected controls and automatic handoffs. Restart after changing plugins. The scan leaves your saved settings intact.
 
-| Mod or combination | What happens in 1.5.12 |
+| Mod or combination | What happens in 1.5.13 |
 | --- | --- |
 | **Scatterer**, **Environmental Visual Enhancements (EVE / EVE Redux)**, **Blackrack’s Volumetric Clouds** with those runtimes | **Incompatible.** ReAtmo stays off when it finds Scatterer or the EVE runtime. Remove the competing render plugins, including copies bundled with visual packs. |
 | StockVolumetricClouds, StockScatterConfigs, other EVE or Scatterer packs | Remove any required competing plugins. Configuration files alone are allowed as import sources. Some effects cannot be converted. |

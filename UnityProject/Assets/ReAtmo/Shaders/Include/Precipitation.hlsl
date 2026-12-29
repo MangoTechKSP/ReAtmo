@@ -111,6 +111,17 @@ Drop DropVert(uint vertex:SV_VertexID)
         center+=gust*(0.012+0.016*shape.y);
     }
     float4 clip=mul(_RE_Clip,float4(center,1));
+    // The anchor's fourth component carries the cabin clearance in metres.
+    // Reject whole quads using the centre shared by all six vertices. The
+    // margin covers the longest 21 px half-streak plus its projected width.
+    float nearDrop = max(0.4, _RE_Anchor.w);
+    UNITY_BRANCH if (clip.w <= nearDrop || fade < 0.001 ||
+        any(abs(clip.xy) > clip.w * (1.0 + 52.0 / _ScreenParams.xy)))
+    {
+        Drop hidden = (Drop)0;
+        hidden.vertex = float4(3,3,0,1);
+        return hidden;
+    }
     // Streaks follow airspeed relative to the camera. Positions stay on
     // the planet lattice, so a parked camera does not make drops crawl.
     float3 camVel=mul(_RE_CamMotion.xyz,(float3x3)_RE_Body);
@@ -139,8 +150,7 @@ Drop DropVert(uint vertex:SV_VertexID)
     Drop o;
     o.vertex=clip; o.uv=corner;
     o.flake=float2(rnd.x*6.283185+_RE_Weather.w*(shape.y-0.5)*3,width);
-    if(clip.w<0.3 || fade<0.001) o.vertex=float4(3,3,0,1);
-    o.data=float4(clip.w,fade*(0.19+0.19*shape.z)*smoothstep(0.4,1.5,clip.w),kind,saturate(dot(up,_RA_SunDir.xyz)*3));
+    o.data=float4(clip.w,fade*(0.19+0.19*shape.z)*smoothstep(nearDrop,nearDrop+1.1,clip.w),kind,saturate(dot(up,_RA_SunDir.xyz)*3));
     return o;
 }
 float4 DropFrag(Drop i):SV_Target

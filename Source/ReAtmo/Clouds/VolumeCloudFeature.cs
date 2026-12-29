@@ -15,6 +15,7 @@ namespace ReAtmo.Clouds
 
         private BoolSetting efficient, temporal, autoSteps;
         private readonly CloudHistory history = new CloudHistory();
+        private int historyRevision;
         private readonly CloudFrameBudget budget = new CloudFrameBudget();
         private static readonly int[] targets = { 0, 30, 45, 60, 90, 120 };
         private ChoiceSetting targetFps, costLimit, nativeCycle;
@@ -263,6 +264,13 @@ namespace ReAtmo.Clouds
                         !native && targets[targetFps.Value] > 0, budget);
                     CloudStepPlan.LimitCost(ref current, costLimit.Value);
                     CloudStepPlan.ApplyWork(ref current, settings);
+                }
+                // Refresh every tile on the first view after a cut. Retain the
+                // render targets, weather atlas and normal sampling settings.
+                if (current.History != null && historyRevision != ReAtmoScene.View.Revision)
+                {
+                    current.FullCapture = true;
+                    historyRevision = ReAtmoScene.View.Revision;
                 }
                 if (view.UseDepth || view.UseScaledTerrainDepth) rc.RequireDepth();
                 CommandBuffer cb = rc.CameraBuffer(InjectionPoint.AfterOpaque, settings);

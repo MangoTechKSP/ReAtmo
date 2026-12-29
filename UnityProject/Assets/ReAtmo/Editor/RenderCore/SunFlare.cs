@@ -399,7 +399,9 @@ namespace ReAtmo.RenderCore
                 props.SetVectorArray(ShaderIds.RL_Tint, Objective.Tint);
             }
             // A nozzle only needs the horizontal response, with no disc, halo or reflections.
-            int elements = style.HorizontalPlume ? 1 : 3 + arms + returns;
+            // With only the solar disc and glow, skip both empty lens quads.
+            bool discOnly = arms == 0 && returns == 0 && !controls.Halo && !controls.Streak;
+            int elements = style.HorizontalPlume || discOnly ? 1 : 3 + arms + returns;
             cb.DrawProcedural(Matrix4x4.identity, lens, 1, MeshTopology.Triangles, 6 * elements, 1, props);
             cb.ReleaseTemporaryRT(sensor);
             if (masked) cb.ReleaseTemporaryRT(cloudMask);

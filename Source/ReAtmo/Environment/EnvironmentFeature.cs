@@ -74,6 +74,7 @@ namespace ReAtmo
             public double Time=double.NaN;
             public float Water, Snow, Fly;
             public bool Under, Ready;
+            public int ViewRevision;
         }
         readonly System.Collections.Generic.Dictionary<PlanetView,ViewMotion> motions=
             new System.Collections.Generic.Dictionary<PlanetView,ViewMotion>();
@@ -716,6 +717,16 @@ namespace ReAtmo
             Vector3 wrapped=WrapAnchor(bodyPos);
             ViewMotion state=MotionOf(pv);
             Vector3 velocity=Vector3.zero;
+            // A cut between seats can move the eye several metres in one
+            // frame. Keep the planet-fixed lattice, but never turn that jump
+            // into an airspeed or carry a wet exterior lens into the cabin.
+            if (state.ViewRevision != ReAtmoScene.View.Revision)
+            {
+                state.ViewRevision = ReAtmoScene.View.Revision;
+                state.Ready = state.Under = false;
+                state.Water = state.Snow = state.Fly = 0;
+                state.Forward = Vector3.zero;
+            }
             if(state.Ready && pv.Time>=state.Time)
             {
                 float dt=(float)(pv.Time-state.Time);
@@ -727,11 +738,14 @@ namespace ReAtmo
             state.Anchor=wrapped;
             state.Time=pv.Time;
             state.Ready=true;
-            pv.SurfaceAnchor=new Vector4(wrapped.x,wrapped.y,wrapped.z,0);
+            pv.SurfaceAnchor=new Vector4(wrapped.x,wrapped.y,wrapped.z,ReAtmoScene.View.DropClearance);
             pv.CamMotion=new Vector4(velocity.x,velocity.y,velocity.z,velocity.magnitude);
         }
         void UpdateLens(PlanetView pv,Camera cam,float rain,float snow,bool underwater)
         {
+            // PopulateEnvironment already cleared Lens. World precipitation,
+            // ground wetness and cloud lighting are independent of this pass.
+            if (ReAtmoScene.View.InCabin) return;
             ViewMotion state=MotionOf(pv);
             float turn=0;
             if(cam!=null)

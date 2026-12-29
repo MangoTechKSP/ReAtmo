@@ -429,7 +429,8 @@ namespace ReAtmo.RenderCore
         public Texture InlandMask;
         public Vector4 InlandEast, InlandNorth, InlandState;
         // Body-space camera velocity (m/s). Used only for streak direction;
-        // drop positions stay on the planet lattice through SurfaceAnchor.
+        // SurfaceAnchor.xyz keeps drops on the planet lattice. Its w is
+        // the precipitation near limit in metres, zero for an exterior view.
         public Vector4 CamMotion, SurfaceFlow, Lens;
         // xy wrapped tangent position (m), z true signed altitude (m),
         // w near ocean, with stock water removed from this camera.
