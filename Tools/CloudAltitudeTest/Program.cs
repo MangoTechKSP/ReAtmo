@@ -7,6 +7,19 @@ using ReAtmo.RenderCore;
 // Offline test using the real layer builders and the game's ConfigNode parser.
 internal static class CloudAltitudeTest
 {
+    private delegate bool SubmitLight(UnityEngine.Transform anchor, int slot, UnityEngine.Vector3 position,
+        UnityEngine.Vector3 direction, UnityEngine.Color colour, float intensity, float range, float cone);
+
+    private static void CheckCloudLightBinding()
+    {
+        // Use the same optional public binding as a producer, without invoking Unity.
+        var api = typeof(CloudLightApi).Assembly.GetType("ReAtmo.CloudLightApi", true);
+        var submit = api.GetMethod("SubmitV1", System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Static);
+        if (!api.IsPublic || submit == null || Delegate.CreateDelegate(typeof(SubmitLight), submit, false) == null)
+            throw new InvalidOperationException("The aircraft cloud light contract has changed.");
+        Console.WriteLine("PASS public aircraft cloud light delegate binding");
+    }
+
     static int failures;
 
     static void CycloneCalendar()
@@ -585,6 +598,7 @@ internal static class CloudAltitudeTest
     static int Main()
     {
         FlightViewTest.Run();
+        CheckCloudLightBinding();
         FlightVolume();
         BodyProfiles();
         CloudLimits();
