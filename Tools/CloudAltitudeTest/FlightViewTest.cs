@@ -14,12 +14,17 @@ internal static class FlightViewTest
 
     public static void Run()
     {
-        Check(VesselSurface.Predecessor(CameraKind.Local, InjectionPoint.AfterOpaque) == InjectionPoint.VesselLighting &&
+        Check(VesselSurface.Predecessor(CameraKind.Local, InjectionPoint.AfterOpaque) == InjectionPoint.VesselCoating &&
+            VesselSurface.Predecessor(CameraKind.Local, InjectionPoint.VesselCoating) == InjectionPoint.VesselLighting &&
             VesselSurface.Predecessor(CameraKind.Local, InjectionPoint.VesselLighting) == InjectionPoint.VesselDepth &&
             !VesselSurface.Predecessor(CameraKind.Local, InjectionPoint.VesselDepth).HasValue, "Vessel pass order");
         foreach (CameraKind kind in Enum.GetValues(typeof(CameraKind)))
             if (kind != CameraKind.Local)
-                Check(!VesselSurface.Predecessor(kind, InjectionPoint.AfterOpaque).HasValue, "Shadow leaked to " + kind);
+                foreach (InjectionPoint point in Enum.GetValues(typeof(InjectionPoint)))
+                    Check(!VesselSurface.Predecessor(kind, point).HasValue, "Vessel layer leaked to " + kind);
+        Check(!VesselSurface.Predecessor(CameraKind.Local, InjectionPoint.AfterTransparent).HasValue &&
+            !VesselSurface.Predecessor(CameraKind.Local, InjectionPoint.BeforePost).HasValue,
+            "Vessel layer displaced transparent objects or postprocessing");
         Check(VesselSurface.IsWindow(new UnityEngine.Color32(0x17,0x32,0x47,255)) &&
             !VesselSurface.IsWindow(new UnityEngine.Color32(0x10,0x27,0x43,255)) &&
             !VesselSurface.IsWindow(new UnityEngine.Color32(0x17,0x32,0x47,128)), "ReVehicles glazing selection");

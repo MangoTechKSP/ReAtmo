@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.5.19
+
+- Enhance small sunlit gaps beneath nearby ReCivil trees using Unity's existing screen-space sun shadows and the depth of the visible surface. Overlapping crowns do not stack brightness. No duplicate tree geometry is drawn.
+- Limit the effect to the current ReCivil specimen batch (up to three trees). Skip off-screen shadow volumes, maps, interiors, distant flight and unavailable shadow masks. Disable ReCivil dappled sunlight in Atmosphere to keep native shading only.
+- Resolve tank frost and ice on the opaque camera target before clouds and haze. Match frost to the exact visible surface, preserve destination alpha and skip cutouts, detached parts and shadow-only meshes.
+- Check each material slot for reentry and aircraft cloud shadows so a glass first slot cannot hide an opaque hull. Drop incomplete camera commands on render errors and restore the water layer after repeated requests.
+
 ## 1.5.18
 
 - Project sunlight through the windows in ReVehicles Explore cabin. Window frames, moving shades, seats and the airframe shape the light on nearby surfaces as the aircraft turns.

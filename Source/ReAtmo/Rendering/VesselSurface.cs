@@ -10,7 +10,8 @@ namespace ReAtmo.Rendering
         internal static InjectionPoint? Predecessor(CameraKind kind, InjectionPoint point)
         {
             if (kind != CameraKind.Local) return null;
-            if (point == InjectionPoint.AfterOpaque) return InjectionPoint.VesselLighting;
+            if (point == InjectionPoint.AfterOpaque) return InjectionPoint.VesselCoating;
+            if (point == InjectionPoint.VesselCoating) return InjectionPoint.VesselLighting;
             if (point == InjectionPoint.VesselLighting) return InjectionPoint.VesselDepth;
             return null;
         }
@@ -19,6 +20,18 @@ namespace ReAtmo.Rendering
         // This is only queried on the identified walkthrough model.
         internal static bool IsWindow(Color32 paint) =>
             paint.r == 0x17 && paint.g == 0x32 && paint.b == 0x47 && paint.a == 255;
+
+        // The first slot can be glass even if the rest is a solid hull.
+        internal static int FirstSolid(MeshRenderer renderer, Mesh mesh, System.Collections.Generic.List<Material> slots)
+        {
+            if (!renderer || !renderer.enabled || renderer.shadowCastingMode == ShadowCastingMode.ShadowsOnly)
+                return -1;
+            renderer.GetSharedMaterials(slots);
+            int count = Mathf.Min(slots.Count, mesh.subMeshCount);
+            for (int i = 0; i < count; i++)
+                if (IsSolid(slots[i]) && mesh.GetTopology(i) == MeshTopology.Triangles) return i;
+            return -1;
+        }
 
         internal static bool IsSolid(Material material)
         {

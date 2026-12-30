@@ -247,3 +247,56 @@ air_code = code[:code.index('    mode=0;')] + '''
 air = run(air_code.replace('WIDTH', '1536'), 65 * 1024)
 assert 0 < air[:, 0].max() < .06 and np.all(air[:, 1:3] == 0) and np.all(air[:, 3] == 1)
 print("PASS cabin shafts, independent haze switch and night cutoff")
+
+# Exercise the production depth and visibility gates with synthetic samples
+# from a tree's shadow mask. Discard is the identity for DstColor / Zero.
+s = (root / 'UnityProject/Assets/ReAtmo/Shaders/Atmosphere/CanopyLight.shader').read_text()
+pixel = s[s.index('float Beam('):s.index('ENDCG')].replace(': SV_Target', '').replace('discard;', 'return 1;')
+code = '''
+#define UNITY_UNROLL [unroll]
+#define UNITY_BRANCH [branch]
+#define SAMPLE_DEPTH_TEXTURE_LOD(tex,uv) testZ
+#define tex2Dlod(tex,uv) sampleMask(uv)
+#define ScreenUV(i) float2(.5,.5)
+#define ScreenNdc(i) float2(0,0)
+#define SceneEyeDepth(z) z
+#define ViewDirection(i) float3(0,0,-1)
+#define ViewToWorldDirection(d) d
+struct FullscreenVaryings { uint id; };
+RWStructuredBuffer<float4> output : register(u0);
+static float4 _RCL_Crowns[3];
+static float4 _RCL_Info;
+static float4 _RCL_Sun;
+static float _RCL_Ready, testZ, centreLight, neighbourLight;
+float4 sampleMask(float4 t)
+{
+    float a = all(t.xy == .5) ? centreLight : neighbourLight;
+    return a.xxxx;
+}
+''' + pixel + '''
+[numthreads(8,1,1)]
+void main(uint3 tid : SV_DispatchThreadID)
+{
+    FullscreenVaryings i;
+    i.id=tid.x;
+    int c=i.id%16;
+    float k=(float(i.id/16)-32)/32;
+    float3 sun=normalize(float3(k,1,0));
+    _RCL_Sun=float4(sun,.22);
+    _RCL_Ready=c==1 ? 0 : 1;
+    testZ=c==2 ? 1e20 : c==3 ? 2 : 10;
+    float3 target=float3(0,0,-10);
+    _RCL_Crowns[0]=float4(target+sun*(c==4 ? -6 : c==5 ? 50 : 6),.25);
+    _RCL_Crowns[1]=_RCL_Crowns[2]=_RCL_Crowns[0];
+    _RCL_Info=float4(.01,.01,c==6?0:c==7?3:1,48);
+    centreLight=c==8 ? 0 : c==9 ? .4 : 1;
+    neighbourLight=c==9 ? .8 : c==10 ? 1 : .25;
+    output[i.id]=CanopyPixel(i);
+}
+'''
+canopy = run(code, 65*16).reshape(65,16,4)
+assert np.isfinite(canopy).all() and np.allclose(canopy[:,:,3], 1)
+assert np.allclose(canopy[:,[1,2,3,4,5,6,8,9,10],:], 1)
+assert np.allclose(canopy[:,0], canopy[:,7]) and np.allclose(canopy[:,0,0], 1.165)
+assert np.all(canopy[:,0,0] > canopy[:,0,2])
+print("PASS canopy mask, 65 sun directions, foreground, sky, overlap and missing shadows")

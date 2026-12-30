@@ -115,8 +115,8 @@ namespace ReAtmo
                     {
                         if (filter == null || !filter.gameObject.activeInHierarchy || filter.sharedMesh == null) continue;
                         MeshRenderer renderer = filter.GetComponent<MeshRenderer>();
-                        if (renderer == null || !renderer.enabled || renderer.sharedMaterial == null ||
-                            renderer.sharedMaterial.renderQueue > 2500) continue;
+                        int first = Rendering.VesselSurface.FirstSolid(renderer, filter.sharedMesh, materials);
+                        if (first < 0) continue;
 
                         Bounds mesh = filter.sharedMesh.bounds;
                         Transform model = filter.transform;
@@ -135,10 +135,9 @@ namespace ReAtmo
                             boxes.Add(new HullBox { Center = center, X = x, Y = y, Z = z, Wing = wing });
                             if (needSurfaces)
                             {
-                                renderer.GetSharedMaterials(materials);
                                 int count = Mathf.Min(materials.Count, filter.sharedMesh.subMeshCount);
-                                for (int sub = 0; sub < count; sub++)
-                                    if (materials[sub] != null && materials[sub].renderQueue <= 2500 &&
+                                for (int sub = first; sub < count; sub++)
+                                    if (Rendering.VesselSurface.IsSolid(materials[sub]) &&
                                         filter.sharedMesh.GetTopology(sub) == MeshTopology.Triangles)
                                         Surfaces.Add(new EntrySurface(filter, sub, wing));
                                 materials.Clear();
@@ -154,6 +153,7 @@ namespace ReAtmo
                     }
                     canopies.Clear();
                 }
+                materials.Clear();
                 // Prefer large surfaces over small fittings on highly detailed craft.
                 if (Surfaces.Count > 128) Surfaces.Sort(BySize);
             }

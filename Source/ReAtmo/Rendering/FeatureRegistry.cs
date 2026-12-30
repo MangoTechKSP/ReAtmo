@@ -90,7 +90,15 @@ namespace ReAtmo.Rendering
                 RenderFeature f = features[i];
                 if (!f.IsRunning || !f.AcceptsCamera(rc.Kind)) continue;
                 try { f.Render(rc); }
-                catch (Exception e) { Disable(f, "Render", e); }
+                catch (Exception e)
+                {
+                    // A partial command stream may still have a temporary
+                    // colour/depth target or scissor bound. Drop this camera's
+                    // frame and resume with the failed feature disabled.
+                    rc.Hook.AbortFrame();
+                    Disable(f, "Render", e);
+                    return;
+                }
             }
         }
 

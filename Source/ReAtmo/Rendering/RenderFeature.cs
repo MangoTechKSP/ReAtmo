@@ -30,10 +30,11 @@ namespace ReAtmo.Rendering
         AfterOpaque,
         AfterTransparent,
         BeforePost,
-        // Keep existing numeric values for extensions. These two buffers
+        // Keep existing numeric values for extensions. These buffers
         // precede AfterOpaque on the local flight camera only.
         VesselDepth,
-        VesselLighting
+        VesselLighting,
+        VesselCoating
     }
 
     /// <summary>What a feature gets when asked to render on one camera for one frame.</summary>

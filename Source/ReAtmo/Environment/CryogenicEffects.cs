@@ -135,7 +135,7 @@ namespace ReAtmo
                     var materials = renderer.sharedMaterials;
                     var solid = new List<int>();
                     for (int i = 0; i < Mathf.Min(materials.Length,filter.sharedMesh.subMeshCount); i++)
-                        if (materials[i] != null && materials[i].renderQueue < 2500) solid.Add(i);
+                        if (VesselSurface.IsSolid(materials[i])) solid.Add(i);
                     if (solid.Count == 0) continue;
                     tank.Geometry.Add(new FrostSurface { Filter = filter, Renderer = renderer, Submeshes = solid.ToArray() });
                     Bounds mesh = filter.sharedMesh.bounds;
@@ -275,7 +275,7 @@ namespace ReAtmo
             int ventCount = Mathf.Clamp(TrailSegments.VentReserve / Mathf.Max(1,tanks.Count),2,8);
             foreach (Tank tank in tanks)
             {
-                if (tank.Part == null || tank.Condensation < 0.03f) continue;
+                if (tank.Part == null || tank.Part.vessel != vessel || tank.Condensation < 0.03f) continue;
                 Geometry(tank,out var basePosition,out var up,out float height,out float radius);
                 Vector3 axis = tank.Vent != null ? tank.Vent.forward : tank.Part.transform.right;
                 Vector3 port = tank.Vent != null ? tank.Vent.position : basePosition + up * (0.83f * height) + axis * radius;
@@ -298,7 +298,8 @@ namespace ReAtmo
 
         public override void Render(RenderContext rc)
         {
-            if (vessel == null || vessel.packed || material == null || (!frost.Value && !ice.Value)) return;
+            if (vessel == null || vessel.packed || vessel != FlightGlobals.ActiveVessel || ReAtmoScene.MapActive ||
+                rc.Camera != ReAtmoScene.LocalCamera || material == null || (!frost.Value && !ice.Value)) return;
             var camera = rc.Camera;
             Vector3 eye = camera.transform.position;
             Vector3d offset = vessel.GetWorldPos3D() - (Vector3d)eye;
@@ -310,7 +311,7 @@ namespace ReAtmo
             CommandBuffer draw = null;
             foreach (Tank tank in tanks)
             {
-                if (tank.Part == null || tank.Front <= 0.02f) continue;
+                if (tank.Part == null || tank.Part.vessel != vessel || tank.Front <= 0.02f) continue;
                 Geometry(tank,out Vector3 bottom,out Vector3 up,out float height,out float radius);
                 if (frost.Value)
                 {
@@ -319,8 +320,9 @@ namespace ReAtmo
                         MeshFilter filter = surface.Filter;
                         if (filter == null || !filter.gameObject.activeInHierarchy || filter.sharedMesh == null ||
                             surface.Renderer == null || !surface.Renderer.enabled ||
+                            surface.Renderer.shadowCastingMode == ShadowCastingMode.ShadowsOnly ||
                             (camera.cullingMask & (1 << filter.gameObject.layer)) == 0) continue;
-                        draw = draw ?? rc.DrawBuffer(InjectionPoint.AfterOpaque);
+                        draw = draw ?? rc.DrawBuffer(InjectionPoint.VesselCoating);
                         foreach (int submesh in surface.Submeshes)
                             if (submesh < filter.sharedMesh.subMeshCount)
                                 CryogenicPass.Frost(draw,material,props,filter.sharedMesh,filter.transform.localToWorldMatrix,submesh,
@@ -329,7 +331,7 @@ namespace ReAtmo
                 }
                 if (ice.Value && age >= 0 && age < 6.2f && offset.sqrMagnitude < 175*175)
                 {
-                    draw = draw ?? rc.DrawBuffer(InjectionPoint.AfterOpaque);
+                    draw = draw ?? rc.DrawBuffer(InjectionPoint.VesselCoating);
                     CryogenicPass.Ice(draw,material,props,bottom,up,tank.Part.transform.right,wind,radius,height,age,
                         Mathf.Clamp01(tank.Liquid),sun,quality,(float)vessel.mainBody.GeeASL * 9.81f);
                 }
