@@ -160,3 +160,90 @@ for size in (512, 1024):
     assert abs(shadow.max() - .42) < 1e-5
     assert np.all(((shadow > .001) & (shadow < .419)).sum(1) > 0)
     print(f"PASS single mesh at {size}, 65 roll samples, maximum centre error {error.max():.6f} m")
+
+# Probe the production cabin receiver. A narrow pane 1.5 m above the
+# receiver casts onto a horizontal strip. Sample the same map at two budgets.
+s = (root / 'UnityProject/Assets/ReAtmo/Shaders/Atmosphere/CabinSun.shader').read_text()
+chart = s[s.index('float3 Chart'):s.index('struct Caster')]
+receiver = s[s.index('float ThroughPane'):s.index('ENDCG', s.index('float ThroughPane'))]
+code = '''
+#define UNITY_UNROLL [unroll]
+#define UNITY_BRANCH [branch]
+RWStructuredBuffer<float4> output : register(u0);
+static float4 _RCS_Centre=float4(0,0,0,1./96);
+static float4 _RCS_Sun, _RCS_Right, _RCS_Up;
+static float4 _RCS_Axis=float4(1,0,0,1);
+static float4 _RCS_Tint=float4(1,.97,.91,0);
+static float3 _WorldSpaceCameraPos=float3(0,.6,0);
+static int mode;
+struct Receiver { float3 p; float3 normal; };
+''' + chart + '''
+float4 readMap(float4 t)
+{
+    // Intersect the light ray at this texel with each plane.
+    float x=(t.x-.5)*16/_RCS_Sun.y;
+    float k=_RCS_Sun.x/_RCS_Sun.y;
+    float paneX=x+1.5*k;
+    float glass=Chart(float3(paneX,1.5,0)).z;
+    float solid=Chart(float3(x,0,0)).z;
+    if(abs(paneX)>.135 || abs(t.y-.5)*8>.19 || mode==1) glass=1;
+    if(mode==2) solid=Chart(float3(x+.7*k,.7,0)).z;
+    if(mode==3 && paneX>0) solid=Chart(float3(x+1.45*k,1.45,0)).z;
+    return float4(solid,glass,0,0);
+}
+#define tex2Dlod(t,p) readMap(p)
+''' + receiver.replace(': SV_Target','') + '''
+[numthreads(8,1,1)]
+void main(uint3 tid : SV_DispatchThreadID)
+{
+    uint j=tid.x;
+    float k=(float(j/1024)-32)/64;
+    _RCS_Sun=float4(normalize(float3(k,1,0)),1);
+    _RCS_Right=float4(_RCS_Sun.y/16,-_RCS_Sun.x/16,0,1./WIDTH);
+    _RCS_Up=float4(0,0,1./8,2./WIDTH);
+    Receiver r;
+    r.p=float3((float(j%1024)+.5)/256-2,0,0);
+    r.normal=float3(0,1,0);
+    mode=0;
+    float open=ReceiveFrag(r).x;
+    mode=1;
+    _RCS_Tint.w=1;
+    float sealed=ReceiveFrag(r).x;
+    mode=2;
+    float blocked=ReceiveFrag(r).x;
+    mode=3;
+    _RCS_Tint.w=0;
+    float partial=ReceiveFrag(r).x;
+    output[j]=float4(open,sealed,blocked,partial);
+}
+'''
+for size in (1024, 1536):
+    result = run(code.replace('WIDTH', str(size)), 65 * 1024).reshape(65, 1024, 4)
+    assert np.isfinite(result).all()
+    assert (result[:, :, 1:3] == 0).all(), 'Light leaked past the hull or seat'
+    direct, half = result[:, :, 0], result[:, :, 3]
+    x = (np.arange(1024) + .5) / 256 - 2
+    centres = (direct @ x) / direct.sum(1)
+    error = abs(centres + 1.5 * (np.arange(65) - 32) / 64)
+    assert error.max() < 16 / size and np.all(np.diff(centres) < 0)
+    assert np.allclose(half.sum(1) / direct.sum(1), .5, atol=.065)
+    assert np.all((half @ x) / half.sum(1) < centres - .05)
+    print(f"PASS cabin at {size}, 65 angles, maximum centre error {error.max():.6f} m, shade and seat occlusion")
+
+# Look across the beam at a back-facing panel, then turn off haze or sun.
+air_code = code[:code.index('    mode=0;')] + '''
+    r.normal=float3(0,-1,0);
+    mode=0;
+    _RCS_Tint.w=1;
+    float haze=ReceiveFrag(r).x;
+    _RCS_Tint.w=0;
+    float off=ReceiveFrag(r).x;
+    _RCS_Tint.w=1;
+    _RCS_Sun.w=0;
+    float4 night=ReceiveFrag(r);
+    output[j]=float4(haze,off,night.x,night.w);
+}
+'''
+air = run(air_code.replace('WIDTH', '1536'), 65 * 1024)
+assert 0 < air[:, 0].max() < .06 and np.all(air[:, 1:3] == 0) and np.all(air[:, 3] == 1)
+print("PASS cabin shafts, independent haze switch and night cutoff")

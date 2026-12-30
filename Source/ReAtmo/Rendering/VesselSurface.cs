@@ -15,6 +15,11 @@ namespace ReAtmo.Rendering
             return null;
         }
 
+        // Jet.Glass is kept separate from the ReVehicles paint atlas.
+        // This is only queried on the identified walkthrough model.
+        internal static bool IsWindow(Color32 paint) =>
+            paint.r == 0x17 && paint.g == 0x32 && paint.b == 0x47 && paint.a == 255;
+
         internal static bool IsSolid(Material material)
         {
             if (material == null || material.shader == null) return false;

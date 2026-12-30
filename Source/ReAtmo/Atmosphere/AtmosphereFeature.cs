@@ -17,7 +17,10 @@ namespace ReAtmo.Atmosphere
         public override int Order { get { return 200; } }
 
         private IntSetting steps, gpuBudget;
-        private BoolSetting screenshotQuality, vesselShadows;
+        private BoolSetting screenshotQuality, vesselShadows, cabinLight, cabinHaze;
+        private readonly CabinSun cabinSun = new CabinSun();
+        internal bool CabinLight => cabinLight.Value;
+        internal bool CabinHaze => cabinHaze.Value;
         private readonly VesselShadow vesselShadow = new VesselShadow();
         private int checkedFrame = -1, captureFrame = -1;
 
@@ -74,6 +77,8 @@ namespace ReAtmo.Atmosphere
             moonlight = settings.Bool("moonlight", true);
             moonShadows = settings.Bool("moonShadows", false);
             vesselShadows = settings.Bool("vesselShadows", true);
+            cabinLight = settings.Bool("cabinLight", true);
+            cabinHaze = settings.Bool("cabinHaze", true);
             eclipseLighting = settings.Bool("eclipseLighting", true);
             oceanSpectrum = settings.Bool("oceanSpectrum", true);
             oceanReflections = settings.Bool("oceanReflections", true);
@@ -137,10 +142,12 @@ namespace ReAtmo.Atmosphere
             trailMaterial = ShaderLibrary.CreateMaterial(FlightTrailPass.ShaderName);
             PlanetPasses.SetOceanSpectrum(ShaderLibrary.FindCompute("OceanSpectrum"));
             vesselShadow.Create();
+            cabinSun.Create(this);
         }
 
         private void DestroyMaterials()
         {
+            cabinSun.Release();
             vesselShadow.Release();
             discharge.Clear();
             if (lutMaterial != null) Object.Destroy(lutMaterial);
@@ -199,6 +206,7 @@ namespace ReAtmo.Atmosphere
         public override void FrameUpdate()
         {
             // Tables are built here, outside camera rendering, the frame after a body is first needed.
+            cabinSun.Prune();
             if (!vesselShadows.Value || !HighLogic.LoadedSceneIsFlight || ReAtmoScene.MapActive ||
                 ReAtmoScene.View.InCabin) vesselShadow.Clear();
             if (!CanReplaceSky) return;

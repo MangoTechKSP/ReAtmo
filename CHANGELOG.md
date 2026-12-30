@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.5.18
+
+- Project sunlight through the windows in ReVehicles Explore cabin. Window frames, moving shades, seats and the airframe shape the light on nearby surfaces as the aircraft turns.
+- Add subtle light shafts between the window and the first obstruction. Cabin sunlight and shafts have separate controls in all ten UI languages. Both default to on and leave stock IVA and instrument cameras alone.
+- Group vessel shadow checks by renderer, skip off-screen receivers and retain off-screen casters. Stop detached parts from casting stale shadows after staging and keep shadow-only geometry out of the visible pass.
+- Reuse renderer lists during model scans and limit the cabin map to the area around the viewer. A lower GPU budget selects a smaller map.
+
 ## 1.5.17
 
 - Resolve vessel self-shadows on the original opaque flight camera surface before cloud and atmosphere compositing. Isolate the light-space map in a separate command buffer so it cannot replace the scene depth target.
