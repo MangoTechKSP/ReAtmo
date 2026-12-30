@@ -38,8 +38,9 @@ In IVA and internal views, the flight cameras draw the scene outside the windows
 - **Parallax Continued** is recommended. Choose terrain and texture packs that match your planetary system.
 - ReAtmo scans loaded plugins once on each game launch. Check **Overview** for detected mods, affected controls and automatic handoffs. Restart after changing plugins. The scan leaves your saved settings intact.
 
-| Mod or combination | What happens in 1.5.18 |
+| Mod or combination | What happens in 1.5.19 |
 | --- | --- |
+| ReCivil | Atmosphere > ReCivil dappled sunlight enhances light through near tree crowns. Requires ReCivil vegetation, real-time directional screen-space shadows and R8 support. Reuses the existing shadow mask at up to 1280 × 720 (853 × 480 below 70% GPU budget). Other trees keep native shadows. If ReCivil changes its nearest-tree data layout, the enhancement switches off. |
 | ReVehicles | In Explore cabin, sunlight follows the actual window openings and moving shades. Under Atmosphere, switch off ReVehicles cabin light shafts to keep just the surface lighting. Both options default to on. This integration requires an RGFloat render target and the ReVehicles walkthrough camera. |
 | **Scatterer**, **Environmental Visual Enhancements (EVE / EVE Redux)**, **Blackrack’s Volumetric Clouds** with those runtimes | **Incompatible.** ReAtmo stays off when it finds Scatterer or the EVE runtime. Remove the competing render plugins, including copies bundled with visual packs. |
 | StockVolumetricClouds, StockScatterConfigs, other EVE or Scatterer packs | Remove any required competing plugins. Configuration files alone are allowed as import sources. Some effects cannot be converted. |

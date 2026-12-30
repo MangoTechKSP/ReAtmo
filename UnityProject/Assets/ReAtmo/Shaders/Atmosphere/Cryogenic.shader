@@ -110,8 +110,7 @@ Shader "ReAtmo/Environment/Cryogenic"
 
         Pass
         {
-            Cull Back ZWrite Off ZTest LEqual
-            Offset -1, -1
+            Cull Back ZWrite Off ZTest Equal
             Blend One OneMinusSrcAlpha
             ColorMask RGB
             CGPROGRAM

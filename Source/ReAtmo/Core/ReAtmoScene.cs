@@ -42,6 +42,7 @@ namespace ReAtmo
                 return scaled == null || scaled.cam == null || scaled.cam == camera;
             }
             if (kind != CameraKind.Local && kind != CameraKind.LocalFar) return false;
+            if (MapView.fetch != null && MapView.MapIsEnabled) return false;
             var rig = FlightCamera.fetch;
             return rig == null || FlightViewState.OwnsLocal(camera, rig.mainCamera, rig.cameras);
         }

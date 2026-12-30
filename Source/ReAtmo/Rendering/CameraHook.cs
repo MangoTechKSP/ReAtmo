@@ -45,6 +45,7 @@ namespace ReAtmo.Rendering
                 // forward and the deferred path, and comes after everything opaque including the ocean.
                 case InjectionPoint.VesselDepth:
                 case InjectionPoint.VesselLighting:
+                case InjectionPoint.VesselCoating:
                 case InjectionPoint.AfterOpaque: return CameraEvent.BeforeForwardAlpha;
                 case InjectionPoint.AfterTransparent: return CameraEvent.AfterForwardAlpha;
                 default: return CameraEvent.BeforeImageEffects;
@@ -95,7 +96,7 @@ namespace ReAtmo.Rendering
         {
             int water=waterLayer;
             if(water<0 || Cam==null) return;
-            hiddenWater=Cam.cullingMask & (1<<water);
+            hiddenWater|=Cam.cullingMask & (1<<water);
             Cam.cullingMask &= ~hiddenWater;
             if(altitude>5) return;
             if(!checkedFog) { stockFog=Cam.GetComponent<UnderwaterFog>(); checkedFog=true; }
@@ -139,7 +140,7 @@ namespace ReAtmo.Rendering
 
             foreach (CommandBuffer cb in buffers.Values) cb.Clear();
             // A cloned component must never draw the world into an IVA monitor.
-            if (!ReAtmoScene.Active || failed || !ReAtmoScene.IsWorldCamera(Cam, Kind))
+            if (Cam.gameObject != gameObject || !ReAtmoScene.Active || failed || !ReAtmoScene.IsWorldCamera(Cam, Kind))
             {
                 ReleaseScaledDepth();
                 return;
@@ -163,6 +164,13 @@ namespace ReAtmo.Rendering
                 foreach (CommandBuffer cb in buffers.Values) cb.Clear();
                 Log.Exception("camera hook on '" + Cam.name + "' failed and is off until the next scene", e);
             }
+        }
+
+        internal void AbortFrame()
+        {
+            RestoreOcean();
+            foreach (var buffer in buffers.Values) buffer.Clear();
+            context?.ResetCameraState();
         }
 
         private bool failed;

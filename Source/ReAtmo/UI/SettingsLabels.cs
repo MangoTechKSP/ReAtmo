@@ -419,6 +419,8 @@ namespace ReAtmo.UI
                 "Renderbudget (%)", "Budget de rendu (%)", "Presupuesto gráfico (%)", "Orçamento gráfico (%)", "Budget di rendering (%)"),
             ["set_atmosphere_moonlight"] = Text("Reflected celestial light", "天体反射光", "天體反射光", "Отражённый свет небесных тел", "天体からの反射光",
                 "Reflektiertes Licht von Himmelskörpern", "Lumière réfléchie par les astres", "Luz reflejada por cuerpos celestes", "Luz refletida por corpos celestes", "Luce riflessa dai corpi celesti"),
+            ["set_atmosphere_canopyLight"] = Text("ReCivil dappled sunlight", "ReCivil 树隙光斑", "ReCivil 樹隙光斑", "Свет сквозь листву ReCivil", "ReCivil 木漏れ日",
+                "Sonnenflecken unter Bäumen (ReCivil)", "Soleil à travers les arbres ReCivil", "Luz entre hojas de ReCivil", "Luz entre folhas do ReCivil", "Luce tra le foglie di ReCivil"),
             ["set_atmosphere_cabinLight"] = Text("ReVehicles cabin sunlight", "ReVehicles 客舱阳光", "ReVehicles 客艙陽光", "Солнечный свет в салоне ReVehicles", "ReVehicles 客室の日差し",
                 "Sonnenlicht in ReVehicles-Kabinen", "Soleil en cabine ReVehicles", "Luz solar en la cabina de ReVehicles", "Luz solar na cabine do ReVehicles", "Luce solare in cabina ReVehicles"),
             ["set_atmosphere_cabinHaze"] = Text("ReVehicles cabin light shafts", "ReVehicles 客舱光束", "ReVehicles 客艙光束", "Лучи света в салоне ReVehicles", "ReVehicles 客室の光芒",

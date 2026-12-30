@@ -45,13 +45,13 @@ namespace ReAtmo.Atmosphere
             geometry.Scan(vessel);
         }
 
-        internal static bool TrySun(Vessel vessel, out Light light, out Vector3 axis, out float daylight)
+        internal static bool TrySun(Vessel vessel, out Light light, out Vector3 axis, out float daylight, bool allowEva = false)
         {
             light = null;
             axis = default;
             daylight = 0;
             var sun = Sun.Instance;
-            if (vessel == null || !vessel.loaded || vessel.packed || vessel.isEVA ||
+            if (vessel == null || !vessel.loaded || vessel.packed || (!allowEva && vessel.isEVA) ||
                 sun == null || sun.sun == null || vessel.mainBody == null || vessel.mainBody == sun.sun) return false;
             light = sun.sunLight;
             if (light == null || !light.isActiveAndEnabled || light.intensity <= 0.001f) return false;

@@ -19,6 +19,8 @@ namespace ReAtmo.Atmosphere
         private IntSetting steps, gpuBudget;
         private BoolSetting screenshotQuality, vesselShadows, cabinLight, cabinHaze;
         private readonly CabinSun cabinSun = new CabinSun();
+        private readonly CanopyLight canopy = new CanopyLight();
+        private BoolSetting canopyLight;
         internal bool CabinLight => cabinLight.Value;
         internal bool CabinHaze => cabinHaze.Value;
         private readonly VesselShadow vesselShadow = new VesselShadow();
@@ -79,6 +81,7 @@ namespace ReAtmo.Atmosphere
             vesselShadows = settings.Bool("vesselShadows", true);
             cabinLight = settings.Bool("cabinLight", true);
             cabinHaze = settings.Bool("cabinHaze", true);
+            canopyLight = settings.Bool("canopyLight", true);
             eclipseLighting = settings.Bool("eclipseLighting", true);
             oceanSpectrum = settings.Bool("oceanSpectrum", true);
             oceanReflections = settings.Bool("oceanReflections", true);
@@ -143,11 +146,13 @@ namespace ReAtmo.Atmosphere
             PlanetPasses.SetOceanSpectrum(ShaderLibrary.FindCompute("OceanSpectrum"));
             vesselShadow.Create();
             cabinSun.Create(this);
+            canopy.Create();
         }
 
         private void DestroyMaterials()
         {
             cabinSun.Release();
+            canopy.Release();
             vesselShadow.Release();
             discharge.Clear();
             if (lutMaterial != null) Object.Destroy(lutMaterial);
@@ -207,6 +212,7 @@ namespace ReAtmo.Atmosphere
         {
             // Tables are built here, outside camera rendering, the frame after a body is first needed.
             cabinSun.Prune();
+            canopy.Prune();
             if (!vesselShadows.Value || !HighLogic.LoadedSceneIsFlight || ReAtmoScene.MapActive ||
                 ReAtmoScene.View.InCabin) vesselShadow.Clear();
             if (!CanReplaceSky) return;
@@ -228,6 +234,7 @@ namespace ReAtmo.Atmosphere
         {
             if (material == null) return;
             if (vesselShadows.Value) vesselShadow.Draw(rc, WorkBudget);
+            if (canopyLight.Value) canopy.Draw(rc, this);
             List<PlanetView> views = PlanetCollector.For(rc);
             if (rc.Kind == CameraKind.Local || rc.Kind == CameraKind.LocalFar)
             {

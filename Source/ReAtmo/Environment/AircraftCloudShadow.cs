@@ -11,6 +11,7 @@ namespace ReAtmo
         readonly Vector4[] a=new Vector4[PlanetView.AircraftShadowCapacity];
         readonly Vector4[] b=new Vector4[PlanetView.AircraftShadowCapacity];
         readonly List<Bounds> surfaces=new List<Bounds>();
+        readonly List<Material> materials=new List<Material>(8);
         Vessel owner;
         Transform frame;
         int parts, count;
@@ -96,8 +97,7 @@ namespace ReAtmo
                 {
                     if (!mesh || !mesh.sharedMesh || !mesh.gameObject.activeInHierarchy) continue;
                     var renderer=mesh.GetComponent<MeshRenderer>();
-                    if (!renderer || !renderer.enabled || !renderer.sharedMaterial ||
-                        renderer.sharedMaterial.renderQueue>2500) continue;
+                    if (Rendering.VesselSurface.FirstSolid(renderer,mesh.sharedMesh,materials)<0) continue;
                     Bounds box=mesh.sharedMesh.bounds;
                     var model=mesh.transform;
                     Vector3 c=inverse*(model.TransformPoint(box.center)-origin);
@@ -117,6 +117,7 @@ namespace ReAtmo
                     hasHull=true;
                 }
             }
+            materials.Clear();
             if (!any) return;
             if (!hasHull) hull=all;
             center=all.center;
