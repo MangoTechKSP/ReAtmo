@@ -300,3 +300,59 @@ assert np.allclose(canopy[:,[1,2,3,4,5,6,8,9,10],:], 1)
 assert np.allclose(canopy[:,0], canopy[:,7]) and np.allclose(canopy[:,0,0], 1.165)
 assert np.all(canopy[:,0,0] > canopy[:,0,2])
 print("PASS canopy mask, 65 sun directions, foreground, sky, overlap and missing shadows")
+
+# Trace the actual aircraft light helper against a dense reference. The ray
+# crosses an off-axis cone, a point source and a cone aimed back at the eye.
+volume = (root / 'UnityProject/Assets/ReAtmo/Shaders/Clouds/VolumeClouds.shader').read_text()
+lamps = volume[volume.index('        bool LampInterval'):volume.index('        // End aircraft cloud lights.')]
+lamp_code = """
+#define UNITY_BRANCH [branch]
+RWStructuredBuffer<float4> output : register(u0);
+static const float4 _RV_LampWindow = float4(0, 0.3, 3, 0);
+static const float4 _RV_LampPos[3] = {
+    float4(-0.045, 0, 0.065, 0.122), float4(0, 0, 0.1, 0.04), float4(0, 0, 0.15, 0.122)
+};
+static const float4 _RV_LampAxis[3] = {
+    float4(1, 0, 0, 0.9781476), float4(0, 0, 0, -1), float4(0, 0, -1, 0.9781476)
+};
+static const float4 _RV_LampRGB[3] = {
+    float4(1, 0, 0, 108), float4(0, 1, 0, 1), float4(0, 0, 1, 108)
+};
+""" + lamps + """
+[numthreads(8,1,1)] void main(uint3 tid : SV_DispatchThreadID)
+{
+    uint j = tid.x;
+    float3 d = normalize(float3((int(j % 65) - 32) / 32.0, 0, 1));
+    int cells = (int)(j / 65) * 5;
+    float3 rgb = 0;
+    for (int i = 0; i < 40; ++i)
+    {
+        float lo = i * 0.005;
+        if (i >= cells) break;
+        rgb += AircraftScatter(d, lo, lo + 0.005) * 0.005;
+    }
+    float2 span = float2(0, 0.2);
+    bool hit = LampInterval(d, float4(0,0,0.04,0.12), float4(0,0,1,0.9781476), span);
+    output[j] = float4(rgb, hit ? span.y - span.x : 0);
+}
+"""
+actual = run(lamp_code, 65 * 16).reshape(16, 65, 4)
+assert np.isfinite(actual).all() and (actual >= 0).all()
+assert not actual[0, :, :3].any() and not actual[1, 32, :3].any()
+assert actual[4, 32, :3].min() > 0 and abs(actual[0, 32, 3] - .12) < 1e-5
+assert not actual[:, 0, 3].any() and not actual[:, -1, 3].any()
+t = (np.arange(20000) + 0.5) * 1e-5
+for ix, slope in enumerate(np.linspace(-1, 1, 65)):
+    z = t / np.hypot(slope, 1)
+    x = slope * z
+    for ch, (dx, dz, radius, axial) in enumerate([
+            (x + .045, z - .065, .122, x + .045),
+            (x, z - .10, .04, None),
+            (x, z - .15, .122, .15 - z)]):
+        r = np.hypot(dx, dz)
+        q = (r / radius) ** 2
+        angular = 1 if axial is None else np.clip((axial / r - .9781476) * 108, 0, 1)
+        power = np.maximum(0, 1 - q) ** 2 / (1 + 12 * q) * angular ** 2 * (3 - 2 * angular)
+        expected = np.r_[0, np.cumsum(power)[2499::2500] * 1e-5]
+        np.testing.assert_allclose(actual[:9, ix, ch], expected, atol=0.00012, rtol=0.006)
+print('PASS aircraft cloud light intervals, beam falloff, foreground cutoffs and point sources')

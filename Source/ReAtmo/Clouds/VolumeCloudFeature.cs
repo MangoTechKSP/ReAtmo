@@ -16,6 +16,7 @@ namespace ReAtmo.Clouds
         private BoolSetting efficient, temporal, autoSteps;
         private readonly CloudHistory history = new CloudHistory();
         private int historyRevision;
+        private int lastLampHistory = -2;
         private readonly CloudFrameBudget budget = new CloudFrameBudget();
         private static readonly int[] targets = { 0, 30, 45, 60, 90, 120 };
         private ChoiceSetting targetFps, costLimit, nativeCycle;
@@ -169,6 +170,8 @@ namespace ReAtmo.Clouds
         public override void Destroy()
         {
             inactiveSince=-1; lastDrawFrame=-100;
+            CloudLightApi.Reset();
+            lastLampHistory = -2;
 #if DEBUG
             averageMs=0;
 #endif
@@ -275,7 +278,18 @@ namespace ReAtmo.Clouds
                 if (view.UseDepth || view.UseScaledTerrainDepth) rc.RequireDepth();
                 CommandBuffer cb = rc.CameraBuffer(InjectionPoint.AfterOpaque, settings);
 
-                if (!VolumeCloudPass.Draw(cb, volumeMaterial, view, rc.Camera, settings, current))
+                bool lit = rc.Kind != CameraKind.Scaled && CloudLightApi.Bind(cb, rc.Camera, view, air.WorkBudget);
+                // The history stores combined RGB. Refresh it on the pulse and
+                // once on removal, including native tiles that would otherwise linger.
+                if (current.History != null)
+                {
+                    if (lit || lastLampHistory == Time.frameCount - 1) current.FullCapture = true;
+                    if (lit) lastLampHistory = Time.frameCount;
+                }
+                bool drawn;
+                try { drawn = VolumeCloudPass.Draw(cb, volumeMaterial, view, rc.Camera, settings, current); }
+                finally { if (lit) CloudLightApi.Unbind(cb); }
+                if (!drawn)
                 {
                     if (!air.CanDraw(view)) PlanetPasses.DrawForegroundIce(cb, view, rc.Camera, settings);
                     continue;

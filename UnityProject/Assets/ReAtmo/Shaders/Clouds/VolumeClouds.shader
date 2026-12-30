@@ -43,6 +43,99 @@ Shader "ReAtmo/Clouds/Volume"
         float4 _RV_NativeSize;
         float4 _RV_BowTip, _RV_BowFlow, _RV_Front, _RV_Shocks;
 
+        // Aircraft cloud lights. World axes, camera-relative kilometres.
+        float4 _RV_LampWindow; // nearest distance, farthest distance, count
+        float4 _RV_LampPos[4]; // xyz position, w range
+        float4 _RV_LampAxis[4]; // xyz direction, w outer cosine or -1 for a point
+        float4 _RV_LampRGB[4]; // linear energy, w reciprocal penumbra width
+
+        // Work about the closest point on the ray to keep the discriminant
+        // stable. Clip the cell against the range sphere and the forward
+        // sheet of the cone. A narrow beam can cross between march samples.
+        bool LampInterval(float3 dir, float4 lamp, float4 axis, inout float2 cell)
+        {
+            float centre = dot(lamp.xyz, dir);
+            float3 offset = centre * dir - lamp.xyz;
+            float r2 = dot(offset, offset);
+            float chord2 = lamp.w * lamp.w - r2;
+            if (chord2 <= 0) return false;
+            float halfChord = sqrt(chord2);
+            float lo = max(cell.x - centre, -halfChord);
+            float hi = min(cell.y - centre, halfChord);
+            if (hi <= lo) return false;
+            if (axis.w >= 0)
+            {
+                float u = dot(dir, axis.xyz), v = dot(offset, axis.xyz);
+                if (max(u * lo, u * hi) + v <= 0) return false;
+                if (u > 0) lo = max(lo, -v / u);
+                if (u < 0) hi = min(hi, -v / u);
+                float k = axis.w * axis.w;
+                float a = u * u - k, b = u * v, c = v * v - k * r2;
+                // a*s*s + 2*b*s + c >= 0 within the forward half-space.
+                if (abs(a) < 1e-6)
+                {
+                    if (b > 0) lo = max(lo, -0.5 * c / b);
+                    else if (b < 0) hi = min(hi, -0.5 * c / b);
+                    else if (c <= 0) return false;
+                }
+                else
+                {
+                    float disc = b * b - a * c;
+                    if (disc < 0) return false;
+                    float q = -b - (b >= 0 ? sqrt(disc) : -sqrt(disc));
+                    float x = q / a, y = q == 0 ? x : c / q;
+                    if (a < 0)
+                    {
+                        lo = max(lo, min(x, y));
+                        hi = min(hi, max(x, y));
+                    }
+                    else if (u > 0) lo = max(lo, max(x, y));
+                    else hi = min(hi, min(x, y));
+                }
+            }
+            cell = float2(lo, hi) + centre;
+            return hi > lo;
+        }
+
+        float LampFalloff(float3 delta, float rangeKm, float4 axis, float edge)
+        {
+            float d2 = dot(delta, delta);
+            float x = d2 / max(1e-12, rangeKm * rangeKm);
+            float fade = saturate(1 - x);
+            float mu = dot(delta, axis.xyz) * rsqrt(max(1e-14, d2));
+            float cone = axis.w < 0 ? 1 : saturate((mu - axis.w) * edge);
+            return fade * fade * cone * cone * (3 - 2 * cone) / (1 + 12 * x);
+        }
+
+        float3 AircraftScatter(float3 dir, float lo, float hi)
+        {
+            float3 energy = 0;
+            [loop] for (int j = 0; j < (int)_RV_LampWindow.z; ++j)
+            {
+                float4 lamp = _RV_LampPos[j], axis = _RV_LampAxis[j];
+                float2 cell = float2(lo, hi);
+                UNITY_BRANCH if (LampInterval(dir, lamp, axis, cell))
+                {
+                    // Five-point Gauss quadrature over only the lit fraction.
+                    // Use the marcher's existing cloud opacity and visibility.
+                    float width = cell.y - cell.x;
+                    float3 mid = dir * (cell.x + 0.5 * width) - lamp.xyz;
+                    float3 stepRay = dir * width;
+                    float4 rgb = _RV_LampRGB[j];
+                    float3 a = stepRay * 0.269234655;
+                    float3 b = stepRay * 0.453089923;
+                    float weight = 0.284444444 * LampFalloff(mid, lamp.w, axis, rgb.w)
+                        + 0.239314335 * (LampFalloff(mid - a, lamp.w, axis, rgb.w)
+                                       + LampFalloff(mid + a, lamp.w, axis, rgb.w))
+                        + 0.118463443 * (LampFalloff(mid - b, lamp.w, axis, rgb.w)
+                                       + LampFalloff(mid + b, lamp.w, axis, rgb.w));
+                    energy += rgb.xyz * (weight * saturate(width / (hi - lo)));
+                }
+            }
+            return energy;
+        }
+        // End aircraft cloud lights.
+
         // A compressed rim and a broader rarefaction behind it. Both terms
         // multiply existing condensate; a pulse cannot paint cloud in clear sky.
         float PressureResponse(float x)
@@ -879,6 +972,8 @@ Shader "ReAtmo/Clouds/Volume"
                     // Integrate the small opaque tail with local illumination.
                     if (through < 0.006) w += through;
                     float contribution = visibility*w;
+                    UNITY_BRANCH if (lo < _RV_LampWindow.y && hi > _RV_LampWindow.x)
+                        source += AircraftScatter(ray.dir, lo, hi);
                     light += source*contribution;
                     visibleAlpha += contribution;
                     float moment = contribution / (1+airDepth*airDepth);

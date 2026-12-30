@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.5.20
+
+- Add the optional ReAtmo.CloudLightApi.SubmitV1 receiver for landing lights, taxi beams and strobes from the active vessel. Aircraft mods must supply their light poses and pulse timing.
+- Integrate soft-edged cones and point lights only in visible volumetric cloud samples. Clip short beams to their actual lit distance and retain foreground occlusion. Clear skies and flat map clouds receive no glow.
+- Accept six submissions per frame and shade up to four sources per view, or two below a 70% GPU budget. Refresh cloud history while lights can reach a visible deck and once on removal to prevent stale flashes. This can increase native interleaved rendering cost in cloud.
+
 ## 1.5.19
 
 - Enhance small sunlit gaps beneath nearby ReCivil trees using Unity's existing screen-space sun shadows and the depth of the visible surface. Overlapping crowns do not stack brightness. No duplicate tree geometry is drawn.
