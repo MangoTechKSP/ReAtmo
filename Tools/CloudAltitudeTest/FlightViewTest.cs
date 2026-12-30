@@ -20,6 +20,9 @@ internal static class FlightViewTest
         foreach (CameraKind kind in Enum.GetValues(typeof(CameraKind)))
             if (kind != CameraKind.Local)
                 Check(!VesselSurface.Predecessor(kind, InjectionPoint.AfterOpaque).HasValue, "Shadow leaked to " + kind);
+        Check(VesselSurface.IsWindow(new UnityEngine.Color32(0x17,0x32,0x47,255)) &&
+            !VesselSurface.IsWindow(new UnityEngine.Color32(0x10,0x27,0x43,255)) &&
+            !VesselSurface.IsWindow(new UnityEngine.Color32(0x17,0x32,0x47,128)), "ReVehicles glazing selection");
         const int le = (int)CompareFunction.LessEqual;
         Check(VesselSurface.IsSolid(2000, "Opaque", true, le, false, false), "Solid fuselage rejected");
         Check(!VesselSurface.IsSolid(2000, "Transparent", true, le, false, false) &&

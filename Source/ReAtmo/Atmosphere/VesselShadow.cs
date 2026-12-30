@@ -1,4 +1,3 @@
-using System.Collections.Generic;
 using ReAtmo.RenderCore;
 using ReAtmo.Rendering;
 using UnityEngine;
@@ -16,17 +15,7 @@ namespace ReAtmo.Atmosphere
         static readonly int Up = Shader.PropertyToID("_RVS_Up");
         static readonly int Depth = Shader.PropertyToID("_RVS_Depth");
 
-        struct Surface
-        {
-            internal Renderer Renderer;
-            internal int Slot;
-        }
-
-        readonly List<Surface> surfaces = new List<Surface>();
-        readonly List<Surface> active = new List<Surface>();
-        readonly HashSet<Renderer> seen = new HashSet<Renderer>();
-        readonly List<Material> materials = new List<Material>();
-        readonly Plane[] planes = new Plane[6];
+        readonly VesselGeometry geometry = new VesselGeometry();
         Material shader;
         Vessel owner;
         int parts;
@@ -36,11 +25,9 @@ namespace ReAtmo.Atmosphere
 
         internal void Clear()
         {
+            if (ReferenceEquals(owner, null)) return;
             owner = null;
-            surfaces.Clear();
-            active.Clear();
-            seen.Clear();
-            materials.Clear();
+            geometry.Clear();
         }
 
         internal void Release()
@@ -52,38 +39,31 @@ namespace ReAtmo.Atmosphere
 
         void Scan(Vessel vessel)
         {
-            Clear();
             owner = vessel;
             parts = vessel.parts.Count;
             refresh = Time.unscaledTime + 2;
-            foreach (Part part in vessel.parts)
-            {
-                if (part == null) continue;
-                foreach (Renderer renderer in part.FindModelComponents<Renderer>())
-                {
-                    if (renderer == null || !seen.Add(renderer)) continue;
-                    Mesh mesh;
-                    if (renderer is SkinnedMeshRenderer skin) mesh = skin.sharedMesh;
-                    else if (renderer is MeshRenderer)
-                    {
-                        var filter = renderer.GetComponent<MeshFilter>();
-                        mesh = filter == null ? null : filter.sharedMesh;
-                    }
-                    else continue;
-                    if (mesh == null) continue;
-                    renderer.GetSharedMaterials(materials);
-                    int count = Mathf.Min(materials.Count, mesh.subMeshCount);
-                    for (int i = 0; i < count; ++i)
-                    {
-                        var m = materials[i];
-                        // A replacement depth shader cannot evaluate alpha masks.
-                        if (!VesselSurface.IsSolid(m)) continue;
-                        surfaces.Add(new Surface { Renderer = renderer, Slot = i });
-                    }
-                }
-            }
-            materials.Clear();
-            seen.Clear();
+            geometry.Scan(vessel);
+        }
+
+        internal static bool TrySun(Vessel vessel, out Light light, out Vector3 axis, out float daylight)
+        {
+            light = null;
+            axis = default;
+            daylight = 0;
+            var sun = Sun.Instance;
+            if (vessel == null || !vessel.loaded || vessel.packed || vessel.isEVA ||
+                sun == null || sun.sun == null || vessel.mainBody == null || vessel.mainBody == sun.sun) return false;
+            light = sun.sunLight;
+            if (light == null || !light.isActiveAndEnabled || light.intensity <= 0.001f) return false;
+            var origin = vessel.GetWorldPos3D();
+            Vector3d radial = origin - vessel.mainBody.position;
+            Vector3d toSun = sun.sun.position - origin;
+            double distance = toSun.magnitude;
+            if (distance < 1 || radial.sqrMagnitude < 1) return false;
+            daylight = SunFlarePass.LocalSunlight(radial.magnitude, vessel.mainBody.Radius,
+                Vector3d.Dot(radial.normalized, toSun) / distance, sun.sun.Radius / distance);
+            axis = (Vector3)(toSun / distance);
+            return daylight >= 0.001f;
         }
 
         internal void Draw(RenderContext rc, int budget)
@@ -94,39 +74,12 @@ namespace ReAtmo.Atmosphere
                 !SystemInfo.SupportsRenderTextureFormat(RenderTextureFormat.RFloat)) return;
 
             var vessel = FlightGlobals.ActiveVessel;
-            var sun = Sun.Instance;
-            if (vessel == null || !vessel.loaded || vessel.packed || vessel.isEVA ||
-                sun == null || sun.sun == null || vessel.mainBody == null || vessel.mainBody == sun.sun) return;
-            var light = sun.sunLight;
-            if (light == null || !light.isActiveAndEnabled || light.intensity <= 0.001f) return;
-            var origin = vessel.GetWorldPos3D();
-            Vector3d radial = origin - vessel.mainBody.position;
-            Vector3d toSun = sun.sun.position - origin;
-            double distance = toSun.magnitude;
-            if (distance < 1 || radial.sqrMagnitude < 1) return;
-            float daylight = SunFlarePass.LocalSunlight(radial.magnitude, vessel.mainBody.Radius,
-                Vector3d.Dot(radial.normalized, toSun) / distance, sun.sun.Radius / distance);
-            if (daylight < 0.001f) return;
+            if (!TrySun(vessel, out Light light, out Vector3 axis, out float daylight)) return;
 
             var camera = rc.Camera;
             if (owner != vessel || parts != vessel.parts.Count || Time.unscaledTime >= refresh) Scan(vessel);
             int mask = camera.cullingMask & light.cullingMask;
-            active.Clear();
-            Bounds box = default;
-            foreach (var surface in surfaces)
-            {
-                var r = surface.Renderer;
-                if (r == null || !r.enabled || !r.gameObject.activeInHierarchy ||
-                    r.shadowCastingMode == ShadowCastingMode.ShadowsOnly || (mask & (1 << r.gameObject.layer)) == 0) continue;
-                Bounds bounds = r.bounds;
-                if (!(bounds.extents.sqrMagnitude > 1e-7f && bounds.extents.sqrMagnitude < 1000000f)) continue;
-                if (active.Count == 0) box = bounds;
-                else box.Encapsulate(bounds);
-                active.Add(surface);
-            }
-            if (active.Count == 0) return;
-            GeometryUtility.CalculateFrustumPlanes(camera, planes);
-            if (!GeometryUtility.TestPlanesAABB(planes, box)) return;
+            if (!geometry.Select(camera, vessel, mask, out Bounds box)) return;
 
             float radius = box.extents.magnitude;
             float range = (camera.transform.position - box.center).magnitude;
@@ -134,7 +87,6 @@ namespace ReAtmo.Atmosphere
             float visibility = Mathf.SmoothStep(0, 1, Mathf.InverseLerp(30, 92, pixels));
             if (!(visibility > 0)) return;
             int size = pixels < 240 || budget < 70 ? 512 : 1024;
-            Vector3 axis = rc.Frame.SunDirection.normalized;
             Vector3 right = Vector3.Cross(Mathf.Abs(axis.y) < .95f ? Vector3.up : Vector3.right, axis).normalized;
             Vector3 up = Vector3.Cross(axis, right);
             float span = Mathf.Max(.5f, 2.04f * radius);
@@ -157,11 +109,11 @@ namespace ReAtmo.Atmosphere
             cb.SetGlobalVector(SunVector, new Vector4(axis.x, axis.y, axis.z, gain));
             cb.SetGlobalVector(Right, new Vector4(right.x, right.y, right.z, 1f / size));
             cb.SetGlobalVector(Up, up);
-            foreach (var s in active) cb.DrawRenderer(s.Renderer, shader, s.Slot, 0);
+            geometry.Draw(cb, shader, 0);
             // Inherit the original camera attachments. Never select a new
             // scene target, clear scene depth or draw over composited weather.
             cb = rc.DrawBuffer(InjectionPoint.VesselLighting);
-            foreach (var s in active) cb.DrawRenderer(s.Renderer, shader, s.Slot, 1);
+            geometry.Draw(cb, shader, 1, receive: true);
             cb.ReleaseTemporaryRT(Depth);
         }
     }
