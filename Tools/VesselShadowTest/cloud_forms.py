@@ -171,6 +171,8 @@ float2 Weather(float latitude, float amount, float4 cyclone)
     # and production noise. Keep the integration deliberately simple so a
     # change to the adaptive controls can be measured independently of TAA.
     march = (shaders / 'Clouds/VolumeClouds.shader').read_text()
+    from cloud_scaling import check_scaling
+    check_scaling(march, volume, run, native, brick)
     helpers = march[march.index('        float4 _RV_Adaptive;'):march.index('        float4 _CameraDepthTexture_TexelSize;')]
     study = native[:native.index('[numthreads')] + helpers.replace(
         'float4 _RV_Adaptive;', 'static float4 _RV_Adaptive;') + """

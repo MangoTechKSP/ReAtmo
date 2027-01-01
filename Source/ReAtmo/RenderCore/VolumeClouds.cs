@@ -721,7 +721,7 @@ namespace ReAtmo.RenderCore
             // the same vertical sampling density. Keep grazing rays continuous.
             int steps = flat.Cirrus ? Mathf.Min(vs.Steps, 24) : vs.Steps;
             int lights = flat.Cirrus ? 1 : vs.LightSteps;
-            if (march) block.SetVector(ShaderIds.RV_Adaptive, vs.FullCapture ? Vector4.zero : vs.Adaptive);
+            if (march) block.SetVector(ShaderIds.RV_Adaptive, vs.Adaptive);
             block.SetVector(ShaderIds.VolMarch, new Vector4(steps, lights, vs.Detail ? 1f : 0f, march ? MaxDistance(pv, stormTop) : 0f));
             float stepM = vs.StepLength >= 0.5f ? vs.StepLength : 12f;
             if (flat.Cirrus) stepM *= 1.6f;
@@ -832,7 +832,8 @@ namespace ReAtmo.RenderCore
             MaterialPropertyBlock block = PlanetPasses.block;
             PlanetPasses.FillCommon(pv, cam, s);
             pv.Cities.Bind(block,pv.WorldToBody);
-            float pixelAngle = PlanetPasses.PixelAngle(cam) * scale;
+            // March and reproject on the allocated grid, including truncated fractional divisors.
+            float pixelAngle = PlanetPasses.PixelAngle(cam) * (cam.pixelHeight / (float)height);
             bool glory = CloudGloryLookup.Bind(block, pv, s, pixelAngle);
             int cycle = scale==1 && vs.NativeCycle>0 && pv.ApplyBackground &&
                 CanInterleave(cam,pv,material) ? vs.NativeCycle : 0;
@@ -862,6 +863,7 @@ namespace ReAtmo.RenderCore
                 targets[0] = ShaderIds.VolBuffer0;
                 targets[1] = ShaderIds.VolBuffer1;
             }
+            block.SetVector(ShaderIds.RV_NativeSize, new Vector4(width, height, 1f/width, 1f/height));
             bool interleave = cycle>0 && pv.PersistentCloudBuffer && vs.History.Reused;
             if (interleave)
             {
@@ -875,7 +877,6 @@ namespace ReAtmo.RenderCore
                 if (nx==8) x=2*x+((visit>>4)&1);
                 if (ny==8) y=2*y+((visit>>5)&1);
                 block.SetVector(ShaderIds.RV_Grid,new Vector4((x+0.5f-0.5f*nx)/width,(y+0.5f-0.5f*ny)/height,nx,ny));
-                block.SetVector(ShaderIds.RV_NativeSize,new Vector4(width,height,1f/width,1f/height));
                 cb.GetTemporaryRT(PackedLight,width/nx,height/ny,0,FilterMode.Bilinear,RenderTextureFormat.ARGBHalf,RenderTextureReadWrite.Linear);
                 cb.GetTemporaryRT(PackedDepth,width/nx,height/ny,0,FilterMode.Bilinear,
                     WideMoments(pv) ? RenderTextureFormat.RGFloat : RenderTextureFormat.RGHalf,RenderTextureReadWrite.Linear);

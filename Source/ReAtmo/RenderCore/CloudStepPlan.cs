@@ -88,6 +88,7 @@ namespace ReAtmo.RenderCore
             s.ShadowWork = 1;
             // Seed the usual native buffers with the independent full march.
             // Ordinary lower-resolution histories are left alone.
+            s.Adaptive = Vector4.zero;
             s.FullCapture = true;
             if (s.NativeCycle == 0) s.History = null;
         }

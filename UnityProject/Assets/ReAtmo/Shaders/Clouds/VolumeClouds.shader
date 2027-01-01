@@ -377,7 +377,8 @@ Shader "ReAtmo/Clouds/Volume"
                 if (coarseDepth)
                 {
                     float2 uv = ScreenUV(i);
-                    float2 o = 0.5 * (_RV_Light.z - 1.0) * _CameraDepthTexture_TexelSize.xy;
+                    // Centre the corner taps on source pixels, even at odd viewport sizes.
+                    float2 o = 0.5 * max(0, _RV_NativeSize.zw - abs(_CameraDepthTexture_TexelSize.xy));
                     float d0 = SAMPLE_DEPTH_TEXTURE_LOD(_CameraDepthTexture, float4(uv + float2(-o.x, -o.y), 0.0, 0.0));
                     float d1 = SAMPLE_DEPTH_TEXTURE_LOD(_CameraDepthTexture, float4(uv + float2(o.x, -o.y), 0.0, 0.0));
                     float d2 = SAMPLE_DEPTH_TEXTURE_LOD(_CameraDepthTexture, float4(uv + float2(-o.x, o.y), 0.0, 0.0));
@@ -535,11 +536,12 @@ Shader "ReAtmo/Clouds/Volume"
                 float prevDensity = 0.0;
                 float clippedEndA = startA + lenA;
                 // Independent pixel phases break step contours without a regular
-                // dither grid. Rotate the phase only when history can reuse it.
+                // dither grid. Keep the same integration lattice on every frame,
+                // including camera cuts, lightning and history allocation changes.
                 float3 hash = frac(float3(i.positionCS.xyx) * 0.1031);
                 hash += dot(hash, hash.yzx + 33.33);
-                float phaseOffset = frac((hash.x + hash.y) * hash.z + _RV_Temporal.z);
-                float jitterAmount = _RV_Temporal.x > 0.5 ? 0.68 : lerp(0.38,0.19,orbit);
+                float phaseOffset = frac((hash.x + hash.y) * hash.z);
+                float jitterAmount = lerp(0.38,0.19,orbit);
                 // Sample a coherent set of intervals along each near ray.
                 // Independent offsets at each step leave gaps and overlaps
                 // exactly where a lit crown first becomes opaque.
@@ -548,7 +550,9 @@ Shader "ReAtmo/Clouds/Volume"
                 // Refine it even on a level or ascending view ray.
                 float nearWall = saturate((rt-_RV_Shell.y)/max(_RV_Storm.y,0.001))*(1-orbit);
                 nearTop = max(nearTop,nearWall);
-                jitterAmount=lerp(jitterAmount,1.0,nearTop);
+                // A coarse pixel must not take its only sample at the far edge of a thin deck.
+                float edgeJitter = 1.0 - 0.42*smoothstep(1.0,2.0,_RV_Light.z);
+                jitterAmount=lerp(jitterAmount,edgeJitter,nearTop);
 
                 float rayleighMax = max(max(_RA_Rayleigh.r, _RA_Rayleigh.g), max(_RA_Rayleigh.b, 1e-9));
                 float3 skyTint = lerp(float3(1.0, 1.0, 1.0), _RA_Rayleigh.rgb / rayleighMax, 0.6) * step(1e-8, rayleighMax);
@@ -639,9 +643,8 @@ Shader "ReAtmo/Clouds/Volume"
                 reachKm = lerp(reachKm,max(0,sharedReach-startA),lockWeight);
                 float offset = 0.94+0.26*startA;
                 float ratio = exp2(log2(1+reachKm/offset)/max(1,stepBudget-2))-1;
-                jitterAmount *= 1-0.58*geometric*(1-saturate(_RV_Temporal.x))*(1-nearWall);
-                // Limit phase noise on long steps when no history can average it.
-                jitterAmount *= 1-0.39*nearWall*(1-saturate(_RV_Temporal.x));
+                jitterAmount *= 1-0.58*geometric*(1-nearWall);
+                jitterAmount *= 1-0.39*nearWall;
                 bool second = false;
                 float fineStep = 0;
                 int substeps = 0;
@@ -1075,11 +1078,14 @@ Shader "ReAtmo/Clouds/Volume"
                             prev.y = -prev.y;
                         #endif
                         prev = prev * 0.5 + 0.5;
+                        // Suppress round-off drift in a stationary view without pinning real motion.
+                        if (all(abs(prev-i.uv)*_RV_NativeSize.xy < 0.005)) prev=i.uv;
                         float2 m = tex2Dlod(_RV_LastMoments,float4(prev,0,0)).rg;
                         float expected = length(rel + _RV_CameraDelta);
                         float error = abs(m.x / max(m.y, 1e-4) - expected);
                         float4 old = tex2Dlod(_RV_LastLight,float4(prev,0,0));
-                        float trust = (1.0 - smoothstep(0.018,0.095,error / max(expected,0.6))) *
+                        float trust = smoothstep(0.0001,0.01,min(m.y,distWeight)) *
+                            (1.0 - smoothstep(0.018,0.095,error / max(expected,0.6))) *
                                       (1.0 - smoothstep(0.03,0.24,abs(old.a-through)));
                         // A single mean depth is less representative when
                         // multiple billows move across one another in parallax.
@@ -1114,7 +1120,11 @@ Shader "ReAtmo/Clouds/Volume"
                         o.light.rgb+=distWeight*shielding*LightningRadiance(pulse,sky,dot(n,sunL));
                     }
                 }
-                o.distance = float4(distSum, distWeight, 0.0, through);
+                // Keep the current ray's centroid but weight it by the resolved opacity.
+                // Interpolating yesterday's alpha with today's unfiltered moments can
+                // otherwise move the entire footprint across a foreground depth.
+                float opacity = saturate(1.0-o.light.a);
+                o.distance = float4(distSum*(opacity/distWeight),opacity,0.0,o.light.a);
                 return o;
             }
             ENDCG

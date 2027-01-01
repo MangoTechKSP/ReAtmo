@@ -263,7 +263,7 @@ float TerrainLight(float3 rel, float altitude)
 
 float _RV_Weight;
 float4 _RV_Enable;      // x cloud buffers valid, y ground shadow enabled, z shaft strength, w near hair detail
-float4 _RV_Temporal;    // x history reused, y blend, z phase rotation
+float4 _RV_Temporal;    // x history reused, y blend
 float4 _RV_CloudBufferSize; // xy inverse dimensions, z render divisor
 sampler3D _RV_ShapeTex;
 sampler3D _RV_DetailTex;
@@ -1353,9 +1353,11 @@ float4 SampleCloudBuffers(float2 uv, PlanetRay ray, out float distance)
     // (vessel, ridge or displaced mesh) still rejects the filtered sample.
     if (reduced && ray.hitGround && surfaceT >= ray.groundT && ray.groundT > 0.002)
         distance = min(distance,max(0,ray.groundT-0.002));
-    // A bilinear depth can straddle a hillside on an oblique view. Keep
-    // only neighbours genuinely in front of this pixel's opaque surface.
-    UNITY_BRANCH if (reduced && moments.y>1e-4 && distance>=surfaceT && ray.geometry)
+    // A mixed footprint must not switch from all taps to a subset when
+    // its mean depth crosses a ridge. Resolve each tap against the same
+    // full-resolution surface, on both sides of that crossing.
+    UNITY_BRANCH if (reduced && moments.y>1e-4 && ray.geometry &&
+        (!ray.hitGround || surfaceT<ray.groundT))
     {
         float2 texel=_RV_CloudBufferSize.xy;
         float2 f=frac(uv/texel-0.5);
@@ -1364,19 +1366,18 @@ float4 SampleCloudBuffers(float2 uv, PlanetRay ray, out float distance)
         UNITY_UNROLL for(int j=0;j<4;j++)
         {
             float2 corner=float2(j&1,j>>1);
-            float2 sampleUV=uv+(corner-f)*texel;
+            float2 sampleUV=clamp(uv+(corner-f)*texel,0.5*texel,1-0.5*texel);
             float2 m=tex2Dlod(_RV_Buffer1,float4(sampleUV,0,0)).rg;
             if(m.y<=1e-4 || m.x>=surfaceT*m.y) continue;
             float2 weights=lerp(1-f,f,corner);
-            float w=weights.x*weights.y;
+            // Fade only on the visible side. Never pull cloud through a solid.
+            float contact = min(0.04,0.0015*surfaceT)*m.y;
+            float w=weights.x*weights.y*saturate((surfaceT*m.y-m.x)/max(contact,1e-9));
             front+=w*m;
             result+=w*(tex2Dlod(_RV_Buffer0,float4(sampleUV,0,0))-float4(0,0,0,1));
         }
-        if(front.y>1e-4)
-        {
-            distance=front.x/front.y;
-            return lerp(float4(0,0,0,1),result,_RV_Weight);
-        }
+        distance=front.y>1e-4 ? front.x/front.y : 1e20;
+        return front.y>1e-4 ? lerp(float4(0,0,0,1),result,_RV_Weight) : float4(0,0,0,1);
     }
     if (moments.y <= 1e-4 || distance >= surfaceT)
     {

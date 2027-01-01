@@ -640,6 +640,7 @@ internal static class CloudAltitudeTest
         DistrictLights();
         var flight = new VolumeSettings { Downscale=4, Steps=36, StepLength=32, LightSteps=1, GroundShadow=true };
         var air = new PassSettings { WorkFraction=0.5f, Steps=12, Exposure=9 };
+        flight.Adaptive = new UnityEngine.Vector4(0.2f, 0.45f, 0.25f, 0.91f);
         var still = flight;
         var photo = air;
         CloudStepPlan.CaptureClouds(ref still);
@@ -652,6 +653,9 @@ internal static class CloudAltitudeTest
         still.Steps=850;
         CloudStepPlan.CaptureClouds(ref still);
         if (still.Steps!=850) throw new Exception("Capture reduced custom sampling");
+        if (still.Adaptive != UnityEngine.Vector4.zero || flight.Adaptive.x!=0.2f)
+            throw new Exception("Capture changed flight sampling or kept reduced adaptive settings");
+        Console.WriteLine("PASS capture and flight sampling isolation");
         Console.WriteLine("PASS screenshot overrides are local to a single frame");
         SettingsWeatherTest.Run();
         WeatherContinuity();

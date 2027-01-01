@@ -81,7 +81,7 @@ namespace ReAtmo.RenderCore
         public bool Begin(PlanetView pv, Camera cam, VolumeCloudLayer current, int w, int h, MaterialPropertyBlock block)
             => Begin(pv, cam, current, w, h, block, CloudHistoryOptics.None);
 
-        internal bool Begin(PlanetView pv, Camera cam, VolumeCloudLayer current, int w, int h, MaterialPropertyBlock block, CloudHistoryOptics optics, bool stablePhase=false, int cycle=0, bool fullCapture=false)
+        internal bool Begin(PlanetView pv, Camera cam, VolumeCloudLayer current, int w, int h, MaterialPropertyBlock block, CloudHistoryOptics optics, bool lowBudget=false, int cycle=0, bool fullCapture=false)
         {
             bool wide = VolumeCloudPass.WideMoments(pv);
             var format = wide ? RenderTextureFormat.RGFloat : RenderTextureFormat.RGHalf;
@@ -142,14 +142,13 @@ namespace ReAtmo.RenderCore
                 block.SetTexture(ShaderIds.RV_LastLight,Light);
                 block.SetTexture(ShaderIds.RV_LastMoments,Moments);
             }
-            // Sparse rays can miss a thin edge when the sequence advances.
-            // Keep spatial dithering and depth-tested reprojection, but hold the
-            // ray phase fixed on the cheaper paths. Still reject a changing lens.
-            float weight=stablePhase ? 0.78f : 0.66f;
+            // History filters radiance, never the location of the next density sample.
+            // A ray that misses a thin cloud is discarded before it can reuse history.
+            float weight=lowBudget ? 0.78f : 0.66f;
             // Native interleave resolves history once, after the packed march.
             block.SetVector(ShaderIds.RV_Temporal, new Vector4(Reused && cycle==0 ? 1 : 0,
                 Reused ? Mathf.Lerp(weight, 0.15f, Mathf.InverseLerp(0.004f, 0.085f, lensChange)) : 0,
-                Reused && !stablePhase ? Mathf.Repeat((index & 63) * 0.61803399f, 1f) : 0f, 0));
+                0, 0));
             previous=2-previous;
             var view=cam.worldToCameraMatrix;
             view.m03=view.m13=view.m23=0;
