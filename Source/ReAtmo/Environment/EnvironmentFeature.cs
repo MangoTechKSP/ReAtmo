@@ -295,7 +295,7 @@ namespace ReAtmo
             double trailTime = (sampleTrails || wings) ? Planetarium.GetUniversalTime() : 0;
             Vector3? trailWind = null;
             // Advance the existing sample cadence even when the active ports leave no trail.
-            bool exhaust = sampleTrails && flightTrails.NeedsSample(craft, trailTime)
+            bool exhaust = sampleTrails && flightTrails.NeedsSample(craft, trailTime, engines)
                 && engines.HasTrailSource(smoke, DrawContrails);
             bool sampleWings = wings && wingClouds.NeedsSample(craft, trailTime);
             if (exhaust || sampleWings)

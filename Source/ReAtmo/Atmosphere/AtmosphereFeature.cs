@@ -303,6 +303,11 @@ namespace ReAtmo.Atmosphere
                         (pv.BowShock.w > 0 || (pv.BlastRefraction && pv.RefractionGain > 0.025f));
                     PlanetPasses.DrawAtmosphere(cb, material, pv, rc.Camera, current, trailMaterial, ref run,
                         blastMaterial, refract ? plasmaMaterial : null);
+                    if ((rc.Kind == CameraKind.Local || rc.Kind == CameraKind.LocalFar) && pv.HasAtmosphere &&
+                        !pv.BelowWater && pv.FlightTrails != null && pv.FlightTrails.BoosterPorts != 0 &&
+                        trailMaterial != null && trailMaterial.shader.isSupported)
+                        rc.Hook.CoverBoosterSmoke(FeatureRegistry.Get<EnvironmentFeature>()?.ActiveEngines,
+                            pv.FlightTrails.BoosterPorts);
                     PlanetPasses.DrawTornado(cb, tornadoMaterial, pv, rc.Camera, current);
                     if ((rc.Kind == CameraKind.Local || rc.Kind == CameraKind.LocalFar) && pv.PlasmaCenter.w > 0 && plasmaMaterial != null && plasmaMaterial.shader.isSupported)
                     {

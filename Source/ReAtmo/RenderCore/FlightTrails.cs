@@ -34,7 +34,10 @@ namespace ReAtmo.RenderCore
         public int Count { get; private set; }
         public Vector3 WingNormal;
 
-        public void Clear() => Count = 0;
+        // EngineWind snapshot indices for this view only. Mark a solid
+        // port only after its replacement smoke was actually submitted.
+        public ulong BoosterPorts;
+        public void Clear() { Count = 0; BoosterPorts = 0; }
 
         public void Add(Vector3 a, Vector3 b, float ra, float rb, float extinction, bool ice, float age, float seed)
             => Insert(a, b, ra, rb, extinction, ice ? 1 : 0, age, seed);

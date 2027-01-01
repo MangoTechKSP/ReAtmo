@@ -40,7 +40,7 @@ In IVA and internal views, the flight cameras draw the scene outside the windows
 - **Parallax Continued** is recommended. Choose terrain and texture packs that match your planetary system.
 - ReAtmo scans loaded plugins once on each game launch. Check **Overview** for detected mods, affected controls and automatic handoffs. Restart after changing plugins. The scan leaves your saved settings intact.
 
-| Mod or combination | What happens in 1.5.23 |
+| Mod or combination | What happens in 1.5.24 |
 | --- | --- |
 | ReCivil | Atmosphere > ReCivil dappled sunlight enhances light through near tree crowns. Requires ReCivil vegetation, real-time directional screen-space shadows and R8 support. Reuses the existing shadow mask at up to 1280 × 720 (853 × 480 below 70% GPU budget). Other trees keep native shadows. If ReCivil changes its nearest-tree data layout, the enhancement switches off. |
 | ReVehicles | Aircraft builds that submit [cloud lights](docs/aircraft-cloud-lights.md) can illuminate nearby volumetric clouds with landing lights, taxi beams and strobes. In Explore cabin, sunlight follows the actual window openings and moving shades. Under Atmosphere, switch off ReVehicles cabin light shafts to keep just the surface lighting. Both options default to on. This integration requires an RGFloat render target and the ReVehicles walkthrough camera. |
@@ -51,6 +51,7 @@ In IVA and internal views, the flight cameras draw the scene outside the windows
 | **FAR / FAR Continued** | FAR controls vessel aerodynamics. ReAtmo skips its flight loads and wind forces on the craft. Visual wind, wakes and weather remain available. |
 | **Firefly**, **Emberwake** | ReAtmo yields its entry effects to either installed renderer. FireflyAPI alone leaves plasma enabled. |
 | ShineFix, Realistic Volumetric Aurorae | ReAtmo yields vessel material reflections or auroras respectively. External auroras also suppress ReAtmo hull arcs. |
+| Stock engine FX, SmokeScreen / RealPlume | While **Volumetric booster smoke** draws a solid motor's wake, the flight camera omits recognized duplicate smoke particles from that part. Flames, slag and parts with uncovered firing ports keep their own effects. |
 | Raymarched Plume Trails, Volumetric Smoke | Either plugin takes over booster smoke. Plume flares are independent. |
 | **Contrails**, **WingtipVortex** | Contrails takes over jet contrails. WingtipVortex takes over wingtip trails. Vapour over the wings stays available with either plugin. |
 | **TiltEm** | ReAtmo reads the Sun's direction in the planet's rotating frame. TiltEm's tilt is already included and needs no second adjustment. |

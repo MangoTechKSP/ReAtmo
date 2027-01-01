@@ -104,7 +104,7 @@ namespace ReAtmo
                 if (stream != null && (stream.Ice ? !ice : !smoke)) stream.Count = stream.Head = 0;
         }
 
-        public bool NeedsSample(Vessel vessel, double time)
+        public bool NeedsSample(Vessel vessel, double time, EngineWind engines)
         {
             if (vessel != owner || vessel.mainBody != body || time < lastUpdate || time - lastUpdate > 420)
             {
@@ -112,7 +112,19 @@ namespace ReAtmo
                 owner = vessel;
                 body = vessel.mainBody;
             }
-            if (time - lastUpdate < 0.11) return false;
+            if (time - lastUpdate < 0.11)
+            {
+                // A stop and restart can both fall between two history samples.
+                // Break the live span on the first missing physics tick.
+                foreach (var stream in streams)
+                {
+                    if (stream == null || stream.Ice || stream.Count == 0 || stream.LastFed != lastUpdate) continue;
+                    if (engines.Owner != vessel || vessel.atmDensity < 0.005f ||
+                        engines.TrailPort(stream.Port, stream.Id, 1) < 0)
+                        stream.LastFed = double.NegativeInfinity;
+                }
+                return false;
+            }
             previousUpdate = lastUpdate;
             lastUpdate = time;
             return true;
@@ -171,10 +183,10 @@ namespace ReAtmo
                 // knots. A shutdown or a warm pocket breaks the next segment.
                 bool continuous = stream.LastFed == previousUpdate && time - previousUpdate <= 0.60;
                 stream.LastFed = time;
+                stream.Port = j;
                 bool provisional = false;
                 if (ice)
                 {
-                    stream.Port = j;
                     stream.Tip = plume;
                     // Capture a turn or throttle change before the ordinary
                     // cruise interval elapses. The ring buffer stays bounded.
@@ -188,10 +200,9 @@ namespace ReAtmo
                     if (!provisional) stream.Course = course;
                 }
                 else if (continuous && stream.Count > 0 &&
-                    time - stream.Last < Mathf.Lerp(0.30f, 0.12f, speed / 260f)) continue;
+                    time - stream.Last + 1e-6 < Mathf.Lerp(0.30f, 0.12f, speed / 260f)) continue;
                 Vector3 axis = (Vector3)(inverse * (Vector3d)jet.Axis);
-                float tail = ice ? plume.Gap : Mathf.Clamp(jet.Reach * 0.19f, 2.5f, 14);
-                tail = LimitGap(jet, tail);
+                float tail = TrailGap(jet, ice, plume);
                 Vector3d point = origin + inverse * (Vector3d)jet.Origin + (Vector3d)(axis * tail);
                 float radius = ice ? plume.Radius : jet.Width * 1.25f + 0.3f;
                 Vector3 exit;
@@ -218,8 +229,11 @@ namespace ReAtmo
             }
         }
 
-        private static float LimitGap(ExhaustJet jet, float gap) =>
-            Mathf.Min(gap, Mathf.Max(0.5f, jet.Impact - jet.Width));
+        private static float TrailGap(ExhaustJet jet, bool ice, JetContrail plume)
+        {
+            float gap = ice ? plume.Gap : Mathf.Clamp(jet.Reach * 0.19f, 2.5f, 14);
+            return Mathf.Min(gap, Mathf.Max(0.5f, jet.Impact - jet.Width));
+        }
 
         // The ideal-gas mixture and first entrainment step are adapted from
         // deltaaero's PuffPhysics. Early expansion is integrated at emission,
@@ -261,7 +275,7 @@ namespace ReAtmo
             {
                 if (stream == null || stream.Count == 0 || (stream.Ice ? !ice : !smoke)) continue;
                 stream.Trim(view.Time);
-                if (stream.Count >= 2 || (stream.Count == 1 && stream.Ice && stream.LastFed == lastUpdate)) active++;
+                if (stream.Count >= 2 || (stream.Count == 1 && stream.LastFed == lastUpdate)) active++;
             }
             if (active == 0) return;
             int allowance = Mathf.Clamp((TrailSegments.Capacity - TrailSegments.VentReserve -
@@ -279,26 +293,43 @@ namespace ReAtmo
                 // A new span follows the live nozzle between stored knots.
                 // An inactive engine loses only this span, leaving its old
                 // trail in the moving atmosphere. Never join a reused port.
-                int port = stream.Port;
-                if (stream.Ice && stream.LastFed == lastUpdate && view.Time - lastUpdate <= 0.35 &&
-                    engines.Owner == owner && port < engines.Count && engines.PortIds[port] == stream.Id &&
-                    engines.IsOwnerPort(port) && engines.Plumes[port].Transform != null)
+                int port = -1;
+                int before = view.FlightTrails.Count;
+                bool liveSmoke = false;
+                if (stream.LastFed == lastUpdate && view.Time >= lastUpdate && view.Time - lastUpdate <= 0.35 &&
+                    engines.Owner == owner && (stream.Ice || owner.atmDensity >= 0.005f))
+                    port = engines.TrailPort(stream.Port, stream.Id, stream.Ice ? (byte)2 : (byte)1);
+                if (port >= 0)
                 {
                     Knot knot = stream.At(0);
                     float age = (float)(view.Time-knot.Time);
                     Transform nozzle = engines.Plumes[port].Transform;
-                    float gap = LimitGap(engines.Jets[port], stream.Tip.Gap);
+                    float gap = TrailGap(engines.Jets[port], stream.Ice, stream.Tip);
                     Vector3 tip = ((Vector3)((Vector3d)nozzle.position-camera) + nozzle.forward*gap)*0.001f;
-                    if (age >= 0 && age < 3.6f && tip.sqrMagnitude < 10000)
+                    float range = stream.Ice ? 100 : 28;
+                    if (age >= 0 && age < (stream.Ice ? 3.6f : 0.60f) && tip.sqrMagnitude < range*range)
                     {
-                        b = Position(knot,age,true,cameraBody,rotation,out rb);
+                        b = Position(knot,age,stream.Ice,cameraBody,rotation,out rb);
                         cachedSlot = 0;
                         float lengthSq = (tip-b).sqrMagnitude;
-                        if (lengthSq > rb*rb*0.16f && lengthSq < 9)
+                        // Bound the bridge on both time and distance. At 1 km/s
+                        // the normal 120 ms sampling interval spans 120 metres.
+                        if (lengthSq < 9)
                         {
-                            view.FlightTrails.Add(tip,b,stream.Tip.Radius*0.001f,rb,
-                                stream.Tip.Opacity,true,0,(stream.Id & 1023)*0.123f);
-                            segments++;
+                            liveSmoke = !stream.Ice;
+                            if (lengthSq > rb*rb*0.16f)
+                            {
+                                // The stored radius includes entrainment. Match it at
+                                // birth so sampling a new knot cannot pulse the width.
+                                float radius = stream.Ice ? stream.Tip.Radius : knot.Radius;
+                                float opacity = stream.Ice ? stream.Tip.Opacity : knot.Opacity;
+                                view.FlightTrails.Add(tip,b,radius*0.001f,rb,opacity,stream.Ice,0,
+                                    (stream.Id & 1023)*0.123f);
+                                segments++;
+                            }
+                            // Reserve the same slot on sampling frames. Otherwise
+                            // the far end changes stride whenever the tip shrinks.
+                            else if (liveSmoke) segments++;
                         }
                     }
                 }
@@ -336,6 +367,8 @@ namespace ReAtmo
                     view.FlightTrails.Add(a,b,ra,rb,thickness,stream.Ice,age,(stream.Id & 1023) * 0.123f);
                     segments++;
                 }
+                if (liveSmoke && view.FlightTrails.Count > before)
+                    view.FlightTrails.BoosterPorts |= 1UL << port;
             }
         }
 

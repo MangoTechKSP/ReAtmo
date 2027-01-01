@@ -53,6 +53,20 @@ namespace ReAtmo
 
         public bool IsOwnerPort(int index) => sources[index] != null && sources[index].vessel == Owner;
 
+        internal Part Source(int index) => sources[index];
+
+        // The compact list can move when a different motor cuts off.
+        // Never attach an old trail to the new occupant of its slot.
+        internal int TrailPort(int hint, int id, byte fuel)
+        {
+            bool Matches(int i) => PortIds[i] == id && Fuels[i] == fuel &&
+                IsOwnerPort(i) && Plumes[i].Transform != null;
+            if ((uint)hint < (uint)Count && Matches(hint)) return hint;
+            for (int i = 0; i < Count; i++)
+                if (Matches(i)) return i;
+            return -1;
+        }
+
         // Use the firing module, not the whole part. A dual-mode engine
         // can switch from an air-breathing jet to a closed-cycle rocket.
         internal static bool AirBreathing(EngineType type, bool hasIntake) =>

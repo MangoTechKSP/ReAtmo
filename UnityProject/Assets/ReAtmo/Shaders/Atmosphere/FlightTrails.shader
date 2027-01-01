@@ -139,7 +139,7 @@ Shader "ReAtmo/Environment/FlightTrails"
 
                 int steps = _RT_Params.w > 0.75 ? 6 : 4;
                 float dt = (end - start) / steps;
-                float tau = 0;
+                float tau = 0, lightingTau = 0;
                 float occluded = 0;
                 UNITY_LOOP for (int j = 0; j < steps; j++)
                 {
@@ -153,6 +153,7 @@ Shader "ReAtmo/Environment/FlightTrails"
                     float3 offset = (p - a.xyz - axis * axialFraction) * invWidth;
                     float beyond = abs(axialFraction-u) * sqrt(axisSq) * invWidth;
                     float shape;
+                    float spanWeight = 1;
                     if (sheet)
                     {
                         // Flatten the cloud above the wing. Vary the curl in
@@ -182,12 +183,28 @@ Shader "ReAtmo/Environment/FlightTrails"
                     {
                         float bend = sin(dot(p,float3(21.8,36.3,26.8)) + style.w + 0.28 * _RT_Time);
                         float curl = sin(dot(offset,float3(3.1,2.7,5.6)) + bend);
-                        shape = dot(offset,offset) + 3.1*beyond*beyond + 0.26*curl;
+                        shape = dot(offset,offset) + 0.26*curl;
+                        if (style.y < 0.5)
+                        {
+                            // Adjacent solid smoke spans share one cross section.
+                            // Complementary ramps avoid drawing two full round
+                            // caps. Their difference also fades sub-radius spans.
+                            float2 ends = float2(axialFraction,axialFraction-1)*sqrt(axisSq)*invWidth;
+                            float2 ramp = smoothstep(-0.75,0.75,ends);
+                            spanWeight = ramp.x-ramp.y;
+                        }
+                        else shape += 3.1*beyond*beyond;
                     }
                     float density = exp(-2.1 * max(0,shape)) * (1 - smoothstep(1.1,2.4,shape));
                     float raw = density * style.x * dt * invWidth * (style.y > 0.5 ? saturate(core*invWidth) : 1);
+                    // Use the full cross section for self-shading. Splitting
+                    // extinction across a joint must not lighten its centre.
+                    lightingTau += raw;
+                    raw *= spanWeight;
                     tau += raw;
-                    occluded += raw * smoothstep(cloudT - width,cloudT + width,distance);
+                    // With no cloud the 1e10 sentinel rounds both edges to
+                    // the same float. Centre first so the interval stays finite.
+                    occluded += raw * smoothstep(-1.0,1.0,(distance-cloudT)*invWidth);
                 }
                 float coverage = 1 - exp(-tau);
                 if (coverage < 0.001) discard;
@@ -197,7 +214,7 @@ Shader "ReAtmo/Environment/FlightTrails"
                 float3 planetPosition = _RA_CamPos.xyz + mul((float3x3)_RA_AtmosphereFrame,ray * (0.5 * (start + end)));
                 float daylight = smoothstep(-0.06,0.12,dot(normalize(planetPosition),_RA_SunDir.xyz));
                 float forward = 0.75 + 0.4 * saturate(facing) * saturate(facing);
-                float budget = 0.49 + 0.51 * exp(-0.31 * tau);
+                float budget = 0.49 + 0.51 * exp(-0.31 * lightingTau);
                 float3 sun = _RA_Sun.rgb * (forward * daylight * budget);
                 float3 air = float3(0.08,0.12,0.19) * daylight + _RA_Reflected.rgb * 0.3;
                 float3 tint = lerp(float3(0.78,0.73,0.68),float3(0.94,0.97,1.0),saturate(style.y));
@@ -205,6 +222,14 @@ Shader "ReAtmo/Environment/FlightTrails"
                 float3 lit = (sun * 0.9 + air) * tint + hot * float3(1.0,0.36,0.12);
                 if (_RA_Flags.z > 0) lit = sqrt(max(0,lit));
                 float alpha = coverage * visible;
+                // If a cloud lies in front of a joint, split the attenuated
+                // cross section in optical depth. Applying cloud transmission
+                // separately to two alpha values leaves a bright seam.
+                UNITY_BRANCH if (lightingTau > tau && visible < 0.9999)
+                {
+                    float through = lerp(1.0, exp(-lightingTau), visible);
+                    alpha = 1.0 - pow(max(through,1e-7), tau / max(lightingTau,1e-5));
+                }
                 return float4(lit * alpha,alpha);
             }
             ENDCG

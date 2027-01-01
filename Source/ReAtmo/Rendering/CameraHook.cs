@@ -107,17 +107,29 @@ namespace ReAtmo.Rendering
             }
         }
 
-        void RestoreOcean()
+        BoosterSmokeMask boosterSmoke;
+
+        internal void CoverBoosterSmoke(EngineWind engines, ulong ports)
         {
+            if (boosterSmoke == null) boosterSmoke = new BoosterSmokeMask();
+            boosterSmoke.Apply(engines, ports);
+        }
+
+        void RestoreCameraOverrides(bool release = false)
+        {
+            boosterSmoke?.Restore(release);
             if(hiddenWater!=0 && Cam!=null) Cam.cullingMask |= hiddenWater;
             hiddenWater=0;
             if(restoreFog && stockFog!=null) stockFog.enabled=true;
             restoreFog=false;
         }
-        private void OnPostRender() { RestoreOcean(); }
+        // A cancelled render can omit OnPostRender and disable the camera
+        // without disabling this component. Release any leftover mask.
+        private void LateUpdate() { boosterSmoke?.Restore(); }
+        private void OnPostRender() { RestoreCameraOverrides(); }
         private void OnDisable()
         {
-            RestoreOcean();
+            RestoreCameraOverrides(true);
             ReleaseScaledDepth();
             // A disabled hook can still have buffers attached to a live camera.
             foreach (CommandBuffer cb in buffers.Values) cb.Clear();
@@ -135,7 +147,7 @@ namespace ReAtmo.Rendering
 
         private void OnPreCull()
         {
-            RestoreOcean();
+            RestoreCameraOverrides();
             if (Cam == null) return;
 
             foreach (CommandBuffer cb in buffers.Values) cb.Clear();
@@ -159,7 +171,7 @@ namespace ReAtmo.Rendering
             catch (System.Exception e)
             {
                 // This runs every frame; one report is enough, then the hook stays quiet until the next scene.
-                RestoreOcean();
+                RestoreCameraOverrides();
                 failed = true;
                 foreach (CommandBuffer cb in buffers.Values) cb.Clear();
                 Log.Exception("camera hook on '" + Cam.name + "' failed and is off until the next scene", e);
@@ -168,7 +180,7 @@ namespace ReAtmo.Rendering
 
         internal void AbortFrame()
         {
-            RestoreOcean();
+            RestoreCameraOverrides();
             foreach (var buffer in buffers.Values) buffer.Clear();
             context?.ResetCameraState();
         }
@@ -177,7 +189,7 @@ namespace ReAtmo.Rendering
 
         private void OnDestroy()
         {
-            RestoreOcean();
+            RestoreCameraOverrides(true);
             if (Cam != null)
             {
                 foreach (KeyValuePair<InjectionPoint, CommandBuffer> kv in buffers)
