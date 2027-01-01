@@ -375,3 +375,6 @@ print('PASS aircraft cloud light intervals, beam falloff, foreground cutoffs and
 
 from cloud_forms import check_cloud_forms
 check_cloud_forms(root, run)
+
+from booster_trails import check_booster
+check_booster(root, run)

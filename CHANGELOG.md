@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.5.24
+
+- Keep solid booster smoke connected to the moving nozzle between samples at high speed. Break the live segment on shutdown or staging and let the old trail drift away.
+- Blend adjoining smoke segments without double-bright caps, including behind clouds. Keep clear-sky depth comparisons finite.
+- Hide recognized duplicate stock and SmokeScreen smoke particles only while the local camera draws replacement smoke. Restore them after the camera pass. Leave flame, slag, mixed-engine parts and external trail providers alone.
+
 ## 1.5.23
 
 - Shape cirrocumulus into short, bending rows of broken cloudlets with wispy edges. Give elevated altocumulus separate, broader ripples that fade with distance. Preserve the six depth samples through nearby ice.

@@ -1,0 +1,21 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net472</TargetFramework>
+    <DebugType>none</DebugType>
+    <PlatformTarget>x64</PlatformTarget>
+    <AppendTargetFrameworkToOutputPath>false</AppendTargetFrameworkToOutputPath>
+    <OutputPath>..\..\build\out\BoosterTrailTest\</OutputPath>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../../Source/ReAtmo/Environment/EngineWind.cs" Link="EngineWind.cs" />
+    <Compile Include="../../Source/ReAtmo/Environment/JetContrail.cs" Link="JetContrail.cs" />
+    <Compile Include="../../Source/ReAtmo/Environment/FlightTrailHistory.cs" Link="FlightTrailHistory.cs" />
+    <Compile Include="../../Source/ReAtmo/Rendering/BoosterSmokeMask.cs" Link="BoosterSmokeMask.cs" />
+    <ProjectReference Include="..\..\Source\ReAtmo\ReAtmo.csproj" />
+    <Reference Include="$(KspManaged)\Assembly-CSharp.dll" />
+    <Reference Include="$(KspManaged)\Assembly-CSharp-firstpass.dll" />
+    <Reference Include="$(KspManaged)\UnityEngine.dll" />
+    <Reference Include="$(KspManaged)\UnityEngine.CoreModule.dll" />
+  </ItemGroup>
+</Project>
