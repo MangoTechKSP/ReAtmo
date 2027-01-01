@@ -460,6 +460,7 @@ Shader "ReAtmo/Clouds/Flat"
                     float3 parcel = pos/radius - shear*((h-0.5)/frequency);
                     float2 local = IceWeather(parcel,pixel,chart,wind,true);
                     float a = saturate(local.x - (1-_RC_Shell.z));
+                    UNITY_BRANCH if (a<=0) continue;
                     float veil = min(a,0.014 + 0.018*chart.y);
                     float3 uv = (parcel*frequency+_RC_Noise.w)*1.43 + 0.071*_RC_Shape.z;
                     float pitch = pixel*frequency*1.24;

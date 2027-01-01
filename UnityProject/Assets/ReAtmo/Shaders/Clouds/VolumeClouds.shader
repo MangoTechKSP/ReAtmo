@@ -251,11 +251,13 @@ Shader "ReAtmo/Clouds/Volume"
             float3 chart=mul((float3x3)_RV_UpperFrame, n);
             UNITY_BRANCH if(_RV_Upper.w<0)
             {
-                float2 st=GlobeAngles(chart)+float2(0.5+_RV_Upper.y,0.5);
                 float span=max(footprint,b*0.009);
+                float bank = CirrusLayout(chart,span/_RV_Upper.x);
+                UNITY_BRANCH if (bank<=0) return 1.0;
+                bank *= 1-CycloneAreaAt(chart);
+                float2 st=GlobeAngles(chart)+float2(0.5+_RV_Upper.y,0.5);
                 float lod=log2(max(1.4,span*(-_RV_Upper.w)/(6.283185*_RV_Upper.x)));
                 float ice=tex2Dlod(_RV_UpperCoverage,float4(st,0,lod)).g;
-                float bank = CirrusLayout(chart,span/_RV_Upper.x)*(1-CycloneAreaAt(chart));
                 float tau=bank*_RV_Upper.z*(0.029+0.31*ice*ice);
                 return exp(-tau/max(0.32,dot(n,_RA_SunDir.xyz)));
             }
@@ -612,7 +614,7 @@ Shader "ReAtmo/Clouds/Volume"
                 // between two adjacent rays. Give the first kilometre its own
                 // spacing, independent of that stretch and of the span bonus.
                 // These are part of the normal budget, not extra iterations.
-                int localSteps = min(24, (int)steps / 3);
+                int localSteps = min(24, (int)(steps * (1.0/3.0)));
                 float localWeight = 1.0 - smoothstep(0.0, 1.5, startA);
                 // A 12 m near stride would grow past 27 km at one Earth radius.
                 // Keep several vertical samples even on a nadir ray through a

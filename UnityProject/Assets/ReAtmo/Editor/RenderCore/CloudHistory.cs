@@ -36,13 +36,22 @@ namespace ReAtmo.RenderCore
         double shaftTime;
         int shaftAge;
         float shaftWork;
+        int shaftFrame;
+
+        internal static bool ReuseSolar(int age, double elapsed, float shiftSquared, Vector3 before, Vector3 now)
+        {
+            // SolarAxes switches basis at the pole. A tiny sun movement there
+            // can rotate the entire texture, even with a stationary observer.
+            return age<3 && System.Math.Abs(elapsed)<0.08 && shiftSquared<0.0001f &&
+                (before-now).sqrMagnitude<1e-8f && (Mathf.Abs(before.y)<0.95f)==(Mathf.Abs(now.y)<0.95f);
+        }
 
         // Solar projection is independent of camera orientation. Reuse for at
         // most four draws, with tighter bounds than a quarter of a shadow texel.
         internal RenderTexture SolarMap(int size, RenderTextureFormat format, float work, out bool refresh)
         {
             refresh=true;
-            if (shaft==null || shaft.width!=size || !shaft.IsCreated())
+            if (shaft==null || shaft.width!=size || shaft.format!=format || !shaft.IsCreated())
             {
                 CloudNoise.DestroyTexture(shaft);
                 shaft=new RenderTexture(size,size,0,format,RenderTextureReadWrite.Linear) {
@@ -50,14 +59,14 @@ namespace ReAtmo.RenderCore
                     wrapMode=TextureWrapMode.Clamp,hideFlags=HideFlags.HideAndDontSave };
                 if (!shaft.Create()) { CloudNoise.DestroyTexture(shaft); shaft=null; return null; }
             }
-            else if (Reused && shaftAge<3 && System.Math.Abs(time-shaftTime)<0.08 &&
-                (shaftEye-cameraPos).sqrMagnitude<0.0001f && (shaftSun-sun).sqrMagnitude<1e-8f && work==shaftWork)
+            else if (Reused && work==shaftWork && lastFrame==shaftFrame+shaftAge+1 &&
+                ReuseSolar(shaftAge,time-shaftTime,(shaftEye-cameraPos).sqrMagnitude,shaftSun,sun))
             {
                 shaftAge++;
                 refresh=false;
                 return shaft;
             }
-            shaftAge=0; shaftEye=cameraPos; shaftSun=sun; shaftTime=time; shaftWork=work;
+            shaftFrame=lastFrame; shaftAge=0; shaftEye=cameraPos; shaftSun=sun; shaftTime=time; shaftWork=work;
             return shaft;
         }
 

@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.5.23
+
+- Shape cirrocumulus into short, bending rows of broken cloudlets with wispy edges. Give elevated altocumulus separate, broader ripples that fade with distance. Preserve the six depth samples through nearby ice.
+- Skip detail reads outside the liquid cloud profile, inside saturated rain and at distances where the filtered mean takes over. Avoid sampling the ice shadow atlas and searching for cyclones where there is no high bank.
+- Reuse the cloud shaft map for up to three more frames with compatible reduced-resolution history. Refresh on camera cuts, significant travel, changes in sunlight or weather, and full-quality captures. No resolution or detail defaults have changed.
+
 ## 1.5.22
 
 - Fix flicker and intermittent holes in thin clouds when cloud resolution scaling is active. Keep the sampling pattern stable across frames and history resets. Temporal anti-aliasing still blends compatible samples.
