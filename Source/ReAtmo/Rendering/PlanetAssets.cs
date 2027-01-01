@@ -238,7 +238,7 @@ namespace ReAtmo.Rendering
                         cfg.Profile == "Stock" && (body == "Kerbin" && layer.Name == "KerbinClouds" ||
                             body == "Laythe" && layer.Name == "LaytheClouds") ||
                         cfg.Profile == "SolarSystem" && body == "Earth" && layer.Name == "TradeWinds";
-                    if (native && layer.Coverage?.IsValid != true && ice == null)
+                    if (native && !volume.Flat.Cirrus && layer.Coverage?.IsValid != true && ice == null)
                     {
                         Texture2D atlas = FlatLayerBuilder.Atlas(body);
                         if (atlas != null)

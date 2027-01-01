@@ -108,6 +108,7 @@ namespace ReAtmo.Clouds
         private IntSetting steps;
         private FloatSetting stepLength;
         private IntSetting lightSteps;
+        private IntSetting peripheralQuality, focusAngle, obscuredQuality, interiorQuality;
         private BoolSetting detail;
         private BoolSetting nearDetail;
         private BoolSetting groundShadow, shafts;
@@ -131,6 +132,10 @@ namespace ReAtmo.Clouds
             steps = settings.Int("steps", 64, 16, 8192, 32, 48, 64, 96);
             stepLength = settings.Float("stepLength", 12f, 0.5f, 800f, 32f, 20f, 12f, 8f);
             lightSteps = settings.Int("lightSteps", 6, 1, 8, 2, 4, 6, 8);
+            peripheralQuality = settings.Int("peripheralQuality", 80, 40, 100, 60, 70, 80, 100);
+            focusAngle = settings.Int("focusAngle", 24, 10, 80, 18, 20, 24, 30);
+            obscuredQuality = settings.Int("obscuredQuality", 55, 40, 100, 40, 50, 55, 100);
+            interiorQuality = settings.Int("interiorQuality", 75, 40, 100, 55, 65, 75, 100);
             // Preserve advanced values in existing saves and direct entry.
             downscale.SliderMax = 4;
             steps.SliderMax = 160;
@@ -242,6 +247,8 @@ namespace ReAtmo.Clouds
                 Steps = steps.Value,
                 StepLength = stepLength.Value,
                 LightSteps = lightSteps.Value,
+                Adaptive = new Vector4((100-peripheralQuality.Value)*0.01f, (100-obscuredQuality.Value)*0.01f,
+                    (100-interiorQuality.Value)*0.01f, Mathf.Cos(focusAngle.Value*Mathf.Deg2Rad)),
                 Detail = detail.Value,
                 NearDetail = nearDetail.Value,
                 GroundShadow = groundShadow.Value,

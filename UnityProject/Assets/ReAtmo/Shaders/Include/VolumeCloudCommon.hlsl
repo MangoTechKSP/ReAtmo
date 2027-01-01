@@ -395,6 +395,70 @@ float IceDensity(float3 p, float h, float2 weather, float column, float bend, fl
     return iceDensity * (1.0 + hair * 0.62 * sheet);
 }
 
+// Native flight profiles. The same envelope is sampled on camera and
+// solar rays. Use the parcel field at cloud base so the inversion does
+// not move with sample height, jitter, or the observer's heading.
+struct LiquidProfile
+{
+    float sheet, cells, rain, middle, growth, storm;
+    float floorH, extent;
+};
+
+LiquidProfile LiquidColumn(float2 weather, float wet, float4 group, float crown)
+{
+    LiquidProfile c;
+    float development = weather.y;
+    c.sheet = 1-smoothstep(0.105,0.29,development);
+    c.cells = (1-c.sheet)*(1-smoothstep(0.34,0.51,development));
+    c.rain = smoothstep(0.69,0.93,weather.x)*(1-smoothstep(0.16,0.37,development));
+    c.growth = smoothstep(0.34,0.88,development);
+    c.storm = smoothstep(0.72,0.94,development)*smoothstep(0.57,0.90,weather.x);
+    float inversion = group.g + 0.42*(group.b-group.r);
+    c.middle = smoothstep(0.505,0.65,inversion)*(c.sheet+c.cells)*(1-c.rain);
+
+    // Shallow stratus and broken rolls sit below the inversion. Saturated
+    // columns grow downwards and deepen into a continuous nimbostratus deck.
+    float floorH = (0.043+0.054*(1-wet))*(1-0.72*c.rain);
+    c.floorH = lerp(floorH,0.385+0.075*(inversion-0.55),c.middle);
+    float depth = 0.134+0.048*wet+0.152*c.growth+0.04*c.cells-0.054*c.sheet;
+    depth = lerp(depth,0.17+0.085*c.sheet,c.middle);
+    depth = lerp(depth,0.50+0.12*wet,c.rain);
+    c.extent = lerp(depth,0.83+0.35*crown,c.storm);
+    return c;
+}
+
+float StratifiedMass(LiquidProfile c, float z, float cover, float saddle,
+                     float4 group, float4 head, float3 root, float span, float mass)
+{
+    // Stratus and altostratus retain shallow folds without deep clear
+    // slots. Connected rain sheets obscure the sun even between thermals.
+    float sheet = max(c.sheet,c.rain);
+    float smoothDeck = (cover-0.445)*0.64 + 0.24*saddle + 0.15*c.rain;
+    smoothDeck -= 0.46*max(0,z-0.54)*max(0,z-0.54);
+    mass = lerp(mass,smoothDeck,sheet);
+    // Stratocumulus has broad rolls. A raised, more finely divided deck
+    // breaks into the rows of smaller shaded patches of altocumulus.
+    UNITY_BRANCH if (c.cells>0)
+    {
+        float pitch = lerp(9.6,41.2,c.middle);
+        float phase = dot(root,float3(0.33,0.87,-0.36))*pitch;
+        float folds = cos(phase + 3.6*group.r + 1.9*head.b);
+        float rows = (0.054+0.046*c.middle)*folds*(1-smoothstep(0.35,1.9,span*pitch));
+        // Keep a common, gently undulating base under low rolls.
+        // Elevated bands separate into smaller, more distinct cloudlets.
+        float carpet = 0.52*(cover-0.53) + 0.26*saddle - 0.60*max(0,z-0.36)*max(0,z-0.36);
+        mass = lerp(mass,carpet,0.8*c.cells*(1-c.middle));
+        mass += c.cells*(rows+0.034+0.11*(head.g-head.r));
+    }
+    // The glaciated crown spreads beyond the narrower convective shaft.
+    float anvil = smoothstep(0.68,0.89,z)*(1-smoothstep(1.01,1.19,z));
+    float canopy = (cover-0.59)*0.56 + 0.29*saddle + 0.055*(head.r-0.46);
+    float shaft = (cover-0.72)*0.52 + 0.33*(group.a-0.68) + 0.07*(head.a-0.68);
+    shaft -= 0.055*z*z;
+    mass = lerp(mass,max(mass,shaft),c.storm*(1-smoothstep(0.81,1.03,z)));
+    return lerp(mass,max(mass,canopy),c.storm*anvil);
+}
+
 // Native liquid clouds. The weather chart determines where clouds can
 // form. A group of neighbouring thermals shares a condensation level.
 // Keep the horizontal section coherent with height: a quadratic
@@ -404,15 +468,11 @@ float NativeLiquid(float3 p, float r, float h, float2 weather, float footprint,
                    float pixelSpan, float spacing, bool detail)
 {
     float wet = smoothstep(0.18,0.88,weather.x);
-    float growth = smoothstep(0.34,0.88,weather.y);
-    float storm = smoothstep(0.72,0.94,weather.y)*smoothstep(0.57,0.90,weather.x);
-    float sheet = (1-smoothstep(0.08,0.32,weather.y))*wet;
     float depth = _RV_Shell.y-_RV_Shell.x;
-    float floorH = 0.043 + 0.054*(1-wet);
-    float extent = 0.134 + 0.048*wet + 0.152*growth + 0.030*sheet;
-    extent = lerp(extent,0.83+0.35*_RV_Crown,storm);
-    float z = (h-floorH)/extent;
-    UNITY_BRANCH if (z>1.67 || h<0.008) return 0;
+    // Reject empty air before fetching group noise, including above stable
+    // middle decks. Deep towers still have the original crown headroom.
+    UNITY_BRANCH if (h<0.008 || (h>1.05 && weather.y<=0.72) ||
+        (h>0.61 && weather.y>=0.51 && weather.y<=0.72)) return 0;
 
     // Kerbin's layer already moves. Earth's forecast is geographic, so
     // move its updrafts independently of the cyclone and rainfall chart.
@@ -424,6 +484,16 @@ float NativeLiquid(float3 p, float r, float h, float2 weather, float footprint,
     float lod = log2(max(1.0,span*64));
     const float3 axis = float3(0.36,0.48,0.80);
     float4 group = tex3Dlod(_RV_DetailTex,float4(reflect(center.zxy,axis)*0.39,max(0.6,lod-1.25)));
+    // Keep the inversion broad and independent of the view mip.
+    // Use base coordinates, not the height-dependent shear of the head.
+    float4 inversionField = group;
+    UNITY_BRANCH if (weather.y<0.51 && (weather.x<0.93 || weather.y>0.16))
+        inversionField = tex3Dlod(_RV_DetailTex,float4(center.yzx*0.098+0.31,1.4));
+    LiquidProfile profileData = LiquidColumn(weather,wet,inversionField,_RV_Crown);
+    float z = (h-profileData.floorH)/profileData.extent;
+    UNITY_BRANCH if (z>1.67 || z< -0.4) return 0;
+    float sheet = max(profileData.sheet,profileData.rain);
+    float growth = profileData.growth, storm = profileData.storm;
     // Lean the head along a tangent shared by neighbouring updrafts.
     // The condensation level stays in place, even on a sheared tower.
     float convection = growth*(1-sheet);
@@ -439,7 +509,7 @@ float NativeLiquid(float3 p, float r, float h, float2 weather, float footprint,
     float cap = max(0,z-lift);
     float mass = (weather.x-0.54)*0.51 - 0.066;
     mass += saddle * (1-0.55*sheet-0.42*storm) + 0.050*sheet + 0.065*storm;
-    float d = mass - 0.38*cap*cap;
+    float d = StratifiedMass(profileData,z,weather.x,saddle,group,head,root,span,mass-0.38*cap*cap);
     float base = smoothstep(-0.10,0.30,z + 0.27*(head.r-0.46) + 0.11*(group.g-0.46));
     float lid = 1-smoothstep(0.84+0.32*_RV_Crown,1+_RV_Crown,h);
 
@@ -454,7 +524,8 @@ float NativeLiquid(float3 p, float r, float h, float2 weather, float footprint,
         float shoulder = (lobe.a-0.68)*0.41 + (lobe.r-0.46)*0.16;
         float attach = smoothstep(-0.25,0.005,d)*(1-smoothstep(0.30,0.54,d));
         float crown = convection*rise*support;
-        d += shoulder * fine * attach * (0.85+0.32*support+0.32*crown);
+        float continuity = max(sheet,max(storm,profileData.cells*(1-profileData.middle)));
+        d += shoulder * fine * attach * (0.85+0.32*support+0.32*crown)*(1-0.70*continuity);
         float detailSpan = max(pixelSpan,footprint*0.14)*_RV_Noise.y;
         float rim = (1-smoothstep(0.045,0.22,abs(d-0.04)))*(1-smoothstep(0.035,0.14,detailSpan));
         UNITY_BRANCH if (detail && _RV_March.z>0.5 && rim>0)
@@ -472,7 +543,7 @@ float NativeLiquid(float3 p, float r, float h, float2 weather, float footprint,
             float wisp = (threads-0.28)*saturate(_RV_CovSize.z)*(1-smoothstep(0.0,0.10,d));
             float subpixel = 1-smoothstep(0.018,0.075,detailSpan);
             float fringe = (tuft.r-0.46)*0.13 + (tuft.a-0.68)*0.051 + 0.055*wisp*subpixel;
-            d += (rolls + fringe)*rim*attach*fine*_RV_Noise.z*3.6;
+            d += (rolls + fringe)*rim*attach*fine*_RV_Noise.z*3.6*(1-0.56*continuity);
         }
     }
     // Average the thin fringe over a step instead of switching abruptly
@@ -482,7 +553,7 @@ float NativeLiquid(float3 p, float r, float h, float2 weather, float footprint,
     float density = body*(0.36+0.74*body)*base*lid*wet;
     float far = smoothstep(0.027,0.15,span);
     float profile = smoothstep(-0.03,0.27,z)*(1-smoothstep(0.45,1.08,z));
-    float mean = profile*wet*wet*(0.033+0.093*wet+0.14*storm);
+    float mean = profile*wet*wet*(0.033+0.093*wet+0.14*storm+0.17*profileData.rain);
     return lerp(density,mean,far)*(1+0.22*storm);
 }
 

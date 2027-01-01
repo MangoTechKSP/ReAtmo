@@ -35,6 +35,33 @@ Shader "ReAtmo/Clouds/Volume"
         #include "../Include/CityGlow.hlsl"
         #include "../Include/VolumeCloudCommon.hlsl"
 
+        // Reductions are zero for full quality and full-resolution captures.
+        // xyzw: peripheral, obscured, embedded, cosine of the focus half-angle.
+        float4 _RV_Adaptive;
+
+        float PeripheralLoss(float cosView)
+        {
+            // The actual projection follows optical zoom and asymmetric views.
+            // Ease across an angular band instead of cutting a ring in the sky.
+            float start = _RV_Adaptive.w;
+            return _RV_Adaptive.x * smoothstep(0.0,max(0.085,0.76*(1-start)),start-cosView);
+        }
+
+        float ObscuredLoss(float through, float hidden)
+        {
+            return _RV_Adaptive.y * max(hidden,1-smoothstep(0.035,0.30,through));
+        }
+
+        float EmbeddedLoss(float entry, float travelled, float through, float density)
+        {
+            // Only relax a ray that has accumulated real optical depth close
+            // to the eye. Flying through a gap in the shell costs no detail.
+            float local = 1-smoothstep(0.015,0.12,entry);
+            float fog = 1-smoothstep(0.19,0.82,through);
+            return _RV_Adaptive.z*local*fog*smoothstep(0.035,0.20,density)*
+                smoothstep(0.035,0.16,travelled);
+        }
+
         float4 _CameraDepthTexture_TexelSize;
         float4x4 _RV_Previous;
         // Native interleave. xy shifts the packed grid to this frame's
@@ -472,6 +499,10 @@ Shader "ReAtmo/Clouds/Volume"
                 steps = lerp(steps,min(steps,12.0),unresolved);
                 // Only the first three probes are ever used. Interpolate the
                 // growth rate instead of switching the cone when 5 becomes 4.
+                float peripheral = PeripheralLoss(-ViewDirection(ScreenNdc(i)).z);
+                // Keep a floor for thin layers and retain all orbital samples
+                // once the projected footprint has already reduced the budget.
+                steps = lerp(steps,max(min(steps,24.0),steps*(1-peripheral)),1-orbit);
                 float lightGrowth = lerp(lightSteps <= 4 ? 2.63 : 1.96, 2.63, orbit);
 
                 // The phase only depends on the view and sun directions, so evaluate it once per ray.
@@ -657,6 +688,17 @@ Shader "ReAtmo/Clouds/Volume"
                     float growth = (offset+cursor-startA)*ratio;
                     spacing = lerp(spacing,max(growth,nominal*stride),geometric);
                     spacing = max(spacing,geometric*saturate(2-remainingSteps)*pathLeft);
+                    // Treat a second shell crossing independently. Do not let
+                    // an opaque front turn a visible hole into missing sky.
+                    float hidden = (second || bypass>0) ? hiddenFar : 0;
+                    float obscured = ObscuredLoss(through,hidden);
+                    float embedded = EmbeddedLoss(startA,cursor-startA,through,prevDensity);
+                    float loss = max(obscured,embedded);
+                    // Use the actual, longer dt for extinction and moments.
+                    // Keep local lights, wake refinement and the entry edge intact.
+                    bool nearLight = cursor < _RV_LampWindow.y && cursor+spacing*2.5 > _RV_LampWindow.x;
+                    if (!nearLight && (cursor>=wakeEnd || cursor+spacing*2.5<=wakeBegin))
+                        spacing *= rcp(max(0.40,1-loss));
                     bool refining = substeps > 0;
                     if (refining)
                     {
@@ -970,7 +1012,10 @@ Shader "ReAtmo/Clouds/Volume"
 
                     through -= w;
                     // Integrate the small opaque tail with local illumination.
-                    if (through < 0.006) w += through;
+                    // The untraced portion contributes at most 1.6% at the
+                    // strongest setting. Fold it into the last optical sample.
+                    float cutoff = 0.006 + 0.016*obscured;
+                    if (through < cutoff) w += through;
                     float contribution = visibility*w;
                     UNITY_BRANCH if (lo < _RV_LampWindow.y && hi > _RV_LampWindow.x)
                         source += AircraftScatter(ray.dir, lo, hi);
@@ -979,7 +1024,7 @@ Shader "ReAtmo/Clouds/Volume"
                     float moment = contribution / (1+airDepth*airDepth);
                     distSum += t*moment;
                     distWeight += moment;
-                    if (through < 0.006) break;
+                    if (through < cutoff) break;
                 }
 
                 if (distWeight <= 1e-5) discard;
@@ -1078,10 +1123,11 @@ Shader "ReAtmo/Clouds/Volume"
         Pass
         {
             Name "Composite"
+            ZTest LEqual
             Blend One SrcAlpha, Zero One
 
             CGPROGRAM
-            #pragma vertex FullscreenVert
+            #pragma vertex PlanetCompositeVert
             #pragma fragment Frag
 
             float4 Frag(FullscreenVaryings i) : SV_Target

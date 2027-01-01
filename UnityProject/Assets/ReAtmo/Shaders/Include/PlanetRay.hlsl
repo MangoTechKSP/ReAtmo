@@ -18,6 +18,32 @@ float4 _RA_March;   // x step count, y jitter, z pixel angle in radians, w prefe
 
 UNITY_DECLARE_DEPTH_TEXTURE(_CameraDepthTexture);
 
+// Camera-target passes also test the live opaque depth attachment. Some
+// part shaders write depth there without contributing a ShadowCaster to
+// _CameraDepthTexture. A cleared sample must not put the limb on the ship.
+// Use a short guard plane only in the rarefied upper atmosphere and space.
+// At lower altitudes, scaled views and probes retain the full air path.
+float OrbitalDepthGuard(float altitude, float height, float units, float depthMode)
+{
+    if (depthMode != 1 || units <= 0 || units > 0.00101 || height <= 0) return 0;
+    return min(0.5, max(0,altitude)*0.01)*smoothstep(0.58,0.86,altitude/height)/units;
+}
+
+FullscreenVaryings PlanetCompositeVert(uint vertexID : SV_VertexID)
+{
+    FullscreenVaryings o = FullscreenVert(vertexID);
+    float distanceToGuard = OrbitalDepthGuard(length(_RA_CamPos.xyz)-_RA_Radii.x,
+        _RA_Radii.z, _RA_Radii.w, _RA_Flags.x);
+    o.positionCS.z = UNITY_NEAR_CLIP_VALUE;
+    if (distanceToGuard > _ProjectionParams.y)
+    {
+        float eye = min(distanceToGuard,0.95*_ProjectionParams.z);
+        float4 plane = mul(UNITY_MATRIX_P,float4(0,0,-eye,1));
+        o.positionCS.z = clamp(plane.z/max(plane.w,1e-6),-1.0,1.0);
+    }
+    return o;
+}
+
 int _RA_MaskCount;
 float4 _RA_Masks[8];
 bool BehindBody(float3 dir)
