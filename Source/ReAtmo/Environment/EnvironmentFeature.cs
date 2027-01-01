@@ -538,10 +538,10 @@ namespace ReAtmo
                     ? body.TerrainAltitude(body.GetLatitude(camera),body.GetLongitude(camera),true) : 0;
                 float land=body.ocean && ground<=0 ? 0 : 1;
                 groundHeightKm=Mathf.Max(0,(float)ground*0.001f);
-                float temp=(float)body.GetFullTemperature((Vector3d)camera);
+                float temp=(float)BodyRegistry.Temperature(body, (Vector3d)camera);
                 liquidFog = body.ocean && body.atmosphereContainsOxygen
                     ? Mathf.SmoothStep(0,1,Mathf.InverseLerp(253f,273f,temp)) : 0;
-                groundTemperature=(float)body.GetFullTemperature(body.position+(Vector3d)up*(body.Radius+System.Math.Max(0,ground)));
+                groundTemperature=(float)BodyRegistry.Temperature(body, body.position+(Vector3d)up*(body.Radius+System.Math.Max(0,ground)));
                 float wind=air.magnitude;
                 float amount=Mathf.Max(column.x,column.w*0.6f);
                 climate=BoundaryAir.Climate(temp,groundTemperature+2*sun,wind,amount,land,sun,vapour,particles,out float flux);
@@ -833,13 +833,13 @@ namespace ReAtmo
                     {
                         float core = TornadoCells.ProxyCore(column, layer.ThicknessKm);
                         float contrast = stormField.DepthContrast(point, column.w);
-                        if (core <= 0 || contrast <= 0.06f || !(body.GetFullTemperature(ground) >= 275)) continue;
+                        if (core <= 0 || contrast <= 0.06f || !(BodyRegistry.Temperature(body, ground) >= 275)) continue;
                         Vector3 up = ((Vector3)(ground-body.position)).normalized;
                         var low = LocalWind(assets, frame, up, view.Time, (float)terrain+10, 10, false);
                         var high = LocalWind(assets, frame, up, view.Time, (float)terrain+1000, 1000, false);
                         candidate.z *= core * TornadoCells.ProxyGain(contrast, (high-low).magnitude);
                     }
-                    else candidate.z *= TornadoCells.Strength(column, body.GetFullTemperature(ground));
+                    else candidate.z *= TornadoCells.Strength(column, BodyRegistry.Temperature(body, ground));
                     if (candidate.z <= funnel.z) continue;
                     funnel = candidate;
                     landHeight = terrain;
