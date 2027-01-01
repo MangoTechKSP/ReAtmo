@@ -312,6 +312,8 @@ float4 IceSample(float3 uv,float span)
     assert np.isfinite(high_fields).all() and np.abs(high_fields[:,:,0]-high_fields[:,:,1]).mean()>.02
     assert high_fields[:,:,2].std() < high_fields[:,:,1].std()
     print('PASS cirrus, cirrocumulus, cirrostratus and distant ice filtering')
+    from cloud_banks import check_banks
+    check_banks(run, native, brick, fine, ice_brick, flat)
 
     polar = sky[sky.index('        float PolarVisibility'):sky.index('        // Solar shaft-map')]
     code = prefix + """

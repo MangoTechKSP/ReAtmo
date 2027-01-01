@@ -638,6 +638,18 @@ internal static class CloudAltitudeTest
         BodyProfiles();
         CloudLimits();
         DistrictLights();
+        var reuse = typeof(CloudHistory).GetMethod("ReuseSolar",
+            System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static);
+        bool CanReuse(int age, double elapsed, float shift, float oldY, float newY)
+        {
+            return (bool)reuse.Invoke(null, new object[] { age, elapsed, shift*shift,
+                new UnityEngine.Vector3(0,oldY,0), new UnityEngine.Vector3(0,newY,0) });
+        }
+        if (!CanReuse(2,.05,.007f,.4f,.40001f) || CanReuse(3,.06,0,0,0) ||
+            CanReuse(0,-.081,0,0,0) || CanReuse(0,.01,.011f,0,0) || CanReuse(0,.01,0,0,.001f) ||
+            CanReuse(0,.01,0,.94999f,.95001f) || CanReuse(0,.01,0,-.95001f,-.94999f))
+            throw new Exception("Solar shadow history crossed a refresh boundary");
+        Console.WriteLine("PASS solar history age, time, travel, sun direction and projection changes");
         var flight = new VolumeSettings { Downscale=4, Steps=36, StepLength=32, LightSteps=1, GroundShadow=true };
         var air = new PassSettings { WorkFraction=0.5f, Steps=12, Exposure=9 };
         flight.Adaptive = new UnityEngine.Vector4(0.2f, 0.45f, 0.25f, 0.91f);

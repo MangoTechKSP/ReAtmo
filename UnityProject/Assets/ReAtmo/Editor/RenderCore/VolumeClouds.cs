@@ -977,7 +977,7 @@ namespace ReAtmo.RenderCore
                     var fmt = SystemInfo.SupportsRenderTextureFormat(RenderTextureFormat.R8)
                         ? RenderTextureFormat.R8 : RenderTextureFormat.ARGB32;
                     bool refresh=true;
-                    RenderTexture cached=cycle>0 && pv.PersistentCloudBuffer
+                    RenderTexture cached=pv.PersistentCloudBuffer
                         ? vs.History.SolarMap(res,fmt,vs.ShadowWork,out refresh) : null;
                     vs.PersistentShaft=cached!=null;
                     RenderTargetIdentifier map=ShaftMap;

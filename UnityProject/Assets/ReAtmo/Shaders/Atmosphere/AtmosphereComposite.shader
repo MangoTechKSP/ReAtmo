@@ -55,11 +55,13 @@ Shader "ReAtmo/Atmosphere/Composite"
             if (_RE_Ice.z<=0 || !RaySphere(origin,dir,_RE_Ice.x,a,b) || b<=0) return 1;
             float3 normal=(origin+dir*b)/_RE_Ice.x;
             float3 p=mul((float3x3)_RE_IceFrame,normal);
+            float bank=CirrusLayout(p,b*0.009/_RE_Ice.x);
+            UNITY_BRANCH if (bank<=0) return 1;
+            bank*=1-CycloneAreaAt(p);
             float2 uv=float2(frac(atan2(p.z,p.x)*(0.5/RA_PI)+0.5+_RE_Ice.y),
                              asin(clamp(p.y,-1,1))/RA_PI+0.5);
             float lod=log2(max(1.4,b*0.009*_RE_Ice.w/(2*RA_PI*_RE_Ice.x)));
             float ice=_RE_IceMap.SampleLevel(re_linear_clamp_sampler,uv,lod).g;
-            float bank=CirrusLayout(p,b*0.009/_RE_Ice.x)*(1-CycloneAreaAt(p));
             return exp(-bank*_RE_Ice.z*(0.029+0.31*ice*ice)/max(0.32,dot(normal,dir)));
         }
 

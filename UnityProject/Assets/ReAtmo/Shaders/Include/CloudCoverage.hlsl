@@ -271,9 +271,6 @@ float2 IceWeather(float3 p, float footprint, float2 atlas, float3 wind, bool res
     // steer the fibres. Do not turn them with the fine crystal noise.
     float4 mass = IceSample(q*0.066 - 0.047*_RC_Shape.z, pitch*0.066);
     phase += 0.46*mass.x + 0.28*mass.z;
-    float crest = sin(2.4*phase + 1.10*sin(0.58*phase) + 0.46*sin(0.94*phase));
-    float wave = gentle*crest*(1-smoothstep(0.035,0.116,pitch));
-
     float3 parcel = q + 0.54*mass.xyz;
     float4 fold;
     // Wind displaces the edges of the deck. Blend two staggered backtraces
@@ -287,45 +284,61 @@ float2 IceWeather(float3 p, float footprint, float2 atlas, float3 wind, bool res
         fold = lerp(b,a,1-abs(2*t-1));
     }
     else fold = IceSample(parcel.yzx*0.34, pitch*0.45);
+    // Keep uniform ice cheap. A complete veil has no resolved tufts.
+    float sheet = smoothstep(0.43,0.76,ice+0.62*mass.z-0.31*mass.y);
+    float membrane = 0.19+0.119*ice+0.048*mass.x+0.034*fold.z;
+    float unresolved = smoothstep(0.058,0.36,pitch);
+    UNITY_BRANCH if (sheet>=1) return float2(lerp(membrane,mean,unresolved),0.5);
+
     float3 displaced = parcel + 0.20*fold.zxy;
     float4 tufts = IceSample(displaced*1.21, pitch*1.68);
     float3 coreUV = displaced.zxy*2.87 + 0.23*tufts.xyz;
     float4 scales = IceSample(coreUV, pitch*4.1);
     float4 rim = IceSample(displaced.yzx*7.1 + 0.19*scales.xyz, pitch*10);
 
-    // Stable banks break up into scalloped patches. Lift biases the
-    // probability of a cloudlet, never paints a continuous bright stripe.
-    float bank = 0.88*mass.x + 0.63*fold.z + 0.31*tufts.x + 0.38*(ice-0.39);
-    float packet = smoothstep(-0.035,0.235,bank);
-    float growth = 0.78*tufts.w + 0.64*scales.w + 0.36*rim.w + 0.32*fold.x;
-    float billow = smoothstep(-0.16,0.31,growth + 0.078*wave + 0.18*bank);
-    float cotton = packet * (0.045 + 0.95*billow) * (1 + 0.78*rim.x);
-
-    // Across the edge, the same cloud thins into long combed fall streaks.
-    // The phase warp bends over kilometres, fine noise frays the ends.
-    float3 comb = q*0.34 + across*(0.48*phase + 1.35*mass.y + 0.39*fold.x + 0.085*fold.z);
-    float4 feather = IceSample(comb, pitch*5.6);
-    float4 hair = IceSample(2.67*comb.zxy + 0.17*feather.xyz, pitch*16);
-    float filaments = smoothstep(-0.12,0.27,0.71*feather.x+0.63*hair.y+0.54*fold.y+0.29*rim.z);
-    float tail = smoothstep(-0.08,0.24,0.62*mass.z+0.58*fold.y+0.41*tufts.y+0.11*ice);
-    float plume = tail*(0.048 + 0.84*filaments);
-    // High liquid content alone must not select the cloud shape. An
-    // independent slow fold field carries broad translucent cirrostratus
-    // between combed cirrus and the smaller wave trains of cirrocumulus.
-    float family = smoothstep(0.26,0.54,atlas.x + 0.52*mass.y);
-    float sheet = smoothstep(0.43,0.76,ice+0.62*mass.z-0.31*mass.y);
-    float pattern = lerp(plume, cotton, family) + 0.18*min(plume,cotton);
-    float veil = max(0.109, 0.115 + 0.018*ice + 0.050*mass.z + 0.044*fold.z);
-    float membrane = 0.177+0.119*ice+0.048*mass.x+0.034*fold.z+0.027*filaments;
-    float amount = lerp(veil + pattern*(0.29 + 0.83*ice), membrane, sheet);
-    float alpha = lerp(amount,mean,smoothstep(0.058,0.36,pitch));
+    // A train of transverse ripples breaks into short, irregular rows.
+    // Use the shell direction to keep the crests aligned through the
+    // thickness of the deck. Only the slow fields bend whole rows.
+    float family = smoothstep(0.18,0.50,atlas.x + 0.52*mass.y + 0.22*fold.x);
+    float bank = 0.96*mass.x + 0.62*fold.z + 0.19*tufts.x + 0.38*(ice-0.39);
+    float packet = smoothstep(-0.05,0.22,bank);
+    float rows = 0;
+    UNITY_BRANCH if (family*packet>0 && pitch<0.045)
+    {
+        float column = dot(normalize(p)*frequency,axis);
+        float bendAcross = sin(dot(q,float3(3.7,-1.3,2.1))+2.1*mass.z);
+        float warp = 3.8*bendAcross + 9.6*mass.y + 6.3*fold.z + 2.1*tufts.y + 0.86*scales.x;
+        float coherence = smoothstep(-0.19,0.22,fold.y+0.57*mass.x+0.52*tufts.x);
+        float ridge = sin(13.6*column + 2.1*sin(1.7*column + 2.0*mass.z) + warp + _RC_Shape.z);
+        rows = ridge*lerp(0.25,1.02,coherence)*gentle*(1-smoothstep(0.009,0.045,pitch));
+    }
+    float growth = 0.76*tufts.w + 0.68*scales.w + 0.36*rim.w + 0.28*fold.x;
+    float billow = smoothstep(-0.19,0.33,growth + 0.244*rows + 0.18*bank);
+    float cotton = packet * (0.035 + 0.98*billow) * (1 + 0.78*rim.x);
+    // On the fringe, keep fine wind-combed fibres. Omit the two
+    // filament reads where their contribution has fallen to zero.
+    float plume = 0;
+    UNITY_BRANCH if (family<1)
+    {
+        float3 comb = q*0.34 + across*(0.48*phase + 1.35*mass.y + 0.39*fold.x + 0.085*fold.z);
+        float4 feather = IceSample(comb, pitch*5.6);
+        float4 hair = IceSample(2.67*comb.zxy + 0.17*feather.xyz, pitch*16);
+        float filaments = smoothstep(-0.12,0.27,0.71*feather.x+0.63*hair.y+0.54*fold.y+0.29*rim.z);
+        float tail = smoothstep(-0.08,0.24,0.62*mass.z+0.58*fold.y+0.41*tufts.y+0.11*ice);
+        plume = tail*(0.048 + 0.84*filaments);
+    }
+    float pattern = lerp(plume,cotton,family) + 0.40*family*(1-family)*min(plume,cotton);
+    float veil = max(0.10,0.108 + 0.018*ice + 0.046*mass.z + 0.04*fold.z);
+    float amount = lerp(veil + pattern*(0.32 + 0.87*ice), membrane, sheet);
+    float alpha = lerp(amount,mean,unresolved);
+    UNITY_BRANCH if (pitch>=0.058) return float2(saturate(alpha),0.5);
     // Estimate which shoulder faces the light. The second channel shades
     // the tufts without changing their alpha, star mask or yearly motion.
     float3 sun = mul((float3x3)_RC_WorldToLayer, _RA_SunDir.xyz);
     float3 tangent = sun-p*dot(p,sun);
     float blocker = IceSample(coreUV+0.056*tangent.zxy,pitch*4.1).w;
     float facing = saturate(0.5+1.85*(scales.w-blocker)+0.42*tufts.w);
-    return float2(saturate(alpha),lerp(facing,0.5,smoothstep(0.014,0.058,pitch)));
+    return float2(saturate(alpha),lerp(facing,0.5,max(sheet,smoothstep(0.014,0.058,pitch))));
 }
 
 float2 CloudWeather(float3 p, float footprint, bool resolveIce = false)

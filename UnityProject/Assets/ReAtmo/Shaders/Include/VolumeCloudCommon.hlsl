@@ -60,7 +60,10 @@ float2 LayerWeather(float3 dirLayer, float footprint, float filterWidth = 0)
     float sampleWidth = max(footprint, filterWidth);
     float2 amount = 0;
     float blend = 0;
-    UNITY_BRANCH if (_RV_TileActive>0 && footprint<0.0011)
+    // Outside the local page the radial fade already gives zero weight.
+    // Reject before rotating into page space and evaluating both angles.
+    float radial = length(dirLayer-_RV_PageEye.xyz)*_RV_PageEye.w;
+    UNITY_BRANCH if (_RV_TileActive>0 && footprint<0.0011 && (_RV_Page.z<=0 || radial<1))
     {
         float3 q=mul((float3x3)_RV_TileFrame,dirLayer);
         float2 tc;
@@ -76,7 +79,6 @@ float2 LayerWeather(float3 dirLayer, float footprint, float filterWidth = 0)
         {
             // Move the detail envelope with the observer, not the discrete
             // page origin. Recentring now replaces only an invisible margin.
-            float radial = length(dirLayer-_RV_PageEye.xyz)*_RV_PageEye.w;
             float page = _RV_Page.z>0 ? (1-smoothstep(0.64,1.0,radial)) *
                 (1-smoothstep(0.46,0.495,edge)) : 1-smoothstep(0.31,0.49,edge);
             blend = page*_RV_TileActive*(1-smoothstep(0.00055,0.0011,footprint));
@@ -440,10 +442,20 @@ float StratifiedMass(LiquidProfile c, float z, float cover, float saddle,
     // breaks into the rows of smaller shaded patches of altocumulus.
     UNITY_BRANCH if (c.cells>0)
     {
-        float pitch = lerp(9.6,41.2,c.middle);
-        float phase = dot(root,float3(0.33,0.87,-0.36))*pitch;
-        float folds = cos(phase + 3.6*group.r + 1.9*head.b);
-        float rows = (0.054+0.046*c.middle)*folds*(1-smoothstep(0.35,1.9,span*pitch));
+        // Cross-fade two fixed wavelengths. Changing the frequency with
+        // inversion strength would slide distant rows through the bank.
+        float along = dot(root,float3(0.33,0.87,-0.36));
+        float bend = 3.6*group.r + 1.9*head.b;
+        float rolls = cos(9.6*along + bend)*(1-smoothstep(0.35,1.9,span*9.6));
+        float rows = 0.054*rolls;
+        UNITY_BRANCH if (c.middle>0)
+        {
+            float phase = 168*along + 2.2*bend + 2.8*head.g;
+            float ripples = cos(phase + 1.6*sin(27*along + 3.2*group.b));
+            float cluster = smoothstep(-0.28,0.24,group.a-0.68+head.g-head.r);
+            float wave = ripples*(1-smoothstep(0.60,2.6,span*168));
+            rows = lerp(rows,0.019*rolls + (0.045+0.073*cluster)*wave,c.middle);
+        }
         // Keep a common, gently undulating base under low rolls.
         // Elevated bands separate into smaller, more distinct cloudlets.
         float carpet = 0.52*(cover-0.53) + 0.26*saddle - 0.60*max(0,z-0.36)*max(0,z-0.36);
@@ -451,6 +463,7 @@ float StratifiedMass(LiquidProfile c, float z, float cover, float saddle,
         mass += c.cells*(rows+0.034+0.11*(head.g-head.r));
     }
     // The glaciated crown spreads beyond the narrower convective shaft.
+    UNITY_BRANCH if (c.storm<=0) return mass;
     float anvil = smoothstep(0.68,0.89,z)*(1-smoothstep(1.01,1.19,z));
     float canopy = (cover-0.59)*0.56 + 0.29*saddle + 0.055*(head.r-0.46);
     float shaft = (cover-0.72)*0.52 + 0.33*(group.a-0.68) + 0.07*(head.a-0.68);
@@ -483,17 +496,38 @@ float NativeLiquid(float3 p, float r, float h, float2 weather, float footprint,
     float span = max(pixelSpan,footprint*0.46)*_RV_Noise.x;
     float lod = log2(max(1.0,span*64));
     const float3 axis = float3(0.36,0.48,0.80);
-    float4 group = tex3Dlod(_RV_DetailTex,float4(reflect(center.zxy,axis)*0.39,max(0.6,lod-1.25)));
-    // Keep the inversion broad and independent of the view mip.
+    // Only the inversion lookup can affect the vertical bounds. In the
+    // other regimes the middle weight is zero regardless of group noise.
     // Use base coordinates, not the height-dependent shear of the head.
-    float4 inversionField = group;
+    float4 inversionField = 0;
     UNITY_BRANCH if (weather.y<0.51 && (weather.x<0.93 || weather.y>0.16))
         inversionField = tex3Dlod(_RV_DetailTex,float4(center.yzx*0.098+0.31,1.4));
     LiquidProfile profileData = LiquidColumn(weather,wet,inversionField,_RV_Crown);
     float z = (h-profileData.floorH)/profileData.extent;
-    UNITY_BRANCH if (z>1.67 || z< -0.4) return 0;
+    // Even the largest base perturbation is (0.27+0.11)*0.54.
+    UNITY_BRANCH if (z>1.67 || z< -0.306) return 0;
+    float far = smoothstep(0.027,0.15,span);
+    float profile = smoothstep(-0.03,0.27,z)*(1-smoothstep(0.45,1.08,z));
+    float mean = profile*wet*wet*(0.033+0.093*wet+0.14*profileData.storm+0.17*profileData.rain);
+    UNITY_BRANCH if (span>=0.15) return mean*(1+0.22*profileData.storm);
+
+    float4 group = tex3Dlod(_RV_DetailTex,float4(reflect(center.zxy,axis)*0.39,max(0.6,lod-1.25)));
     float sheet = max(profileData.sheet,profileData.rain);
     float growth = profileData.growth, storm = profileData.storm;
+    // In a continuous rain sheet, bound the unobserved head and lobe
+    // by their darkest possible values. Keep the base and cap detailed.
+    UNITY_BRANCH if (profileData.sheet>=1 && profileData.rain>=1 && z>=0.476)
+    {
+        float capHeight = max(0,z-0.54);
+        float lower = (weather.x-0.445)*0.64 + 0.24*((group.a-0.68)*0.57-0.68*0.46)
+                    + 0.15 - 0.46*capHeight*capHeight;
+        // Max shoulder reduction is 0.3524 * 1.17 * 0.30.
+        if (lower>=0.386)
+        {
+            float topFade = 1-smoothstep(0.84+0.32*_RV_Crown,1+_RV_Crown,h);
+            return lerp(1.10*topFade*wet,mean,far);
+        }
+    }
     // Lean the head along a tangent shared by neighbouring updrafts.
     // The condensation level stays in place, even on a sheared tower.
     float convection = growth*(1-sheet);
@@ -501,6 +535,8 @@ float NativeLiquid(float3 p, float r, float h, float2 weather, float footprint,
     float3 shear = cross(up,group.gbr-0.46);
     center += (group.rgb-0.46)*0.074 + shear*(0.095*convection*rise);
     float4 head = tex3Dlod(_RV_DetailTex,float4(reflect(center.yzx,axis)*0.84+0.37,lod));
+    float base = smoothstep(-0.10,0.30,z + 0.27*(head.r-0.46) + 0.11*(group.g-0.46));
+    UNITY_BRANCH if (base<=0) return mean*far*(1+0.22*storm);
     float saddle = (group.a-0.68)*0.57 + (head.a-0.68)*0.46;
     float support = smoothstep(-0.21,0.11,saddle);
     // Recess the saddles between vigorous heads above their common base.
@@ -510,21 +546,25 @@ float NativeLiquid(float3 p, float r, float h, float2 weather, float footprint,
     float mass = (weather.x-0.54)*0.51 - 0.066;
     mass += saddle * (1-0.55*sheet-0.42*storm) + 0.050*sheet + 0.065*storm;
     float d = StratifiedMass(profileData,z,weather.x,saddle,group,head,root,span,mass-0.38*cap*cap);
-    float base = smoothstep(-0.10,0.30,z + 0.27*(head.r-0.46) + 0.11*(group.g-0.46));
     float lid = 1-smoothstep(0.84+0.32*_RV_Crown,1+_RV_Crown,h);
 
     // Only attached lobes can roughen the profile. The broad outline
     // and the sunlight probes share this field at all view distances.
     float fine = 1-smoothstep(0.013,0.091,span);
-    UNITY_BRANCH if (fine>0 && d> -0.25 && d<0.54)
+    float attach = smoothstep(-0.25,0.005,d)*(1-smoothstep(0.30,0.54,d));
+    float crown = convection*rise*support;
+    float continuity = max(sheet,max(storm,profileData.cells*(1-profileData.middle)));
+    // The normalized noise texture bounds shoulder below by -0.3524.
+    // Above 0.26 the fringe is zero and the body is fully saturated even
+    // with maximum blur. Skip only lobes that cannot affect either term.
+    float influence = fine*attach*(0.85+0.32*support+0.32*crown)*(1-0.70*continuity);
+    float full = detail && _RV_March.z>0.5 ? 0.261 : 0.217;
+    UNITY_BRANCH if (influence>0 && d<full+0.353*influence)
     {
         float3 q = center + up*((r-_RV_Shell.x)*_RV_Noise.x);
         float3 uv = reflect(q.xzy,float3(0.80,-0.60,0))*2.18 + 1.7;
         float4 lobe = tex3Dlod(_RV_DetailTex,float4(uv,max(0.55,lod+0.6)));
         float shoulder = (lobe.a-0.68)*0.41 + (lobe.r-0.46)*0.16;
-        float attach = smoothstep(-0.25,0.005,d)*(1-smoothstep(0.30,0.54,d));
-        float crown = convection*rise*support;
-        float continuity = max(sheet,max(storm,profileData.cells*(1-profileData.middle)));
         d += shoulder * fine * attach * (0.85+0.32*support+0.32*crown)*(1-0.70*continuity);
         float detailSpan = max(pixelSpan,footprint*0.14)*_RV_Noise.y;
         float rim = (1-smoothstep(0.045,0.22,abs(d-0.04)))*(1-smoothstep(0.035,0.14,detailSpan));
@@ -551,9 +591,6 @@ float NativeLiquid(float3 p, float r, float h, float2 weather, float footprint,
     float blur = min(0.09,span*0.47+spacing/depth*0.12);
     float body = smoothstep(-0.036-blur,0.126+blur,d);
     float density = body*(0.36+0.74*body)*base*lid*wet;
-    float far = smoothstep(0.027,0.15,span);
-    float profile = smoothstep(-0.03,0.27,z)*(1-smoothstep(0.45,1.08,z));
-    float mean = profile*wet*wet*(0.033+0.093*wet+0.14*storm+0.17*profileData.rain);
     return lerp(density,mean,far)*(1+0.22*storm);
 }
 
@@ -1317,6 +1354,9 @@ float VolumeGroundShadow(PlanetRay ray, out float beam)
         float sample = weight*Density(p, radiusHere, footprint, float2(shape, 0.0), false, 0.0);
         depth += sample;
         filled += sample > 0.02 ? 1.0 : 0.0;
+        // All contributions are nonnegative. Even the minimum fill factor
+        // now transmits less than 0.0001 of the incoming beam.
+        if (depth * (_RV_Shell.w * span * invTaps * 0.62) >= 9.22) break;
     }
     float tau = depth * _RV_Shell.w * span * invTaps;
     // Both lighting terms cross the cached shadow boundary together.
