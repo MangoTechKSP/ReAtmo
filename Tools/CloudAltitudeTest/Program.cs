@@ -22,6 +22,40 @@ internal static class CloudAltitudeTest
 
     static int failures;
 
+    static void CloudFamilies()
+    {
+        string[] names = { "Cirrus", "Cirrostratus", "Cirrocumulus", "Altocumulus", "Altostratus",
+            "Stratocumulus", "Stratus", "Nimbostratus", "Cumulus", "Cumulonimbus" };
+        for (int i = 0; i < names.Length; ++i)
+        {
+            var node = new ConfigNode("CLOUD_LAYER");
+            node.AddNode("PROCEDURAL");
+            node.AddValue("form", names[i]);
+            var cfg = new CloudLayerConfig { Name = names[i], Node = node, Volumetric = true };
+            var v = VolumeLayerBuilder.Build(cfg, "Earth@Test", 6371000, 140000);
+            if (v == null || !v.Flat.WeatherTypes || v.Flat.Cirrus != (i < 3) || v.Regime.w != 1 ||
+                !v.Regime.Equals(CloudForms.Regime(names[i].ToLowerInvariant())))
+                throw new Exception("Incorrect cloud form " + names[i]);
+        }
+        if (CloudForms.Regime("auto").w != 0 || CloudForms.Regime("unknown").w != 0)
+            throw new Exception("Automatic cloud forms changed");
+        Console.WriteLine("PASS ten tropospheric genera and automatic fallback");
+
+        var north = CloudForms.PolarLayers("Earth", 6371, 140, 172.0 / 365.2422);
+        var south = CloudForms.PolarLayers("Earth", 6371, 140, 172.0 / 365.2422 + 0.5);
+        var kerbin = CloudForms.PolarLayers("Kerbin", 600, 70, 0);
+        var laythe = CloudForms.PolarLayers("Laythe", 500, 50, 0);
+        if (north.x != 6394 || north.y != 6454 || north.z < 0.999 || south.z > -0.999 ||
+            !(kerbin.x > 620 && kerbin.y > 660 && kerbin.y < 670) ||
+            !(laythe.x > 510 && laythe.x < laythe.y && laythe.y < 550) ||
+            !CloudForms.PolarLayers("Earth", 6371, 140, -0.25).Equals(CloudForms.PolarLayers("Earth", 6371, 140, 0.75)))
+            throw new Exception("Polar cloud season or shell height");
+        foreach (string body in new[] { "Duna", "Eve", "Mars", "Venus", "Jupiter", "Titan", "Jool", "Neptune" })
+            if (CloudForms.PolarLayers(body, 5000, 90, 0).x != 0)
+                throw new Exception("Unexpected terrestrial ice on " + body);
+        Console.WriteLine("PASS nacreous and noctilucent shells, seasons, year wrap and body isolation");
+    }
+
     static void CycloneCalendar()
     {
         int peaks = 0, north = 0, south = 0;
@@ -599,6 +633,7 @@ internal static class CloudAltitudeTest
     {
         FlightViewTest.Run();
         CheckCloudLightBinding();
+        CloudFamilies();
         FlightVolume();
         BodyProfiles();
         CloudLimits();

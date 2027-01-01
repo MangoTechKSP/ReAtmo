@@ -10,7 +10,7 @@ from pathlib import Path
 import numpy as np
 
 
-def run(source, count):
+def run(source, count, texture=None):
     """Compile a compute probe, execute it on the CPU and read back float4s."""
     ptr, uint, status = ct.c_void_p, ct.c_uint, ct.c_int
     ref = ct.byref
@@ -52,6 +52,22 @@ def run(source, count):
         shader, view = handle(), handle()
         check(method(device, 18, status, ptr, ct.c_size_t, ptr, ptr)(
             blob_data(blob), method(blob, 4, ct.c_size_t)(), None, ref(shader)))
+        if texture is not None:
+            # One linear, wrapping 3D texture, as used by the cloud noise bake.
+            brick = np.ascontiguousarray(texture, dtype=np.float32)
+            side = brick.shape[0]
+            assert brick.shape == (side, side, side, 4)
+            resource, srv, sampler = handle(), handle(), handle()
+            desc = (uint * 9)(side, side, side, 1, 2, 1, 8, 0, 0)
+            class Data(ct.Structure):
+                _fields_ = [('pixels', ptr), ('pitch', uint), ('slice', uint)]
+            data = Data(brick.ctypes.data, side*16, side*side*16)
+            check(method(device, 6, status, ptr, ptr, ptr)(desc, ref(data), ref(resource)))
+            check(method(device, 7, status, ptr, ptr, ptr)(resource, None, ref(srv)))
+            state = (uint * 13)(0x15, 1, 1, 1, 0, 1, 1, 0, 0, 0, 0, 0, 0)
+            check(method(device, 23, status, ptr, ptr)(state, ref(sampler)))
+            method(context, 67, None, uint, uint, ptr)(0, 1, ref(srv))
+            method(context, 70, None, uint, uint, ptr)(0, 1, ref(sampler))
         output = buffer(0, 128, 0, 64, 16)
         staging = buffer(3, 0, 131072, 0, 0)
         check(method(device, 8, status, ptr, ptr, ptr)(output, None, ref(view)))
@@ -356,3 +372,6 @@ for ix, slope in enumerate(np.linspace(-1, 1, 65)):
         expected = np.r_[0, np.cumsum(power)[2499::2500] * 1e-5]
         np.testing.assert_allclose(actual[:9, ix, ch], expected, atol=0.00012, rtol=0.006)
 print('PASS aircraft cloud light intervals, beam falloff, foreground cutoffs and point sources')
+
+from cloud_forms import check_cloud_forms
+check_cloud_forms(root, run)

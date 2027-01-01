@@ -309,10 +309,15 @@ float2 IceWeather(float3 p, float footprint, float2 atlas, float3 wind, bool res
     float filaments = smoothstep(-0.12,0.27,0.71*feather.x+0.63*hair.y+0.54*fold.y+0.29*rim.z);
     float tail = smoothstep(-0.08,0.24,0.62*mass.z+0.58*fold.y+0.41*tufts.y+0.11*ice);
     float plume = tail*(0.048 + 0.84*filaments);
+    // High liquid content alone must not select the cloud shape. An
+    // independent slow fold field carries broad translucent cirrostratus
+    // between combed cirrus and the smaller wave trains of cirrocumulus.
     float family = smoothstep(0.26,0.54,atlas.x + 0.52*mass.y);
+    float sheet = smoothstep(0.43,0.76,ice+0.62*mass.z-0.31*mass.y);
     float pattern = lerp(plume, cotton, family) + 0.18*min(plume,cotton);
     float veil = max(0.109, 0.115 + 0.018*ice + 0.050*mass.z + 0.044*fold.z);
-    float amount = veil + pattern*(0.29 + 0.83*ice);
+    float membrane = 0.177+0.119*ice+0.048*mass.x+0.034*fold.z+0.027*filaments;
+    float amount = lerp(veil + pattern*(0.29 + 0.83*ice), membrane, sheet);
     float alpha = lerp(amount,mean,smoothstep(0.058,0.36,pitch));
     // Estimate which shoulder faces the light. The second channel shades
     // the tufts without changing their alpha, star mask or yearly motion.
@@ -408,6 +413,16 @@ float2 CloudWeather(float3 p, float footprint, bool resolveIce = false)
         cells = lerp(cells,along,weight);
         weather.x = weather.x * _RC_Map.w + cells * 0.31;
         weather.y = saturate(weather.y * 2.25 + cells * 0.36);
+        if (nativeChart && liquid)
+        {
+            // The atlas links moisture to growth. Break that correlation
+            // in stable midlatitude air so a wet front can form a rain
+            // sheet and weaker fronts can form low or elevated layers.
+            // Keep the tropical belt and the subsequent cyclone override.
+            float stable = smoothstep(0.29,0.61,abs(p.y)) *
+                (1-smoothstep(-0.10,0.09,cells));
+            weather.y = lerp(weather.y,0.072,stable);
+        }
     }
     float belt = p.y - 0.06 - 0.13 * _RW_Season.y;
     float moisture = 1 - smoothstep(0.02, 0.22, abs(belt));

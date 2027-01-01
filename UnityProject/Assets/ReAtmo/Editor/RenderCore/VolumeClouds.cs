@@ -143,6 +143,7 @@ namespace ReAtmo.RenderCore
     {
         public bool DisableShafts;
         internal bool LowCost, PersistentShaft, FullCapture;
+        public Vector4 Adaptive;
         // Optional native pixel refresh period. Zero always marches the full grid.
         public int NativeCycle;
         /// <summary>The clouds are rendered at 1 / Downscale of the screen resolution.</summary>
@@ -720,6 +721,7 @@ namespace ReAtmo.RenderCore
             // the same vertical sampling density. Keep grazing rays continuous.
             int steps = flat.Cirrus ? Mathf.Min(vs.Steps, 24) : vs.Steps;
             int lights = flat.Cirrus ? 1 : vs.LightSteps;
+            if (march) block.SetVector(ShaderIds.RV_Adaptive, vs.FullCapture ? Vector4.zero : vs.Adaptive);
             block.SetVector(ShaderIds.VolMarch, new Vector4(steps, lights, vs.Detail ? 1f : 0f, march ? MaxDistance(pv, stormTop) : 0f));
             float stepM = vs.StepLength >= 0.5f ? vs.StepLength : 12f;
             if (flat.Cirrus) stepM *= 1.6f;
@@ -1046,12 +1048,29 @@ namespace ReAtmo.RenderCore
             bool climate = pv.CloudBuffer && pv.HasAtmosphere && pv.Volumes.Count > 0 &&
                 pv.Volumes[0].CoverageReady && pv.Volumes[0].Flat.WeatherTypes;
             bool shadow = pv.CloudBuffer && pv.ShadowLayer != null && pv.ShadowLayer.CoverageReady;
+            Vector4 polar = Vector4.zero;
+            // Looking up above the liquid deck can cull the volume pass.
+            // Polar ice still uses the loaded atlas and noise in that view.
+            if (pv.HasAtmosphere && pv.Volumes.Count > 0 && pv.Medium != null && pv.VolumeWeight > 0)
+            {
+                var deck = pv.Volumes[0];
+                if (deck.Flat.NativeAtlas && !deck.Flat.Cirrus && deck.Regime.w == 0 &&
+                    deck.Flat.CoverageMap != null && deck.CoverageReady && CloudNoise.IsValid)
+                {
+                    polar = CloudForms.PolarLayers(pv.Name, pv.RadiusKm, pv.Medium.Height, deck.Flat.YearPhase(pv.Time));
+                    if (!climate)
+                    {
+                        block.SetMatrix(ShaderIds.RV_SkyFrame, PlanetPasses.LayerMatrix(pv, deck.Flat));
+                        block.SetTexture(ShaderIds.VolDetailTex, CloudNoise.Detail);
+                    }
+                }
+            }
             if (climate)
             {
                 var main = pv.Volumes[0];
                 block.SetMatrix(ShaderIds.RV_SkyFrame, PlanetPasses.LayerMatrix(pv, main.Flat));
                 block.SetVector(ShaderIds.RV_SkyIce, new Vector4(main.Flat.SurfaceClimate && !main.Flat.NativeAtlas && !main.Flat.Cirrus &&
-                    main.Regime.w == 0 ? 1 : 0, 1, pv.RadiusKm + 8.8f, pv.RadiusKm + Mathf.Min(83, pv.Medium.Height * 0.86f)));
+                    main.Regime.w == 0 ? 1 : 0, 1, pv.RadiusKm + 8.8f, 0));
                 if (!shadow)
                 {
                     block.SetTexture(ShaderIds.VolShapeTex, CloudNoise.Shape);
@@ -1061,6 +1080,7 @@ namespace ReAtmo.RenderCore
                 }
             }
             else block.SetVector(ShaderIds.RV_SkyIce, Vector4.zero);
+            block.SetVector(ShaderIds.RV_PolarIce, polar);
             block.SetVector(ShaderIds.VolEnable, new Vector4(pv.CloudBuffer ? 1f : 0f, shadow ? 1f : 0f, shadow ? pv.ShaftStrength : 0f, 0f));
             // Orbital snow follows the storm map even above the volume.
             // It used to overwrite the shadow bindings in this case.

@@ -35,7 +35,7 @@ namespace ReAtmo.RenderCore
         }
 
         // Day zero is Jan 1. Positive at northern summer solstice.
-        static float Summer(double phase)
+        internal static float Summer(double phase)
         {
             return (float)Math.Cos(2 * Math.PI * (phase - 172.0 / Days));
         }

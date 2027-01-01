@@ -1,5 +1,17 @@
 # Changelog
 
+## 1.5.21
+
+- Guard nearby opaque geometry against the planet limb in high flight and orbit. Atmosphere, shell clouds, volume compositing and aurora also test the camera's live depth attachment when the sampled depth texture misses a solid surface. Mouse highlights are unchanged.
+- Add separate peripheral, obscured and in-cloud quality controls plus an adjustable full-quality half-angle. The sampling budget follows the camera projection, including ReCam zoom. Set all three percentages to 100 to disable these reductions. Full captures retain the original budget.
+- Allow stable midlatitude Earth fronts to form rain sheets without forcing strong vertical development. Keep the tropical belt and cyclone overrides.
+
+- Give the native Earth, Kerbin and Laythe weather system distinct low sheets, rolls, rain layers, elevated sheets and cells, detached cumulus and deep storm towers. Use the same lower-cloud profiles for viewing and sunlight.
+- Separate the cirrostratus veil from cirrus filaments and cirrocumulus patches. Keep distant ice detail filtered and preserve cyclone suppression of the separate ice layer.
+- Add winter nacreous bands and summer noctilucent ripples at high latitudes. Both respond to twilight, sunlight at the cloud and foreground occlusion.
+- Recognize all ten cloud genus names on custom volumetric layers, including cumulus. Keep authored ice profiles on the ice path.
+- Add offline profile, season, noise and occlusion tests. See the [cloud guide](https://github.com/MangoTechKSP/ReAtmo/blob/1.5.21/docs/cloud-families.md) for viewing conditions and configuration.
+
 ## 1.5.20
 
 - Add the optional ReAtmo.CloudLightApi.SubmitV1 receiver for landing lights, taxi beams and strobes from the active vessel. Aircraft mods must supply their light poses and pulse timing.

@@ -15,6 +15,8 @@ ReAtmo targets KSP 1.12.x and is a ground-up visual system spanning rendering th
 - **Sunrise and sunset** use pressure and atmospheric scale height to lift and flatten the visible stellar disc near the horizon. This approximate optical effect can be switched off.
 - **Auroral discharges** can briefly flash across the hull when a vessel enters an active curtain. They are optional and cause no damage.
 - **Twilight** on Earth, Kerbin and Laythe fades from pale gold near the horizon to blue overhead. The colour adjustment acts on scattered light and its reflection. At orbital altitude the thin warm rim follows the atmospheric light path. Long grazing rays balance green absorption in both scattered and transmitted light to reduce a purple fringe. See NASA shuttle photographs [STS039-610-37](https://eol.jsc.nasa.gov/searchphotos/photo.pl?frame=37&mission=STS039&roll=610) and [STS092-325-35](https://eol.jsc.nasa.gov/searchphotos/photo.pl?frame=35&mission=STS092&roll=325).
+- **Adaptive sampling** follows the active camera projection. The [four volume controls](docs/cloud-families.md#sampling-controls) tune peripheral detail, the central viewing angle, sampling behind occluders and sampling inside dense clouds.
+- **[Cloud families](docs/cloud-families.md)** on Earth, Kerbin and Laythe include the ten main cloud genera. At high latitudes, look toward the twilight sky for pearly nacreous bands in winter or silver-blue noctilucent ripples in summer.
 - **Orbital clouds** use moving spherical detail for both stock and RSS, including the poles and the longitude seam. Growing cells form groups with distinct shoulders. In flight, their tops lean above a shared cloud base and the fine fringe follows larger billows.
 
 - **Atmosphere and lighting**: physically inspired atmospheric scattering, transmittance and multiple-scattering lookup tables; sun halos, aurora, twilight, crepuscular rays, and solar flares.
@@ -38,7 +40,7 @@ In IVA and internal views, the flight cameras draw the scene outside the windows
 - **Parallax Continued** is recommended. Choose terrain and texture packs that match your planetary system.
 - ReAtmo scans loaded plugins once on each game launch. Check **Overview** for detected mods, affected controls and automatic handoffs. Restart after changing plugins. The scan leaves your saved settings intact.
 
-| Mod or combination | What happens in 1.5.20 |
+| Mod or combination | What happens in 1.5.21 |
 | --- | --- |
 | ReCivil | Atmosphere > ReCivil dappled sunlight enhances light through near tree crowns. Requires ReCivil vegetation, real-time directional screen-space shadows and R8 support. Reuses the existing shadow mask at up to 1280 × 720 (853 × 480 below 70% GPU budget). Other trees keep native shadows. If ReCivil changes its nearest-tree data layout, the enhancement switches off. |
 | ReVehicles | Aircraft builds that submit [cloud lights](docs/aircraft-cloud-lights.md) can illuminate nearby volumetric clouds with landing lights, taxi beams and strobes. In Explore cabin, sunlight follows the actual window openings and moving shades. Under Atmosphere, switch off ReVehicles cabin light shafts to keep just the surface lighting. Both options default to on. This integration requires an RGFloat render target and the ReVehicles walkthrough camera. |

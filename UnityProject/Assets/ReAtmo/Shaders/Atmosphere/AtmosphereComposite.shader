@@ -65,7 +65,7 @@ Shader "ReAtmo/Atmosphere/Composite"
 
         // Optically thin ice: one shell intersection per deck. No extra
         // full-screen target, shadow march or history pair on Kerbin.
-        void SkyIce(PlanetRay ray, float sunHeight, inout float3 lum, inout float3 trans, inout float3 moonIce)
+        void SkyIce(PlanetRay ray, inout float3 lum, inout float3 trans, inout float3 moonIce)
         {
             if (_RV_SkyIce.y < 0.5) return;
             float a,b;
@@ -104,18 +104,78 @@ Shader "ReAtmo/Atmosphere/Composite"
                     }
                 }
             }
-            // Mesospheric ice stays sunlit after the lower sky enters shadow.
-            if (sunHeight > -0.045 || sunHeight < -0.36 || ray.originRadius > _RV_SkyIce.w) return;
-            if (!RaySphere(ray.origin,ray.dir,_RV_SkyIce.w,a,b) || b<=0 || b>=ray.surfaceT) return;
-            float3 n = (ray.origin+ray.dir*b)/_RV_SkyIce.w;
-            float3 polar = mul((float3x3)_RV_SkyFrame,n);
-            float dip = sqrt(saturate(1-(_RA_Radii.x/_RV_SkyIce.w)*(_RA_Radii.x/_RV_SkyIce.w)));
-            float lit = smoothstep(-dip,0.04-dip,dot(n,_RA_SunDir.xyz))*smoothstep(0.69,0.93,abs(polar.y));
-            if (lit<=0) return;
-            float wave = tex3Dlod(_RV_DetailTex,float4(polar*float3(3,14,4),1.5)).r;
-            float folds = sin(245*polar.y+52*polar.x+wave*9);
-            lum += _RV_Weight*trans*float3(0.004,0.012,0.021)*lit*smoothstep(0.28,0.79,wave+0.16*folds)
-                * (1-smoothstep(-0.12,-0.045,sunHeight));
+        }
+
+        // Two optically thin polar decks. A winter stratosphere and a
+        // summer mesopause cannot both supply ice in the same hemisphere.
+        // x/y are shell radii, z is signed northern summer, w is annual drift.
+        float4 _RV_PolarIce;
+
+        float PolarVisibility(float latitude, float summer, float sunHeight,
+                              float lightCosine, float dip, bool mesosphere)
+        {
+            float season = summer * sign(latitude) * (mesosphere ? 1 : -1);
+            float cap = smoothstep(0.30,0.77,season) *
+                smoothstep(mesosphere ? 0.72 : 0.79,0.95,abs(latitude));
+            float lit = smoothstep(-dip,0.026-dip,lightCosine);
+            float twilight = mesosphere
+                ? smoothstep(-0.34,-0.245,sunHeight)*(1-smoothstep(-0.12,-0.045,sunHeight))
+                : smoothstep(-0.20,-0.115,sunHeight)*(1-smoothstep(-0.025,0.065,sunHeight));
+            return cap*lit*twilight;
+        }
+
+        float3 PolarPattern(float2 uv, float3 noise, float sunward, float pixel, bool mesosphere)
+        {
+            // Horizontal coordinates on the polar cap do not fold at the
+            // date line. Fade unresolved ripples towards their mean.
+            float warp = noise.x-0.46;
+            float front = dot(uv,float2(0.61,0.79)) + 0.011*warp;
+            float along = dot(uv,float2(-0.79,0.61));
+            float bend = sin(along*39+6*noise.z);
+            float phase = front*515+4.3*bend+3.9*noise.y;
+            float packet = smoothstep(0.32,0.65,noise.x+0.19*(noise.z-0.46));
+            float resolved = 1-smoothstep(0.0012,0.005,pixel);
+            if (mesosphere)
+            {
+                float crest = sin(phase + 2.1*sin(phase*0.37+3.3*noise.z));
+                float fine = sin(phase*2.72+6*noise.x)*(1-smoothstep(0.0004,0.0018,pixel));
+                float ripple = 0.49+resolved*(0.32*crest+0.14*fine);
+                float threads = smoothstep(0.23,0.78,noise.y+0.40*(ripple-0.5));
+                float3 silver = lerp(float3(0.004,0.013,0.027),float3(0.034,0.046,0.054),threads);
+                return silver*packet*(0.19+0.81*ripple)*(0.58+0.42*sunward);
+            }
+            // Localised lenticular filaments with a viewing-angle-dependent
+            // interference tint. The spectral term never grades the sky.
+            float ribbon = abs(sin(front*127+1.63*bend+3.2*warp));
+            float lens = 1-smoothstep(0.16,0.77,ribbon+0.30*(noise.y-0.46));
+            float body = packet*lerp(0.29,lens,1-smoothstep(0.003,0.017,pixel));
+            float path = 15*noise.x + 6.7*noise.y + 8*sunward + 1.6*ribbon;
+            float3 pearl = 0.73+0.27*cos(path+float3(0,2.0944,4.1888));
+            float3 tint = lerp(float3(1,0.76,0.58),pearl,sunward*resolved);
+            return tint*(body*(0.013+0.065*sunward));
+        }
+
+        float3 PolarCloud(PlanetRay ray, float sunHeight, bool mesosphere)
+        {
+            float radius = mesosphere ? _RV_PolarIce.y : _RV_PolarIce.x;
+            float a,b;
+            if (!RaySphere(ray.origin,ray.dir,radius,a,b)) return 0;
+            float t = a>0 ? a : b;
+            if (t<=0 || t>=ray.surfaceT) return 0;
+            float3 n = (ray.origin+ray.dir*t)/radius;
+            float3 q = mul((float3x3)_RV_SkyFrame,n);
+            float ratio = _RA_Radii.x/radius;
+            float dip = sqrt(saturate(1-ratio*ratio));
+            float weight = PolarVisibility(q.y,_RV_PolarIce.z,sunHeight,dot(n,_RA_SunDir.xyz),dip,mesosphere);
+            UNITY_BRANCH if (weight<=0) return 0;
+            float2 drift = float2(cos(_RV_PolarIce.w),sin(_RV_PolarIce.w));
+            float2 uv = q.xz*drift.x + float2(q.z,-q.x)*drift.y;
+            float pixel = t*_RA_March.z/(radius*max(0.1,abs(dot(n,ray.dir))));
+            float lod = log2(max(1.0,pixel*650));
+            float3 coord = float3(uv.x*5.3,uv.y*9.8,q.y*3.7);
+            float3 noise = tex3Dlod(_RV_DetailTex,float4(coord,lod)).rgb;
+            float sunward = smoothstep(0.24,0.97,dot(ray.dir,_RA_SunDir.xyz));
+            return weight*PolarPattern(uv,noise,sunward,pixel,mesosphere);
         }
 
         // Solar shaft-map lookup for the air integral. The ground shadow still
@@ -408,7 +468,7 @@ Shader "ReAtmo/Atmosphere/Composite"
                 lum *= energy/max(1e-20,dot(lum,photopic));
             }
             float3 moonIce = 0;
-            if (_RA_DropletOptics > 0.5) SkyIce(ray,sunHeight,lum,trans,moonIce);
+            if (_RA_DropletOptics > 0.5) SkyIce(ray,lum,trans,moonIce);
             if (_RA_BlueSky < 0.5)
             {
                 float warm = 0.42+0.58*saturate(cosTheta);
@@ -425,6 +485,16 @@ Shader "ReAtmo/Atmosphere/Composite"
                 trans = lerp(trans,AirHue(trans,limb),limb);
             }
             inscatter = airLight + cloudLum + moonIce;
+            // Limit colour to sunlit ice. Transmittance includes foreground
+            // cloud and air already, including when the sky is drawn first.
+            UNITY_BRANCH if (_RV_PolarIce.x>0 && sunHeight<0.065 && sunHeight> -0.34 &&
+                abs(_RV_PolarIce.z)>0.30 && _RV_Weight>0)
+            {
+                float3 polar = 0;
+                UNITY_BRANCH if (sunHeight> -0.20) polar += PolarCloud(ray,sunHeight,false);
+                UNITY_BRANCH if (sunHeight< -0.045) polar += PolarCloud(ray,sunHeight,true);
+                inscatter += trans*_RA_Sun.rgb*_RV_Weight*polar;
+            }
             // A daylight fill for the disc, with a smooth shoulder before
             // display white. Keep highlights, the sky and reflections intact.
             if (orbitalDay>0)
@@ -460,10 +530,11 @@ Shader "ReAtmo/Atmosphere/Composite"
         Pass
         {
             Name "Exact"
+            ZTest LEqual
             Blend Off
 
             CGPROGRAM
-            #pragma vertex FullscreenVert
+            #pragma vertex PlanetCompositeVert
             #pragma fragment Frag
 
             #include "../Include/LocalEnvironment.hlsl"
@@ -533,11 +604,12 @@ Shader "ReAtmo/Atmosphere/Composite"
         Pass
         {
             Name "Blend"
+            ZTest LEqual
             // result = sky * (1 - scene) + scene * transmittance
             Blend OneMinusDstColor SrcAlpha, Zero One
 
             CGPROGRAM
-            #pragma vertex FullscreenVert
+            #pragma vertex PlanetCompositeVert
             #pragma fragment Frag
 
             float4 Frag(FullscreenVaryings i) : SV_Target
@@ -645,10 +717,11 @@ Shader "ReAtmo/Atmosphere/Composite"
         Pass
         {
             Name "VolumeAurora"
+            ZTest LEqual
             Blend OneMinusDstColor One
             ColorMask RGB
             CGPROGRAM
-            #pragma vertex FullscreenVert
+            #pragma vertex PlanetCompositeVert
             #pragma fragment AuroraFrag
             #include "../Include/Aurora.hlsl"
             ENDCG

@@ -347,7 +347,9 @@ namespace ReAtmo.RenderCore
         internal static readonly int RV_ShaftResolution = Shader.PropertyToID("_RV_ShaftResolution");
         internal static readonly int RV_Shocks = Shader.PropertyToID("_RV_Shocks");
         internal static readonly int RV_SkyFrame = Shader.PropertyToID("_RV_SkyFrame");
+        internal static readonly int RV_PolarIce = Shader.PropertyToID("_RV_PolarIce");
         internal static readonly int RV_SkyIce = Shader.PropertyToID("_RV_SkyIce");
+        internal static readonly int RV_Adaptive = Shader.PropertyToID("_RV_Adaptive");
         internal static readonly int RV_Step = Shader.PropertyToID("_RV_Step");
         internal static readonly int RV_Storm = Shader.PropertyToID("_RV_Storm");
         internal static readonly int RV_Stream = Shader.PropertyToID("_RV_Stream");

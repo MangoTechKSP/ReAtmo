@@ -102,12 +102,13 @@ Shader "ReAtmo/Clouds/Flat"
         Pass
         {
             Name "Shell"
+            ZTest LEqual
             // result = cloud * alpha + scene * (1 - alpha) * shadow; the fragment outputs premultiplied
             // cloud colour and the scene factor.
             Blend One SrcAlpha, Zero One
 
             CGPROGRAM
-            #pragma vertex FullscreenVert
+            #pragma vertex PlanetCompositeVert
             #pragma fragment Frag
             #include "../Include/FlatCloudDetail.hlsl"
 
@@ -369,10 +370,11 @@ Shader "ReAtmo/Clouds/Flat"
         Pass
         {
             Name "IceVolume"
+            ZTest LEqual
             Blend One SrcAlpha, Zero One
 
             CGPROGRAM
-            #pragma vertex FullscreenVert
+            #pragma vertex PlanetCompositeVert
             #pragma fragment FragIceVolume
 
             // First connected span in front of the camera, clipped against

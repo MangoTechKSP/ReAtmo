@@ -15,11 +15,20 @@ namespace ReAtmo.Clouds
             double h = atmosphereHeightM > 0.0 ? atmosphereHeightM : radiusM * 0.1;
             ConfigNode node = cfg.Node;
             ConfigNode volume = node.GetNode("VOLUME");
+            string form = node.GetValue("form")?.Trim().ToLowerInvariant();
+            Vector4 regime = CloudForms.Regime(form);
+            if (regime.w > 0)
+            {
+                // A named form is sufficient for a hand-authored layer.
+                // Do not interpret a high ice profile as liquid convection.
+                flat.WeatherTypes = true;
+                flat.Cirrus = form == "cirrus" || form == "cirrocumulus" || form == "cirrostratus";
+            }
             var layer = new VolumeCloudLayer
             {
                 Name = cfg.Name,
                 Flat = flat,
-                Regime = flat.WeatherTypes ? CloudForms.Regime(node.GetValue("form")) : Vector4.zero,
+                Regime = regime,
                 BottomKm = bottomKm,
                 ThicknessKm = flat.ThicknessKm,
                 ShadowStrength = flat.ShadowStrength
