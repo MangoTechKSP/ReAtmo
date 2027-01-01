@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.5.22
+
+- Fix flicker and intermittent holes in thin clouds when cloud resolution scaling is active. Keep the sampling pattern stable across frames and history resets. Temporal anti-aliasing still blends compatible samples.
+- Align depth sampling with the actual cloud buffer dimensions at fractional divisors and odd viewport sizes. Test each neighboring cloud sample against nearby solid surfaces so a ridge or vessel cannot make a whole patch switch on and off.
+- Keep the flight quality settings in effect during lighting changes and reserve the full-quality override for screenshots. The default divisor and cloud detail settings are unchanged.
+
 ## 1.5.21
 
 - Guard nearby opaque geometry against the planet limb in high flight and orbit. Atmosphere, shell clouds, volume compositing and aurora also test the camera's live depth attachment when the sampled depth texture misses a solid surface. Mouse highlights are unchanged.

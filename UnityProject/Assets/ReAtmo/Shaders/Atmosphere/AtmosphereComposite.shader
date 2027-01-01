@@ -300,7 +300,11 @@ Shader "ReAtmo/Atmosphere/Composite"
                 float grazing = (1-smoothstep(0.10,0.32,slope)) *
                     (1-smoothstep(0.10,0.38,(ray.originRadius-rg)/(rt-rg)));
                 float resolve = grazing*smoothstep(5,18,cloudT);
-                UNITY_BRANCH if (!skyPass && cloudT<ray.surfaceT && resolve>0.001)
+                // Reduced foreground pixels already used four individually depth-tested
+                // samples. A second radial filter would mix the hidden taps back in.
+                bool foreground = _RV_CloudBufferSize.z>1 && ray.geometry &&
+                    (!ray.hitGround || ray.surfaceT<ray.groundT);
+                UNITY_BRANCH if (!skyPass && !foreground && cloudT<ray.surfaceT && resolve>0.001)
                 {
                     float3 up = mul(ray.origin,(float3x3)_RA_AtmosphereFrame);
                     float2 radial = mul(up,(float3x3)_RA_CamToWorld).xy;
